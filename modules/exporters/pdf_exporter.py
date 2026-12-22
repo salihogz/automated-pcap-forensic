@@ -64,6 +64,7 @@ try:
         Table,
         TableStyle,
     )
+    from reportlab.platypus.doctemplate import LayoutError
 
     _REPORTLAB_IMPORT_ERROR: str | None = None
 except ImportError as exc:  # pragma: no cover - kurulu ortamda tetiklenmez
@@ -213,6 +214,8 @@ class PDFExporter(Exporter):
             document.build(story, canvasmaker=_numbered_canvas_factory(regular))
         except OSError as exc:
             raise ExportError(f"PDF çıktısı yazılamadı: {output_path} ({exc})") from exc
+        except LayoutError as exc:
+            raise ExportError(f"PDF sayfa düzeni oluşturulamadı: {exc}") from exc
 
         logger.info("PDF export'u oluşturuldu: %s", output_path)
         return [output_path]
@@ -257,6 +260,11 @@ class PDFExporter(Exporter):
                 "cell_bold", fontName=bold, fontSize=7.5, leading=9.5,
                 textColor=colors.HexColor("#0f172a"),
             ),
+            # Koyu başlık şeridi için. TableStyle'daki TEXTCOLOR, Paragraph
+            # hücrelerini ETKİLEMEZ; başlıklar lacivert üstüne siyah basılıyordu.
+            "cell_header": ParagraphStyle(
+                "cell_header", fontName=bold, fontSize=7.5, leading=9.5, textColor=colors.white,
+            ),
         }
 
     # ------------------------------------------------------------------
@@ -288,6 +296,8 @@ class PDFExporter(Exporter):
             ("Analiz Süresi", f"{payload.analysis_duration_seconds:.2f} sn"),
             ("Araç Sürümü", payload.tool_version),
         ]
+        # Eksik işlenmiş delil, belgenin en başındaki delil tablosunda yer alır.
+        rows += [("UYARI: Eksik Delil", note) for note in payload.statistics.capture_notes]
         return [
             Paragraph("PCAP ADLİ ANALİZ RAPORU", styles["title"]),
             Paragraph(
@@ -396,11 +406,11 @@ class PDFExporter(Exporter):
         rows = _prepare_findings_for_template(display, payload.statistics.ip_hostname_map)
 
         header = [
-            Paragraph("<b>Önem</b>", styles["cell_bold"]),
-            Paragraph("<b>Kural</b>", styles["cell_bold"]),
-            Paragraph("<b>Kaynak → Hedef</b>", styles["cell_bold"]),
-            Paragraph("<b>Zaman</b>", styles["cell_bold"]),
-            Paragraph("<b>Açıklama ve Kanıt</b>", styles["cell_bold"]),
+            Paragraph("<b>Önem</b>", styles["cell_header"]),
+            Paragraph("<b>Kural</b>", styles["cell_header"]),
+            Paragraph("<b>Kaynak → Hedef</b>", styles["cell_header"]),
+            Paragraph("<b>Zaman</b>", styles["cell_header"]),
+            Paragraph("<b>Açıklama ve Kanıt</b>", styles["cell_header"]),
         ]
         table_data: list[list[Any]] = [header]
 
@@ -412,7 +422,10 @@ class PDFExporter(Exporter):
                 endpoint += f" →<br/>{_esc(row['destination_display'])}"
 
             evidence_lines = "<br/>".join(
-                f'<font color="#475569">{_esc(label)}:</font> {_esc(value)}'
+                # Liste kanıtları "\n" ile ayrılır; Paragraph bunu boşluğa çevirip
+                # örneklenen alan adlarını tek bir metin gibi birleştiriyordu.
+                f'<font color="#475569">{_esc(label)}:</font> '
+                + _esc(value).replace("\n", "<br/>")
                 for label, value in row["evidence_display"]
             )
             detail = f"<b>{_esc(row['title'])}</b><br/>{_esc(row['description'])}"
@@ -463,6 +476,11 @@ class PDFExporter(Exporter):
             # sayfada yeniden basılır. Aksi halde ikinci sayfadan itibaren
             # hangi sütunun ne olduğu anlaşılamaz.
             repeatRows=1,
+            # Kanıt hücresi bir sayfadan uzun olabilir (10 adet 250 karakterlik
+            # alan adı yeterlidir). Bölünemeyen satır LayoutError fırlatıyor ve
+            # PDF HİÇ üretilemiyordu; adları saldırgan belirlediği için bu, kendi
+            # trafiğinin raporunu engellemenin bir yoluydu.
+            splitInRow=1,
         )
         table.setStyle(self._data_table_style())
         story.append(table)
@@ -487,10 +505,10 @@ class PDFExporter(Exporter):
             return story
 
         header = [
-            Paragraph("<b>IP</b>", styles["cell_bold"]),
-            Paragraph("<b>Uzlaşı</b>", styles["cell_bold"]),
-            Paragraph("<b>Değerlendirme</b>", styles["cell_bold"]),
-            Paragraph("<b>Sağlayıcı Sonuçları</b>", styles["cell_bold"]),
+            Paragraph("<b>IP</b>", styles["cell_header"]),
+            Paragraph("<b>Uzlaşı</b>", styles["cell_header"]),
+            Paragraph("<b>Değerlendirme</b>", styles["cell_header"]),
+            Paragraph("<b>Sağlayıcı Sonuçları</b>", styles["cell_header"]),
         ]
         table_data: list[list[Any]] = [header]
 
@@ -517,6 +535,7 @@ class PDFExporter(Exporter):
             table_data,
             colWidths=[width * ratio for ratio in (0.18, 0.13, 0.345, 0.345)],
             repeatRows=1,
+            splitInRow=1,
         )
         table.setStyle(self._data_table_style())
         story.append(table)

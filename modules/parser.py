@@ -4,14 +4,18 @@ Automated PCAP Forensic Analysis Tool - PCAP Parser Module
 PcapReader akış mimarisi, UTC epoch zaman damgası ve Dataclass veri yapısı ile PCAP çözümleme.
 """
 
+import gzip
 import logging
 import sys
+from collections.abc import Iterator
 from pathlib import Path
+from typing import IO
 
 # Scapy standart katmanları
 from scapy.all import ARP, DHCP, DNS, ICMP, IP, NTP, SNMP, TCP, UDP, IPv6, PcapReader
 from scapy.error import Scapy_Exception
-from scapy.packet import Packet
+from scapy.layers.inet6 import _ICMPv6
+from scapy.packet import NoPayload, Packet
 
 # TLS katmanını güvenli içe aktarma
 try:
@@ -52,11 +56,51 @@ def _intern(value: str | None) -> str | None:
     return value
 
 
+class _CaptureStream:
+    """Capture dosyasını saran ve EKSİK okumayı fark eden salt-okunur akış.
+
+    NEDEN GEREKLİ: Scapy, sonu kesik ya da ortası bozuk bir capture'ı çoğu
+    durumda SESSİZCE "dosya bitti" sayar. Analist, delilin yalnızca bir kısmının
+    incelendiğini hiçbir yerde göremezdi. Kayıt sınırında olmayan bir dosya
+    sonu burada kısa okuma (istenenden az bayt) olarak görünür.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.name = str(path)
+        self.truncated = False
+        self._raw = path.open("rb")
+        self._stream: IO[bytes] = self._raw
+        # Scapy gzip'i yalnızca kendisine dosya YOLU verildiğinde açar.
+        if self._raw.read(2) == b"\x1f\x8b":
+            self._stream = gzip.GzipFile(fileobj=self._raw)
+        self._raw.seek(0)
+
+    def read(self, size: int = -1) -> bytes:
+        try:
+            data = self._stream.read(size)
+        except EOFError:  # yarıda kesilmiş gzip
+            self.truncated = True
+            return b""
+        if 0 < len(data) < size:
+            self.truncated = True
+        return data
+
+    def has_unread_data(self) -> bool:
+        """Okuyucu durduğunda geride veri kaldı mı (dosya ortasında bozuk kayıt)?"""
+        return bool(self.read(1))
+
+    def close(self) -> None:
+        self._stream.close()
+        self._raw.close()
+
+
 class PCAPParser:
     """PCAP/PCAPNG dosyalarını çözerek PacketInfo nesnelerine dönüştüren kütüphane sınıfı."""
 
     def __init__(self, file_path: str | Path):
         self.file_path = Path(file_path)
+        # parse() sonrasında dolar; bkz. GeneralStatistics.capture_notes.
+        self.capture_notes: list[str] = []
 
     def validate_file(self) -> None:
         """Dosya geçerliliğini denetler; hata durumunda Exception fırlatır (Fail-Fast)."""
@@ -113,20 +157,59 @@ class PCAPParser:
 
     @staticmethod
     def _extract_network_layer(packet: Packet) -> tuple[str | None, str | None, str, bool]:
-        """(src_ip, dst_ip, network_protocol, is_ipv6) çıkarır."""
-        ip_layer = packet.getlayer(IP)
-        if ip_layer is not None:
-            return ip_layer.src, ip_layer.dst, "IPv4", False
-
-        ipv6_layer = packet.getlayer(IPv6)
-        if ipv6_layer is not None:
-            return ipv6_layer.src, ipv6_layer.dst, "IPv6", True
-
-        arp_layer = packet.getlayer(ARP)
-        if arp_layer is not None:
-            return arp_layer.psrc, arp_layer.pdst, "ARP", False
+        """(src_ip, dst_ip, network_protocol, is_ipv6) çıkarır; tünelde DIŞ başlık esastır."""
+        for layer in PCAPParser._iter_layers(packet):
+            if isinstance(layer, IP):
+                return layer.src, layer.dst, "IPv4", False
+            if isinstance(layer, IPv6):
+                return layer.src, layer.dst, "IPv6", True
+            if isinstance(layer, ARP):
+                return layer.psrc, layer.pdst, "ARP", False
 
         return None, None, config.UNKNOWN_PROTOCOL, False
+
+    @staticmethod
+    def _iter_layers(packet: Packet) -> Iterator[Packet]:
+        """Paketin katmanlarını dıştan içe dolaşır."""
+        layer = packet
+        while isinstance(layer, Packet) and not isinstance(layer, NoPayload):
+            yield layer
+            layer = layer.payload
+
+    @staticmethod
+    def _extract_transport_layer(packet: Packet) -> tuple[Packet | None, str | None]:
+        """(taşıma katmanı, protokol adı) çıkarır.
+
+        Taşıma katmanı, adresleri rapora giren IP başlığına AİT olmalıdır. Düz
+        `packet.getlayer(TCP)` iç içe başlıkları da tarar: GRE/IP-in-IP içindeki
+        TCP portları dış başlığın IP'leriyle eşleşip hiç var olmamış bir
+        bağlantı üretiyordu. İkinci bir IP başlığına gelince durulur.
+
+        Katman çözülemiyorsa (ilk olmayan IP parçası, GRE, ESP ...) IP
+        başlığındaki protokol numarası kullanılır; bilgi "UNKNOWN"a düşmez.
+        """
+        protocol_number: int | None = None
+        inside_ip = False
+        for layer in PCAPParser._iter_layers(packet):
+            if isinstance(layer, (IP, IPv6)):
+                if inside_ip:
+                    break
+                inside_ip = True
+            if isinstance(layer, TCP):
+                return layer, "TCP"
+            if isinstance(layer, UDP):
+                return layer, "UDP"
+            if isinstance(layer, ICMP):
+                return layer, "ICMP"
+            if isinstance(layer, _ICMPv6):
+                return layer, "ICMPv6"
+            if inside_ip:
+                # IPv6 uzantı başlıkları `nh` zinciriyle ilerler.
+                if isinstance(layer, IP):
+                    protocol_number = layer.proto
+                elif "nh" in layer.fields:
+                    protocol_number = layer.nh
+        return None, config.PROTOCOL_MAP.get(protocol_number)
 
     @staticmethod
     def _extract_application_protocol(
@@ -144,6 +227,11 @@ class PCAPParser:
         yalnızca TCP üzerinde koşar, QUIC ise kendi (UDP tabanlı) şifreleme
         katmanına sahiptir ve raporlarda ayrı bir protokol olarak görünmelidir.
         """
+        # ICMP hata mesajları, hataya yol açan paketin başlığını ALINTILAR.
+        # Alıntılanan DNS/TLS içeriği bu paketin kendi uygulama trafiği değildir.
+        if transport_protocol in ("ICMP", "ICMPv6"):
+            return None
+
         if packet.haslayer(DNS):
             return "DNS"
         if packet.haslayer(DHCP):
@@ -208,7 +296,7 @@ class PCAPParser:
                 return ()
             query_name = dns_layer.qd.qname
             if isinstance(query_name, bytes):
-                query_name = query_name.decode("utf-8", errors="ignore")
+                query_name = query_name.decode("utf-8", errors="backslashreplace")
             query_name = query_name.rstrip(".")
             if not query_name:
                 return ()
@@ -239,7 +327,7 @@ class PCAPParser:
 
             query_name = dns_layer.qd.qname
             if isinstance(query_name, bytes):
-                query_name = query_name.decode("utf-8", errors="ignore")
+                query_name = query_name.decode("utf-8", errors="backslashreplace")
             query_name = query_name.rstrip(".")
             if not query_name:
                 query_name = None
@@ -266,6 +354,21 @@ class PCAPParser:
         except (AttributeError, ValueError):
             return config.DEFAULT_FLAGS
 
+    @staticmethod
+    def _wire_length(packet: Packet) -> int:
+        """Paketin AĞDAKİ boyutunu döndürür (yakalanan bayt sayısını değil).
+
+        `tcpdump -s 96` gibi kırpılmış capture'larda ikisi çok farklıdır: 1514
+        baytlık paket 96 sayılıyor, hacim istatistikleri ve SEC-EXFIL-001
+        trafiği ~15 kat küçük görüyordu. Akla sığmayan bir değer (bozuk kayıt)
+        sahte bir sızdırma bulgusu üretmesin diye yok sayılır.
+        """
+        captured = len(packet)
+        wire_length = getattr(packet, "wirelen", None)
+        if isinstance(wire_length, int) and captured < wire_length <= config.MAX_PLAUSIBLE_WIRE_LENGTH:
+            return wire_length
+        return captured
+
     def _parse_single_packet(self, packet: Packet, index: int) -> PacketInfo:
         """Tek bir Scapy paketini PacketInfo dataclass modeline dönüştürür."""
         try:
@@ -276,27 +379,20 @@ class PCAPParser:
 
         src_ip, dst_ip, network_protocol, is_ipv6 = self._extract_network_layer(packet)
 
-        transport_protocol: str | None = None
         src_port: int | None = None
         dst_port: int | None = None
         tcp_flags: str | None = None
+        icmp_type: int | None = None
 
-        tcp_layer = packet.getlayer(TCP)
-        if tcp_layer is not None:
-            transport_protocol = "TCP"
-            src_port = int(tcp_layer.sport)
-            dst_port = int(tcp_layer.dport)
-            tcp_flags = self._extract_tcp_flags(tcp_layer)
-        else:
-            udp_layer = packet.getlayer(UDP)
-            if udp_layer is not None:
-                transport_protocol = "UDP"
-                src_port = int(udp_layer.sport)
-                dst_port = int(udp_layer.dport)
-            else:
-                icmp_layer = packet.getlayer(ICMP)
-                if icmp_layer is not None:
-                    transport_protocol = "ICMP"
+        transport_layer, transport_protocol = self._extract_transport_layer(packet)
+        if isinstance(transport_layer, (TCP, UDP)):
+            src_port = int(transport_layer.sport)
+            dst_port = int(transport_layer.dport)
+            if isinstance(transport_layer, TCP):
+                tcp_flags = self._extract_tcp_flags(transport_layer)
+        elif transport_layer is not None:
+            raw_type = getattr(transport_layer, "type", None)
+            icmp_type = int(raw_type) if raw_type is not None else None
 
         application_protocol = self._extract_application_protocol(
             packet, src_port, dst_port, transport_protocol
@@ -305,10 +401,13 @@ class PCAPParser:
         dns_answers = ()
         dns_query_name = None
         dns_query_type = None
+        dns_is_response = False
 
         if application_protocol == "DNS":
             dns_answers = self._extract_dns_answers(packet)
             dns_query_name, dns_query_type = self._extract_dns_query_info(packet)
+            dns_layer = packet.getlayer(DNS)
+            dns_is_response = dns_layer is not None and dns_layer.qr == 1
 
         return PacketInfo(
             id=index,
@@ -328,35 +427,75 @@ class PCAPParser:
             network_protocol=_intern(network_protocol),
             transport_protocol=_intern(transport_protocol),
             application_protocol=_intern(application_protocol),
-            length=len(packet),
+            length=self._wire_length(packet),
             src_port=src_port,
             dst_port=dst_port,
             tcp_flags=_intern(tcp_flags),
             dns_answers=dns_answers,
-            dns_query_name=dns_query_name,
-            dns_query_type=dns_query_type,
+            dns_query_name=_intern(dns_query_name),
+            dns_query_type=_intern(dns_query_type),
+            dns_is_response=dns_is_response,
+            icmp_type=icmp_type,
         )
 
     def parse(self) -> list[PacketInfo]:
-        """PCAP dosyasını PcapReader ile akış halinde okur ve PacketInfo listesi döndürür."""
+        """PCAP dosyasını PcapReader ile akış halinde okur ve PacketInfo listesi döndürür.
+
+        Akış yarıda kesilirse o ana kadar okunan paketler KORUNUR ve durum
+        `capture_notes` ile raporlara taşınır: Ctrl+C ile durdurulmuş ya da
+        diski dolmuş bir yakalama yaygındır ve sağlam kısmı hâlâ delildir.
+        Hiç paket okunamadıysa dosya geçersizdir, RuntimeError fırlatılır.
+        """
         self.validate_file()
         logger.info("PCAP akış okuması başlatılıyor: %s", self.file_path.name)
+        self.capture_notes = []
         parsed_packets: list[PacketInfo] = []
         packet_count = 0
+        stream: _CaptureStream | None = None
+        incomplete = False
         try:
-            with PcapReader(str(self.file_path)) as reader:
+            stream = _CaptureStream(self.file_path)
+            with PcapReader(stream) as reader:
                 for packet in reader:
                     packet_count += 1
                     try:
                         parsed_packets.append(self._parse_single_packet(packet, packet_count))
                     except Exception as pkt_err:
                         logger.warning("Paket #%d işlenirken hata oluştu, atlanıyor: %s", packet_count, pkt_err)
+                incomplete = stream.truncated or stream.has_unread_data()
         except (Scapy_Exception, OSError, ValueError, TypeError) as stream_err:
-            logger.error("PCAP okuma akışı kritik hatayla kesildi: %s", stream_err)
-            raise RuntimeError(f"PCAP okuma hatası: {stream_err}") from stream_err
+            if not parsed_packets:
+                logger.error("PCAP okuma akışı kritik hatayla kesildi: %s", stream_err)
+                raise RuntimeError(f"PCAP okuma hatası: {stream_err}") from stream_err
+            logger.error("PCAP okuma akışı paket #%d sonrasında kesildi: %s", packet_count, stream_err)
+            incomplete = True
+        finally:
+            if stream is not None:
+                stream.close()
 
+        self._collect_capture_notes(parsed_packets, packet_count, incomplete)
         logger.info(
-            "Ayrıştırma başarıyla tamamlandı. Toplam %d / %d paket işlendi.",
+            "Ayrıştırma tamamlandı. Toplam %d / %d paket işlendi.",
             len(parsed_packets), packet_count,
         )
         return parsed_packets
+
+    def _collect_capture_notes(
+        self, parsed_packets: list[PacketInfo], packet_count: int, incomplete: bool
+    ) -> None:
+        """Delilin eksik işlendiği durumları analiste yönelik notlara çevirir."""
+        if incomplete:
+            self.capture_notes.append(
+                f"Capture dosyası kesik ya da bozuk: okuma paket #{packet_count} sonrasında durdu. "
+                "Bu rapor yalnızca o noktaya kadarki trafiği kapsar."
+            )
+        skipped = packet_count - len(parsed_packets)
+        if skipped:
+            self.capture_notes.append(f"{skipped} paket çözümlenemediği için analize dahil edilmedi.")
+        untimed = sum(1 for p in parsed_packets if p.epoch_time <= 0)
+        if untimed:
+            self.capture_notes.append(
+                f"{untimed} paketin zaman damgası okunamadı; zamana dayalı kurallar bu paketleri değerlendirmedi."
+            )
+        for note in self.capture_notes:
+            logger.warning("%s", note)

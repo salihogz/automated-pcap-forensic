@@ -47,6 +47,10 @@ EPHEMERAL_PORT_MIN: int = 32768
 SYN_SCAN_TIME_WINDOW_SECONDS: int = 60
 SYN_SCAN_PORT_THRESHOLD: int = 10
 
+# Yatay tarama: tek kaynağın aynı porttan yanıt alamadığı farklı host sayısı.
+HOST_SWEEP_TIME_WINDOW_SECONDS: int = 60
+HOST_SWEEP_HOST_THRESHOLD: int = 20
+
 ICMP_FLOOD_TIME_WINDOW_SECONDS: int = 10
 ICMP_FLOOD_PACKET_THRESHOLD: int = 100
 
@@ -87,6 +91,9 @@ SYN_FLOOD_PACKET_THRESHOLD: int = 500
 
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
 DNS_TUNNEL_QUERY_COUNT_THRESHOLD: int = 30
+# Alt alan adı bu uzunluktaysa veri taşıyor olabilir. Olağan alt alanlar
+# ("www", "api", RBL sorgusundaki ters IP) bunun altında kalır.
+DNS_TUNNEL_MIN_SUBDOMAIN_LENGTH: int = 20
 DNS_TUNNEL_SUSPICIOUS_QTYPES: tuple[str, ...] = ("TXT", "NULL", "CNAME")
 
 # Çok parçalı public suffix'ler ("com.tr", "co.uk"). Tam bir Public Suffix
@@ -104,6 +111,15 @@ DNS_TUNNEL_MULTI_LABEL_SUFFIXES: frozenset[str] = frozenset({
 })
 
 DGA_MIN_LABEL_LENGTH: int = 12
+# Entropiye EK olarak aranan yapısal işaretlerden en az biri görülmelidir
+# (gerekçe: threat_detector._looks_generated).
+DGA_MIN_DIGIT_SWITCHES: int = 3  # harf<->rakam geçişi: "x3k9q" -> 4
+DGA_MIXED_ENTROPY_THRESHOLD: float = 3.0  # rakam karışık etiketler için
+DGA_MAX_VOWEL_RATIO: float = 0.20
+DGA_MIN_CONSONANT_RUN: int = 6
+DGA_MIN_RARE_PAIRS: int = 3  # "xk", "qz" gibi
+# Bu kadar farklı ad görülmeden bulgu MEDIUM'da kalır.
+DGA_HIGH_SEVERITY_DOMAIN_COUNT: int = 3
 
 # --------------------------------------------------------------------
 # Threat Intelligence
@@ -213,11 +229,13 @@ OTX_API_KEY_ENV = "OTX_API_KEY"
 TIMELINE_BUCKET_SECONDS = 1
 
 # Zaman çizelgesi tablosu, uzun yakalamalarda (örn. saniye başına 1 bucket
-# ile 5+ dakikalık capture) yüzlerce satıra çıkabilir. Grafik zaten tam
-# çözünürlükle çizilir; tablo ise analist okunabilirliği için bu satır
+# ile 5+ dakikalık capture) yüzlerce satıra çıkabilir. Grafik
+# ayrıca dilimlenir; tablo ise analist okunabilirliği için bu satır
 # sayısını aşarsa otomatik olarak daha geniş zaman dilimlerine (bucket'lara)
 # yeniden örneklenir (bkz. reporter.ChartBuilder._build_timeline_table).
 TIMELINE_TABLE_MAX_ROWS = 40
+# Zaman grafiğindeki azami nokta sayısı; daha uzun capture'larda dilim genişler.
+TIMELINE_CHART_MAX_POINTS = 600
 
 for directory in (SAMPLES_DIR, REPORTS_DIR, TEMPLATES_DIR, LOGS_DIR):
     directory.mkdir(parents=True, exist_ok=True)
@@ -286,6 +304,10 @@ DNS_QTYPE_MAP = {
     16: "TXT",
     28: "AAAA",
 }
+
+# Bir paketin inanılabilir azami boyutu. TSO/BIG TCP çerçeveleri 64 KB'ı aşabilir;
+# bunun üstündeki `wirelen` bozuk kayıt sayılır (bkz. parser._wire_length).
+MAX_PLAUSIBLE_WIRE_LENGTH: int = 1024 * 1024
 
 UNKNOWN_PROTOCOL = "OTHER"
 DEFAULT_FLAGS = "NONE"

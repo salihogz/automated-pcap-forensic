@@ -165,7 +165,7 @@ def icmp_flood(packets: list[Packet], start: float) -> None:
 
 
 def dns_tunneling(packets: list[Packet], start: float) -> None:
-    """SEC-DNS-TUNNEL-001, SEC-LONG-DOMAIN-001 ve SEC-DGA-001.
+    """SEC-DNS-TUNNEL-001, SEC-LONG-DOMAIN-001 ve SEC-DGA-002.
 
     Tek bir taban alan adına, veri taşıyormuş gibi görünen uzun ve yüksek
     entropili alt alan adlarıyla çok sayıda TXT sorgusu.
@@ -184,6 +184,31 @@ def dns_tunneling(packets: list[Packet], start: float) -> None:
         )
 
 
+def dga_lookups(packets: list[Packet], start: float) -> None:
+    """SEC-DGA-001: üretilmiş, kaydedilebilir alan adlarına yapılan çözümleme denemeleri."""
+    for i in range(6):
+        packets.append(
+            _frame(
+                IP(src=COMPROMISED_HOST, dst=DNS_SERVER)
+                / UDP(sport=48100 + i, dport=53)
+                / DNS(rd=1, qd=DNSQR(qname=f"{_random_label(16)}.example", qtype="A")),
+                start + i * 2,
+            )
+        )
+
+
+def host_sweep(packets: list[Packet], start: float) -> None:
+    """SEC-HOST-SWEEP-001: aynı portun (SMB) çok sayıda hostta denenmesi."""
+    for i in range(30):
+        packets.append(
+            _frame(
+                IP(src=COMPROMISED_HOST, dst=f"10.0.1.{i + 1}")
+                / TCP(sport=50200 + i, dport=445, flags="S"),
+                start + i * 0.5,
+            )
+        )
+
+
 def main() -> None:
     packets: list[Packet] = []
 
@@ -193,6 +218,8 @@ def main() -> None:
     port_and_syn_scan(packets, BASE_TIME + 120)
     icmp_flood(packets, BASE_TIME + 180)
     dns_tunneling(packets, BASE_TIME + 240)
+    dga_lookups(packets, BASE_TIME + 300)
+    host_sweep(packets, BASE_TIME + 330)
 
     packets.sort(key=lambda pkt: pkt.time)
 

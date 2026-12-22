@@ -625,6 +625,10 @@ def _write_hostile_capture(path: Path) -> None:
         "a&b<c>.example.com",
     ]
 
+    # 50 karakterden uzun adlar SEC-LONG-DOMAIN-001 kanıtına girer; böylece yükler
+    # tespit sezgilerinden bağımsız olarak bulgu tablolarına da ulaşır.
+    hostile_names = [f"{name}.{'uzun-ad-' * 6}com" for name in hostile_names]
+
     packets = []
     base_time = 1772355600.0
     for index, name in enumerate(hostile_names):
@@ -704,6 +708,35 @@ def test_hostile_capture_produces_all_outputs_without_active_payloads(tmp_path: 
 
     # Kanıt GİZLENMEMELİ: yük metni raporda hâlâ okunabilir olmalı.
     assert any("HYPERLINK" in row["evidence_json"] for row in rows)
+
+    for handler in logging.getLogger().handlers[:]:
+        handler.close()
+        logging.getLogger().removeHandler(handler)
+
+
+def test_no_intel_flag_sends_nothing_to_providers(tmp_path: Path, monkeypatch):
+    """--no-intel: anahtarlar tanımlı olsa bile hiçbir IP dışarı sorgulanmamalı."""
+    from scapy.all import IP, TCP, Ether, wrpcap
+
+    capture = tmp_path / "x.pcap"
+    packet = Ether() / IP(src="10.0.0.5", dst="93.184.216.34") / TCP(dport=443)
+    packet.time = 1772355600.0
+    wrpcap(str(capture), [packet])
+    provider = MagicMock()
+    provider.name = "FakeProvider"
+    provider.is_configured.return_value = True
+    provider.query.return_value = None
+    monkeypatch.setattr(main_module, "build_default_providers", lambda _s: [provider])
+    monkeypatch.setattr(config, "LOGS_DIR", tmp_path)
+    monkeypatch.setattr(config, "REPORTS_DIR", tmp_path / "reports")
+
+    monkeypatch.setattr("sys.argv", ["main.py", "-f", str(capture)])
+    assert main_module.main() == 0
+    assert provider.query.call_count == 1
+
+    monkeypatch.setattr("sys.argv", ["main.py", "-f", str(capture), "--no-intel"])
+    assert main_module.main() == 0
+    assert provider.query.call_count == 1
 
     for handler in logging.getLogger().handlers[:]:
         handler.close()

@@ -480,7 +480,24 @@ def test_query_handles_empty_json_response(provider_cls):
     result = provider.query("1.2.3.4")
 
     assert isinstance(result, NormalizedIOCResult)
-    assert result.is_malicious is False or result.is_malicious is None
+    # Boş yanıt "temiz" hükmü DEĞİLDİR.
+    assert result.is_malicious is None
+
+
+def test_virustotal_ip_never_scanned_is_not_clean():
+    """Hiçbir motorun oy vermediği IP için 0 işaretleme "temiz" sayılıyordu."""
+    stats = {"malicious": 0, "suspicious": 0, "harmless": 0, "undetected": 0}
+    session = _fake_session(_FakeResponse({"data": {"attributes": {"last_analysis_stats": stats}}}))
+    result = VirusTotalProvider(session, api_key="key").query("1.2.3.4")
+    assert (result.is_malicious, result.raw_score) == (None, None)
+
+
+@pytest.mark.parametrize("provider_cls", PROVIDER_CLASSES)
+def test_redirects_are_refused_so_api_keys_cannot_leak(provider_cls):
+    session = _fake_session(_FakeResponse({}, status_code=302, reason="Found"))
+    result = provider_cls(session, api_key="key").query("1.2.3.4")
+    assert result.provider_error_code == ProviderErrorCode.HTTP_ERROR
+    assert session.request.call_args.kwargs["allow_redirects"] is False
 
 
 # ======================================================================

@@ -221,7 +221,7 @@ section { page-break-inside: avoid; margin-bottom: 20px; }
 <h1>PCAP Adli Analiz Raporu</h1>
 <p>
 snapshot.pcap &nbsp;•&nbsp;
-Oluşturulma: 2026-01-01 00:00:00 &nbsp;•&nbsp;
+Oluşturulma: 2026-01-01 00:00:00 UTC &nbsp;•&nbsp;
 Tool: v1.3.0
 </p>
 </header>
@@ -615,8 +615,9 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 <h2>10. Threat Intelligence Sonuçları</h2>
 <div class="empty-state">
 Threat Intelligence zenginleştirmesi çalıştırılmadı: capture'da dış
-sağlayıcılara sorulabilecek genel (public) bir IP bulunmadı ya da
-hiçbir sağlayıcı için API anahtarı yapılandırılmadı.
+sağlayıcılara sorulabilecek genel (public) bir IP bulunmadı, hiçbir
+sağlayıcı için API anahtarı yapılandırılmadı ya da sorgu
+<code>--no-intel</code> ile kapatıldı.
 <strong>Bu, IP'lerin temiz olduğu anlamına GELMEZ.</strong>
 </div>
 </section>
@@ -663,6 +664,6 @@ hiçbir sağlayıcı için API anahtarı yapılandırılmadı.
 </section>
 </main>
 <footer>
-Automated PCAP Forensic Analysis Tool — Reporter v1.3.0 | Rapor Oluşturulma: 2026-01-01 00:00:00</footer>
+Automated PCAP Forensic Analysis Tool — Reporter v1.3.0 | Rapor Oluşturulma: 2026-01-01 00:00:00 UTC</footer>
 </body>
 </html>

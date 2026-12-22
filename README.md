@@ -126,6 +126,9 @@ python main.py
 # DEBUG-level logging
 python main.py -v
 
+# Send nothing to external threat-intel providers
+python main.py -f capture.pcapng --no-intel
+
 # Additional output formats (see "Output formats" below)
 python main.py --format json
 python main.py --format html json pdf
@@ -174,7 +177,7 @@ Each enriched IP gets one consensus verdict, computed once and reused by every f
 
 ### The demo capture
 
-`samples/malicious/demo_capture.pcapng` is committed to the repository so the tool can be run immediately after cloning. It is **synthetic**: every address is from RFC 5737 (TEST-NET) or RFC 1918, so none of it can belong to a real host. It deliberately triggers 7 of the 9 detection rules, and also contains ordinary DNS/NTP response traffic as a regression guard against the port-scan false positive.
+`samples/malicious/demo_capture.pcapng` is committed to the repository so the tool can be run immediately after cloning. It is **synthetic**: every address is from RFC 5737 (TEST-NET) or RFC 1918, so none of it can belong to a real host. It deliberately triggers 9 of the 12 detection rules, and also contains ordinary DNS/NTP response traffic as a regression guard against the port-scan false positive.
 
 Regenerate it (deterministic — same bytes every run) with:
 
@@ -192,7 +195,7 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 - Streaming packet parsing (`PcapReader`, never `rdpcap`) — but see [the memory limitation](#known-limitation-memory-on-very-large-captures)
 - General traffic statistics
 - Protocol statistics
-- Rule-based threat detection (9 rules, see below)
+- Rule-based threat detection (12 rules, see below)
 - Threat Intelligence enrichment
     - VirusTotal
     - AbuseIPDB
@@ -211,13 +214,16 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 | --- | --- |
 | `SEC-PORT-SCAN-001` | Many distinct destination ports contacted within a time window |
 | `SEC-SYN-SCAN-001` | TCP SYN scanning at the flag level (one source → many ports) |
+| `SEC-HOST-SWEEP-001` | Horizontal scanning: one source trying the same port on many hosts that never answer (worm spread, network discovery) |
 | `SEC-SYN-FLOOD-001` | Volumetric TCP SYN flood against a single service (grouped by target, since flood sources are usually spoofed) |
-| `SEC-ICMP-FLOOD-001` | ICMP flooding |
+| `SEC-ICMP-FLOOD-001` | ICMP / ICMPv6 flooding (solicited echo replies are not blamed on the victim) |
 | `SEC-FAILED-TCP-001` | Bursts of TCP SYNs that were never answered by a SYN-ACK (RST-refused connections count as failed) |
-| `SEC-DNS-TUNNEL-001` | DNS tunneling (query volume/entropy per base domain) |
+| `SEC-DNS-TUNNEL-001` | DNS tunneling: many *distinct* data-carrying names (CRITICAL) or heavy TXT/NULL/CNAME polling (HIGH) per client and base domain |
 | `SEC-LONG-DOMAIN-001` | Abnormally long domain names |
-| `SEC-DGA-001` | Algorithmically generated (DGA) domain names |
-| `SEC-EXFIL-001` | Large outbound data transfers to public IPs |
+| `SEC-DGA-001` | Algorithmically generated (DGA) registrable domains — MEDIUM, HIGH from 3 distinct names |
+| `SEC-DGA-002` | Random-looking *sub*domains (INFO, no effect on the risk score; normal for CDNs and cloud services) |
+| `SEC-EXFIL-001` | Large outbound data transfers to public IPs (for IPv6 the direction is inferred from who opened the flow, reported as HIGH) |
+| `SEC-INTEL-001` | Traffic with an IP that threat-intel providers call malicious |
 
 All thresholds and time windows are defined in `config.py`, which is the single source of truth for tunable values.
 
@@ -290,20 +296,20 @@ Data contracts live in `modules/models.py` and are shared across every stage. `P
 
 - Parser
 - Statistics Engine
-- Threat Detection (9 rules)
+- Threat Detection (12 rules)
 - Threat Intelligence (3 providers)
 - HTML Reporter
 - JSON Export
 - CSV Export
 - PDF Export
 - Docker Support
-- Test suite (368 tests, 95% coverage)
+- Test suite (428 tests, 95% coverage)
 - Environment-based Configuration
 - Comprehensive Error Handling
 
 ### Remaining
 
-- **Additional detection rules** — open-ended by nature; a rule set is never "finished". The 9 shipped rules are a baseline, and the architecture (a threshold pair in `config.py` + a private `_detect_*` method) lets a new rule land without touching the existing ones.
+- **Additional detection rules** — open-ended by nature; a rule set is never "finished". The 12 shipped rules are a baseline, and the architecture (a threshold pair in `config.py` + a private `_detect_*` method) lets a new rule land without touching the existing ones.
 - **Chunked processing for very large captures** — deliberately deferred, because getting the window overlap or deduplication wrong produces *silent false negatives*, the worst failure mode a forensic tool can have. See [Known Limitation](#known-limitation-memory-on-very-large-captures); analysis is never refused, only warned about.
 
 ---
@@ -321,7 +327,7 @@ pip-audit                                           # dependency vulnerability s
 
 Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency vulnerability scan (`pip-audit`, covering transitive dependencies) and the test suite on every push.
 
-**Current status:** 368 / 368 tests passing · **95%** total coverage (branch coverage enabled)
+**Current status:** 428 / 428 tests passing · **95%** total coverage (branch coverage enabled)
 
 | Module | Coverage |
 | --- | --- |
@@ -329,15 +335,16 @@ Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency v
 | `modules/exporters/base.py` | 100% |
 | `modules/output_paths.py` | 100% |
 | `modules/reporter.py` | 98% |
-| `modules/threat_detector.py` | 98% |
+| `modules/threat_detector.py` | 97% |
 | `main.py` | 97% |
-| `modules/exporters/pdf_exporter.py` | 95% |
+| `modules/exporters/pdf_exporter.py` | 96% |
 | `modules/models.py` | 94% |
-| `modules/statistics.py` | 94% |
+| `modules/statistics.py` | 96% |
 | `modules/exporters/csv_exporter.py` | 92% |
-| `modules/parser.py` | 92% |
+| `modules/parser.py` | 94% |
 | `modules/exporters/json_exporter.py` | 88% |
-| `modules/threat_intel.py` | 86% |
+| `modules/intel_findings.py` | 95% |
+| `modules/threat_intel.py` | 88% |
 
 `modules/threat_intel.py` is the lowest — its uncovered lines are mostly provider-specific HTTP error branches. The remaining gaps in `parser.py` are the module-level `ImportError` fallbacks for optional Scapy TLS/HTTP layers, which cannot be exercised without breaking the Scapy install.
 
