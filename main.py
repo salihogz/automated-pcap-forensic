@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 load_dotenv()
 import config
 from modules.exporters import EXPORTERS, ExportError, ExportPayload
+from modules.intel_findings import build_intel_findings
 from modules.output_paths import resolve_output_dir
 from modules.parser import PCAPParser
 from modules.reporter import Reporter
@@ -113,6 +114,14 @@ def parse_arguments() -> argparse.Namespace:
             f"{', '.join(SUPPORTED_FORMATS)} veya '{ALL_FORMATS_KEYWORD}'. Varsayılan: {HTML_FORMAT}"
         ),
     )
+    arg_parser.add_argument(
+        "--no-intel",
+        action="store_true",
+        help=(
+            "Threat Intelligence sorgularını kapatır: capture'daki hiçbir IP dış "
+            "sağlayıcılara gönderilmez (gizli soruşturma / air-gapped kullanım)."
+        ),
+    )
     return arg_parser.parse_args()
 
 
@@ -194,6 +203,7 @@ def main() -> int:
 
         # 2. General Statistics Generation
         stats = build_general_statistics(packets)
+        stats.capture_notes = list(pcap_parser.capture_notes)
 
         # 3. Threat Detection Engine
         detector = ThreatDetector(stats)
@@ -217,6 +227,9 @@ def main() -> int:
             )
 
         threat_intel_results: dict[str, list[NormalizedIOCResult]] = {}
+        if args.no_intel:
+            logger.info("Threat Intelligence --no-intel ile kapatıldı; dışarıya hiçbir IP gönderilmedi.")
+            public_ips = []
 
         # Session bir context manager içinde açılır: bir sağlayıcı sorgusu
         # beklenmedik bir hata fırlatsa dahi bağlantı havuzu kapatılır.
@@ -237,6 +250,8 @@ def main() -> int:
                     # yanlış TI verisi eşlenir. Sessizce kısalmaktansa hata versin.
                     for ip, ip_results in zip(public_ips, enrich_results, strict=True):
                         threat_intel_results[ip] = ip_results
+
+        findings.extend(build_intel_findings(threat_intel_results, packets))
 
         duration = perf_counter() - start_time
 

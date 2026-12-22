@@ -277,6 +277,8 @@ class CSVExporter(Exporter):
             ("summary", "last_packet_time_iso", _epoch_to_iso(stats.last_packet_time)),
         ]
 
+        rows.extend(("capture_note", str(i), note) for i, note in enumerate(stats.capture_notes, 1))
+
         distributions = (
             ("protocol_distribution", stats.protocol_distribution),
             ("network_protocol_distribution", stats.network_protocol_distribution),

@@ -3,7 +3,7 @@
 Automated PCAP Forensic Analysis Tool - Data Models
 Proje genelinde kullanılan veri yapılarını (Dataclass) barındırır.
 """
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any
 
@@ -24,7 +24,7 @@ class PacketInfo:
     dst_ip: str | None
     is_ipv6: bool
     network_protocol: str                  # IPv4 / IPv6 / ARP / OTHER
-    transport_protocol: str | None       # TCP / UDP / ICMP / None
+    transport_protocol: str | None       # TCP / UDP / ICMP / ICMPv6 / GRE ... / None
     application_protocol: str | None     # DNS / HTTP / TLS / DHCP / SSH / FTP / NTP / SNMP / None
     length: int
     src_port: int | None
@@ -42,6 +42,14 @@ class PacketInfo:
     # ve kayıt tipini tutan alanlar.
     dns_query_name: str | None = None
     dns_query_type: str | None = None
+
+    # DNS paketi bir YANIT mı (qr == 1)? Yanıtın kaynağı istemci değil DNS
+    # sunucusudur; bu ayrım yapılmazsa sunucu, istemcinin davranışından
+    # sorumlu tutulur (bkz. ThreatDetector._dns_client).
+    dns_is_response: bool = False
+
+    # ICMP/ICMPv6 mesaj tipi (8/128 = echo request, 0/129 = echo reply).
+    icmp_type: int | None = None
 
     def to_dict(self) -> dict:
         """Nesneyi dictionary yapısına dönüştürür (Raporlama ve Jinja2 için)."""
@@ -131,6 +139,11 @@ class GeneralStatistics:
     # Varsayılan None: bu alan olmadan yazılmış GeneralStatistics(...)
     # çağrıları (testlerde konumsal/anahtar sözcüklü) çalışmaya devam etsin.
     ip_hostname_map: dict[str, str] | None = None
+
+    # Delil dosyasının EKSİK okunduğunu bildiren, analiste yönelik notlar (kesik
+    # dosya, atlanan paket, okunamayan zaman damgası). Tüm çıktılara yazılır:
+    # yalnızca log'da kalan bir uyarı, raporu okuyan kişiye ulaşmaz.
+    capture_notes: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.ip_hostname_map is None:

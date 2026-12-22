@@ -1,0 +1,250 @@
+# tests/test_detection_accuracy.py
+"""
+Tespit doğruluğu regresyonları: her test, gerçekten yaşanmış bir yanlış pozitifi
+ya da kaçırılmış saldırıyı sabitler.
+"""
+import random
+import string
+
+import pytest
+
+import modules.reporter as reporter
+from modules.intel_findings import build_intel_findings
+from modules.models import PacketInfo, ThreatSeverity
+from modules.threat_detector import ThreatDetector
+from modules.threat_intel import NormalizedIOCResult, _utc_now
+
+T0 = 1_700_000_000.0
+CLIENT, RESOLVER = "192.168.1.10", "192.168.1.1"
+
+
+def _packet(offset=0.0, src=CLIENT, dst="192.168.1.20", sport=50000, dport=80, **overrides):
+    fields = {
+        "id": 1, "epoch_time": T0 + offset, "src_ip": src, "dst_ip": dst,
+        "is_ipv6": ":" in src, "network_protocol": "IPv6" if ":" in src else "IPv4",
+        "transport_protocol": "TCP", "application_protocol": None, "length": 100,
+        "src_port": sport, "dst_port": dport, "tcp_flags": None,
+    }
+    return PacketInfo(**(fields | overrides))
+
+
+def _dns(offset, name, qtype="A", response=False, **overrides):
+    src, dst, sport, dport = (
+        (RESOLVER, CLIENT, 53, 40000) if response else (CLIENT, RESOLVER, 40000, 53)
+    )
+    return _packet(
+        offset, src, dst, sport, dport, transport_protocol="UDP", application_protocol="DNS",
+        dns_query_name=name, dns_query_type=qtype, dns_is_response=response, **overrides,
+    )
+
+
+def _rules(packets):
+    return {(f.rule_id, f.source) for f in ThreatDetector().detect(packets)}
+
+
+def _findings(packets, rule_id):
+    return [f for f in ThreatDetector().detect(packets) if f.rule_id == rule_id]
+
+
+# --- DNS tünelleme ---
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ["api.github.com"] * 60,
+        [f"{i}.1.168.192.in-addr.arpa" for i in range(60)],
+        [f"{i:x}." + "0." * 30 + "ip6.arpa" for i in range(16)] * 4,
+        ["_googlecast._tcp.local"] * 60,
+        [f"img{i}.cdn-site.com" for i in range(60)],
+        [f"{i}.2.0.192.zen.spamhaus.org" for i in range(60)],
+    ],
+    ids=["tekrar", "ptr", "ptr6", "mdns", "cdn", "rbl"],
+)
+def test_ordinary_dns_volume_is_silent(names):
+    packets = [_dns(i * 0.5, name) for i, name in enumerate(names)]
+    assert _rules(packets) == set()
+
+
+def test_tunnel_blames_client_once_not_the_resolver():
+    names = [f"{i:02d}{'ab' * 12}.evil.com" for i in range(40)]
+    packets = [_dns(i, n) for i, n in enumerate(names)]
+    packets += [_dns(i + 0.1, n, response=True) for i, n in enumerate(names)]
+    findings = _findings(packets, "SEC-DNS-TUNNEL-001")
+    assert [(f.source, f.severity) for f in findings] == [(CLIENT, ThreatSeverity.CRITICAL)]
+    assert findings[0].evidence["query_count"] == 40
+
+
+def test_tunnel_seen_only_through_responses_still_names_client():
+    packets = [_dns(i, f"{i:02d}{'ab' * 12}.evil.com", response=True) for i in range(40)]
+    assert {f.source for f in _findings(packets, "SEC-DNS-TUNNEL-001")} == {CLIENT}
+
+
+def test_reverse_zone_abused_for_data_is_not_exempt():
+    packets = [_dns(i, f"{i:02d}{'ab' * 12}.1.in-addr.arpa", "TXT") for i in range(40)]
+    assert _findings(packets, "SEC-DNS-TUNNEL-001")
+
+
+def test_repeated_txt_polling_of_one_name_is_high():
+    packets = [_dns(i, "cmd.evil.com", "TXT") for i in range(40)]
+    assert [f.severity for f in _findings(packets, "SEC-DNS-TUNNEL-001")] == [ThreatSeverity.HIGH]
+
+
+# --- DGA ---
+
+
+@pytest.mark.parametrize(
+    "domain",
+    ["stackoverflow.com", "googletagmanager.com", "cloudflareinsights.com", "www.microsoftonline.com",
+     "StAcKoVeRfLoW.CoM", "xn--80ak6aa92e.com"],
+)
+def test_real_domains_are_not_dga(domain):
+    assert not _findings([_dns(0, domain)], "SEC-DGA-001")
+
+
+def test_dga_behind_www_is_detected_and_escalates_with_count():
+    names = ["www.xk3j9q7zv2mwp8.com", "a9f3c1e7b2d84f60.net", "kqxvzptbnjwlmfr.org"]
+    assert [f.severity for f in _findings([_dns(0, names[0])], "SEC-DGA-001")] == [ThreatSeverity.MEDIUM]
+    packets = [_dns(i, n) for i, n in enumerate(names)]
+    assert [f.severity for f in _findings(packets, "SEC-DGA-001")] == [ThreatSeverity.HIGH]
+
+
+def test_random_cdn_subdomain_does_not_raise_risk():
+    findings = ThreatDetector().detect([_dns(0, "d3a7k9x2qbz8mf.cloudfront.net")])
+    assert [(f.rule_id, f.severity) for f in findings] == [("SEC-DGA-002", ThreatSeverity.INFO)]
+    assert reporter.compute_risk_summary(findings).risk_level == "TEMİZ"
+
+
+def test_dga_heuristic_catches_most_mixed_random_labels():
+    rng = random.Random(3)
+    alphabet = string.ascii_lowercase + string.digits
+    labels = ["".join(rng.choices(alphabet, k=16)) for _ in range(500)]
+    assert sum(map(ThreatDetector._looks_generated, labels)) >= 450
+
+
+# --- TCP / ICMP ---
+
+
+def test_ecn_syn_flood_and_scan_are_visible():
+    flood = [_packet(i * 0.001, sport=1024 + i, tcp_flags="SEC") for i in range(600)]
+    assert _findings(flood, "SEC-SYN-FLOOD-001")
+    scan = [_packet(i * 0.1, dport=i + 1, tcp_flags="SEC") for i in range(30)]
+    assert _findings(scan, "SEC-SYN-SCAN-001")
+
+
+def test_syn_ack_is_not_counted_as_syn():
+    packets = [_packet(i * 0.001, sport=1024 + i, tcp_flags="SA") for i in range(600)]
+    assert not _findings(packets, "SEC-SYN-FLOOD-001")
+
+
+def test_host_sweep_counts_only_unanswered_hosts():
+    sweep = [
+        _packet(i * 0.1, dst=f"192.168.2.{i + 1}", sport=50000 + i, dport=445, tcp_flags="S")
+        for i in range(40)
+    ]
+    findings = _findings(sweep, "SEC-HOST-SWEEP-001")
+    assert [(f.source, f.evidence["target_port"]) for f in findings] == [(CLIENT, 445)]
+
+    answers = [
+        _packet(i * 0.1 + 0.02, src=f"192.168.2.{i + 1}", dst=CLIENT, sport=445, dport=50000 + i, tcp_flags="SA")
+        for i in range(40)
+    ]
+    assert not _findings(sweep + answers, "SEC-HOST-SWEEP-001")
+
+
+def test_one_way_capture_treats_client_ack_as_established():
+    packets = []
+    for i in range(40):
+        flow = {"dst": f"93.184.216.{i + 1}", "sport": 50000 + i, "dport": 443}
+        packets += [_packet(i * 0.1, tcp_flags="S", **flow), _packet(i * 0.1 + 0.03, tcp_flags="A", **flow)]
+    assert _rules(packets) == set()
+
+
+def test_server_answering_low_port_nat_clients_is_not_a_scanner():
+    packets = []
+    for i in range(30):
+        port = 10000 + i
+        packets.append(_packet(i, src="203.0.113.9", dst=CLIENT, sport=port, dport=443, tcp_flags="S"))
+        packets.append(_packet(i + 0.01, src=CLIENT, dst="203.0.113.9", sport=443, dport=port, tcp_flags="SA"))
+        packets.append(_packet(i + 0.02, src=CLIENT, dst="203.0.113.9", sport=443, dport=port, tcp_flags="PA"))
+    assert CLIENT not in {f.source for f in _findings(packets, "SEC-PORT-SCAN-001")}
+
+
+def _icmp(offset, src, dst, icmp_type, protocol="ICMP"):
+    return _packet(offset, src, dst, None, None, transport_protocol=protocol, icmp_type=icmp_type)
+
+
+def test_icmp_flood_does_not_blame_the_replying_victim():
+    packets = [_icmp(i * 0.01, CLIENT, RESOLVER, 8) for i in range(150)]
+    packets += [_icmp(i * 0.01, RESOLVER, CLIENT, 0) for i in range(150)]
+    assert {f.source for f in _findings(packets, "SEC-ICMP-FLOOD-001")} == {CLIENT}
+
+
+def test_unsolicited_replies_and_icmpv6_floods_are_detected():
+    assert _findings([_icmp(i * 0.01, RESOLVER, CLIENT, 0) for i in range(150)], "SEC-ICMP-FLOOD-001")
+    v6 = [_icmp(i * 0.01, "fe80::1", "fe80::2", 128, "ICMPv6") for i in range(150)]
+    assert _findings(v6, "SEC-ICMP-FLOOD-001")
+
+
+# --- IPv6 sızdırma ---
+
+
+def _ipv6_transfer(src, dst, sport, dport, count=60):
+    return [_packet(i, src, dst, sport, dport, tcp_flags="A", length=1024 * 1024) for i in range(count)]
+
+
+def test_ipv6_upload_is_exfiltration_but_download_is_not():
+    inside, outside = "2a02:ff0::10", "2606:4700::1"
+    opening = [_packet(-1, inside, outside, 50000, 443, tcp_flags="S")]
+    upload = _findings(opening + _ipv6_transfer(inside, outside, 50000, 443), "SEC-EXFIL-001")
+    assert [(f.source, f.severity) for f in upload] == [(inside, ThreatSeverity.HIGH)]
+    assert not _findings(opening + _ipv6_transfer(outside, inside, 443, 50000), "SEC-EXFIL-001")
+
+
+def test_ipv6_transfer_inside_one_subnet_is_not_exfiltration():
+    assert not _findings(_ipv6_transfer("2a02:ff0::10", "2a02:ff0::20", 50000, 445), "SEC-EXFIL-001")
+
+
+# --- Threat Intelligence -> risk ---
+
+
+def _verdict(source, malicious, score):
+    return NormalizedIOCResult(source, "93.184.216.34", malicious, score, (), None, _utc_now(), None, None, None)
+
+
+@pytest.mark.parametrize(
+    ("verdicts", "expected"),
+    [
+        ([True, True], [ThreatSeverity.HIGH]),
+        ([True, None], [ThreatSeverity.MEDIUM]),
+        ([True, False], [ThreatSeverity.MEDIUM]),
+        ([True, True, False], [ThreatSeverity.MEDIUM]),
+        ([False, None], []),
+    ],
+)
+def test_malicious_ip_reaches_risk_level(verdicts, expected):
+    intel = {"93.184.216.34": [_verdict(f"P{i}", v, 9 if v else 0) for i, v in enumerate(verdicts)]}
+    findings = build_intel_findings(intel, [_packet(5, dst="93.184.216.34"), _packet(2, dst="93.184.216.34")])
+    assert [f.severity for f in findings] == expected
+    if findings:
+        assert findings[0].timestamp == T0 + 2
+        assert findings[0].evidence["contacted_by"] == [CLIENT]
+        assert findings[0].evidence["packet_count"] == 2
+        assert set(findings[0].evidence) <= set(reporter._EVIDENCE_LABELS)
+
+
+def test_every_rule_evidence_key_has_a_report_label():
+    """Etiketsiz anahtar, raporda ham Python adıyla görünür."""
+    packets = [_packet(i * 0.001, sport=1024 + i, tcp_flags="S") for i in range(600)]
+    packets += [_packet(i * 0.1, dport=i + 1, tcp_flags="S") for i in range(30)]
+    packets += [
+        _packet(i * 0.1, dst=f"192.168.2.{i + 1}", dport=445, tcp_flags="S") for i in range(30)
+    ]
+    packets += [_dns(i, f"{i:02d}{'ab' * 25}.evil.com", "TXT") for i in range(40)]
+    packets += [_dns(0, "xk3j9q7zv2mwp8.com"), _dns(0, "d3a7k9x2qbz8mf.cloudfront.net")]
+    packets += [_icmp(i * 0.01, CLIENT, RESOLVER, 8) for i in range(150)]
+    packets += [_packet(i, dst="8.8.8.8", length=1024 * 1024, tcp_flags="A") for i in range(60)]
+    findings = ThreatDetector().detect(packets)
+    assert len({f.rule_id for f in findings}) == 11
+    missing = {key for f in findings for key in f.evidence} - set(reporter._EVIDENCE_LABELS)
+    assert missing == set()

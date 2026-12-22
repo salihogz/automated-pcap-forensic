@@ -2,9 +2,11 @@
 
 Guidance for Claude Code (claude.ai/code) when working in this repository.
 
-## Read this first
+## Architecture: `docs/ARCHITECTURE.md`
 
-@docs/ARCHITECTURE.md
+Not loaded automatically. Before changing behaviour, read "Pipeline and modules" (what each
+module owns, which design decisions must stay) and, for tests or Docker, the matching section.
+Not needed for typo-level edits.
 
 That file is the single source of truth for how the pipeline works, what every
 module is responsible for, and which design decisions must not be "simplified"

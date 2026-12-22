@@ -53,6 +53,7 @@ matplotlib.use("Agg")  # GUI'siz ortamlarda (sunucu/CI) render için zorunlu.
 import matplotlib.pyplot as plt
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from jinja2.exceptions import TemplateError, UndefinedError
+from matplotlib.ticker import FuncFormatter, NullFormatter
 
 import config
 from modules.models import GeneralStatistics, ThreatFinding, ThreatSeverity
@@ -271,7 +272,9 @@ class ReportMetadata:
     python_version: str = field(
         default_factory=lambda: f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     )
-    generated_at: datetime = field(default_factory=datetime.now)
+    # UTC: rapordaki diğer tüm zamanlar UTC'dir; dilimi yazılmamış bir yerel saat
+    # onlarla karıştırılırdı.
+    generated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
 @dataclass(frozen=True, slots=True)
@@ -349,6 +352,14 @@ _EVIDENCE_TIME_KEYS: Final[frozenset[str]] = frozenset(
 
 _EVIDENCE_LABELS: Final[dict[str, str]] = {
     "distinct_port_count": "Farklı Port Sayısı",
+    "distinct_host_count": "Farklı Host Sayısı",
+    "distinct_source_count": "Farklı Kaynak Sayısı",
+    "distinct_query_count": "Farklı Sorgu Adı Sayısı",
+    "sampled_hosts": "Örneklenen Hostlar",
+    "sampled_sources": "Örneklenen Kaynaklar",
+    "target_port": "Hedef Port",
+    "provider_verdicts": "Sağlayıcı Hükümleri",
+    "contacted_by": "İletişim Kuran Hostlar",
     "time_window_seconds": "Zaman Penceresi (sn)",
     "first_seen_epoch": "İlk Görülme",
     "last_seen_epoch": "Son Görülme",
@@ -420,6 +431,10 @@ def _format_evidence_value(value: Any) -> Any:
             return "-"
         if all(isinstance(item, dict) for item in value):
             return "\n".join(_format_evidence_record(item) for item in value)
+        # Port listesi gibi kısa sayılar tek satıra sığar; alt alta dizilince
+        # tek bir bulgu raporda bir ekran boyu yer kaplıyordu.
+        if all(isinstance(item, int) for item in value):
+            return ", ".join(map(str, value))
         return "\n".join(str(item) for item in value)
     return value
 
@@ -449,7 +464,7 @@ def _format_timestamp_value(value: Any) -> str:
         return datetime.fromtimestamp(float(value), tz=UTC).strftime(
             "%Y-%m-%d %H:%M:%S UTC"
         )
-    except (TypeError, ValueError, OSError):
+    except (TypeError, ValueError, OSError, OverflowError):
         return str(value)
 
 
@@ -493,8 +508,30 @@ def _format_bytes(num_bytes: float) -> str:
     raise AssertionError("ulaşılamaz: döngü 'TB' biriminde her zaman döner")
 
 
+# Aynı kural/kaynak/hedef altında AYRI olayları birbirinden ayıran kanıt alanları.
+_GROUPING_EVIDENCE_KEYS: Final[tuple[str, ...]] = ("base_domain", "target_port")
+
+
+def _finding_group_key(finding: ThreatFinding) -> tuple[Any, ...]:
+    """Tekrar sayılacak bulguların ortak anahtarı.
+
+    Yalnızca (kural, kaynak, hedef) kullanılırsa farklı olaylar birleşir ve
+    satır sadece sonuncunun kanıtını gösterir: aynı hostun :80 ve :443'üne
+    yapılan iki flood ya da iki ayrı alan adına kurulan DNS tünelinin biri
+    rapordan kayboluyordu. Önem de anahtardadır; aksi halde HIGH bir tekrar
+    CRITICAL olanın yerine geçebilirdi.
+    """
+    return (
+        finding.rule_id,
+        finding.source,
+        finding.destination,
+        finding.severity,
+        *(finding.evidence.get(key) for key in _GROUPING_EVIDENCE_KEYS),
+    )
+
+
 def _group_recurring_findings(findings: Sequence[ThreatFinding]) -> list[ThreatFinding]:
-    """Aynı (rule_id, source, destination) üçlüsü için tekrar eden bulguları
+    """Aynı olaya ait (bkz. `_finding_group_key`) tekrar eden bulguları
     rapor GÖRÜNÜMÜNDE tek satıra indirger.
 
     Neden gerekli: Kayan pencere tabanlı kurallar (Port Scan ve benzerleri),
@@ -514,11 +551,11 @@ def _group_recurring_findings(findings: Sequence[ThreatFinding]) -> list[ThreatF
     ayrı tespit tek bir CRITICAL bulgu gibi görünüp risk skorunu yanlışlıkla
     düşürür.
     """
-    groups: dict[tuple[str, str, str | None], list[ThreatFinding]] = defaultdict(list)
-    order: list[tuple[str, str, str | None]] = []
+    groups: dict[tuple[Any, ...], list[ThreatFinding]] = defaultdict(list)
+    order: list[tuple[Any, ...]] = []
 
     for finding in findings:
-        key = (finding.rule_id, finding.source, finding.destination)
+        key = _finding_group_key(finding)
         if key not in groups:
             order.append(key)
         groups[key].append(finding)
@@ -820,7 +857,7 @@ class ChartBuilder:
         ax.set_title("Protokol Dağılımı")
 
         if use_log:
-            ax.set_xscale("log")
+            self._apply_log_scale(ax)
             # Log ekseninde bar tabanı 0 olamaz; sol sınır 1 paketin biraz
             # altına çekilir ki en küçük protokolün barı da görünür kalsın.
             ax.set_xlim(left=0.7, right=max(values) * 3)
@@ -937,7 +974,7 @@ class ChartBuilder:
         drawn_values = list(reversed(bar_values))
         smallest = min(v for v in drawn_values if v > 0)
         if max(drawn_values) / smallest >= self._LOG_SCALE_RATIO_THRESHOLD:
-            ax.set_xscale("log")
+            self._apply_log_scale(ax)
             ax.set_xlim(left=0.7, right=max(drawn_values) * 3)
             ax.set_xlabel("Paket Sayısı (logaritmik ölçek)")
         else:
@@ -1065,26 +1102,64 @@ class ChartBuilder:
             return None, []
 
         items = sorted(timeline.items())
+        # Bir günü aşan capture'da yalnızca saat yazmak iki farklı günü aynı gösterir.
+        multi_day = items[-1][0] - items[0][0] >= 86400
+        time_format = "%d.%m %H:%M:%S" if multi_day else "%H:%M:%S"
         formatted_labels = [
-            datetime.fromtimestamp(ts, tz=UTC).strftime("%H:%M:%S")
-            for ts, _ in items
+            datetime.fromtimestamp(ts, tz=UTC).strftime(time_format) for ts, _ in items
         ]
-        values = [count for _, count in items]
+        bin_width, bins = self._resample_timeline(items)
+        values = [count for _, count in bins]
+        bin_labels = [
+            datetime.fromtimestamp(ts, tz=UTC).strftime(time_format) for ts, _ in bins
+        ]
 
         fig, ax = plt.subplots(figsize=self._FIGSIZE, dpi=self._DPI)
         ax.plot(range(len(values)), values, color="#dc2626", linewidth=1.5)
         ax.fill_between(range(len(values)), values, alpha=0.15, color="#dc2626")
         ax.set_title("Zaman Çizelgesi (Paket Trafiği)")
-        ax.set_ylabel("Paket Sayısı")
+        ax.set_ylabel(f"Paket Sayısı / {bin_width:g} sn")
+        ax.set_xlabel("Zaman (UTC)")
 
-        step = max(len(formatted_labels) // 10, 1)
-        tick_positions = range(0, len(formatted_labels), step)
+        step = max(len(bin_labels) // 10, 1)
+        tick_positions = range(0, len(bin_labels), step)
         ax.set_xticks(list(tick_positions))
-        ax.set_xticklabels([formatted_labels[i] for i in tick_positions], rotation=45, ha="right")
+        ax.set_xticklabels([bin_labels[i] for i in tick_positions], rotation=45, ha="right")
         fig.tight_layout()
 
         table_data = self._build_timeline_table(items, formatted_labels)
         return self._to_base64(fig), table_data
+
+    @staticmethod
+    def _apply_log_scale(ax: plt.Axes) -> None:
+        """X eksenini logaritmik yapar ve işaretleri düz sayı olarak yazar.
+
+        Varsayılan log biçimlendirici etiketleri mathtext ile üretir; mathtext
+        güvenlik gerekçesiyle kapalı olduğundan (bkz. `text.parse_math`)
+        eksende "100" yerine ham "$\\mathdefault{10^{2}}$" yazıyordu.
+        """
+        ax.set_xscale("log")
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda value, _pos: f"{value:,.0f}"))
+        ax.xaxis.set_minor_formatter(NullFormatter())
+
+    @staticmethod
+    def _resample_timeline(items: list[tuple[float, int]]) -> tuple[float, list[tuple[float, int]]]:
+        """Zaman çizelgesini EŞİT aralıklı, boşlukları sıfırla dolu dilimlere çevirir.
+
+        İstatistikler yalnızca paket görülen saniyeleri tutar. Bunlar olduğu gibi
+        yan yana çizildiğinde 10 saatlik bir sessizlik grafikte hiç görünmüyor,
+        iki ayrı saldırı dalgası tek ve kesintisiz bir olay gibi duruyordu.
+        Dilim sayısı sınırlıdır; bozuk tek bir zaman damgası milyonlarca boş
+        dilim üretemez.
+        """
+        start = items[0][0]
+        base = config.TIMELINE_BUCKET_SECONDS
+        slots = int((items[-1][0] - start) // base) + 1
+        width = base * math.ceil(slots / config.TIMELINE_CHART_MAX_POINTS)
+        counts = [0] * (int((items[-1][0] - start) // width) + 1)
+        for ts, count in items:
+            counts[int((ts - start) // width)] += count
+        return width, [(start + i * width, count) for i, count in enumerate(counts)]
 
     @staticmethod
     def _build_timeline_table(
@@ -1096,8 +1171,8 @@ class ChartBuilder:
         (saniye/bucket başına bir satır) gösterilir. Üzerindeyse -uzun
         capture'larda tablonun yüzlerce satıra çıkıp raporu kullanılamaz hale
         getirmemesi için- ardışık bucket'lar otomatik olarak daha geniş zaman
-        dilimlerinde toplanır (sum). Grafik bu yeniden örneklemeden etkilenmez,
-        tam çözünürlükle çizilmeye devam eder.
+        dilimlerinde toplanır (sum). Grafiğin dilimlemesi bundan bağımsızdır
+        (bkz. `_resample_timeline`).
         """
         max_rows = config.TIMELINE_TABLE_MAX_ROWS
         total_buckets = len(items)

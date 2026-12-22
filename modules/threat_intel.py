@@ -274,10 +274,13 @@ class ThreatIntelProvider(ABC):
                 url,
                 timeout=timeout,
                 verify=True,
+                # API anahtarı özel bir başlıkta taşınır; requests yönlendirmede
+                # yalnızca Authorization'ı siler, anahtar başka hosta sızardı.
+                allow_redirects=False,
                 **kwargs,
             )
 
-            if response.ok:
+            if response.ok and response.status_code < 300:
                 return response, None, None
 
             error_msg = self._extract_provider_error(response)
@@ -369,14 +372,20 @@ class VirusTotalProvider(ThreatIntelProvider):
             ]
 
             confidence = _calculate_vt_confidence(stats)
+            # Hiçbir motor oy vermemişse (hiç taranmamış IP) hüküm YOKTUR; 0
+            # işaretleme "temiz" değil "veri yok" demektir.
+            has_votes = confidence is not None
 
             return NormalizedIOCResult(
                 source=self.name,
                 ip=ip_str,
                 # Eşik altındaki motor sayısı "zararlı" hükmü doğurmaz ama
                 # raw_score'da korunur; rapor "temiz (ham skor: 2)" yazar.
-                is_malicious=malicious_count >= config.VIRUSTOTAL_MALICIOUS_ENGINE_THRESHOLD,
-                raw_score=malicious_count,
+                is_malicious=(
+                    malicious_count >= config.VIRUSTOTAL_MALICIOUS_ENGINE_THRESHOLD
+                    if has_votes else None
+                ),
+                raw_score=malicious_count if has_votes else None,
                 categories=tuple(sorted(flagged_engines)),
                 last_seen=_parse_unix_timestamp(attributes.get("last_analysis_date")),
                 queried_at=queried_at,
@@ -448,7 +457,10 @@ class AbuseIPDBProvider(ThreatIntelProvider):
             payload = response.json()
             data = payload.get("data", {})
 
-            abuse_score = _safe_int(data.get("abuseConfidenceScore"), default=0) or 0
+            abuse_score = _safe_int(data.get("abuseConfidenceScore"))
+            if abuse_score is None:
+                # Eksik alanı 0 saymak, şeması bozuk bir yanıtı "temiz" hükmüne çevirirdi.
+                raise ValueError("abuseConfidenceScore alanı yok")
             categories = _extract_abuseipdb_categories(data.get("reports") or [])
 
             confidence = (
@@ -515,8 +527,10 @@ class AlienVaultOTXProvider(ThreatIntelProvider):
 
         try:
             payload = response.json()
-            pulse_info = payload.get("pulse_info", {})
-            pulse_count = _safe_int(pulse_info.get("count"), default=0) or 0
+            pulse_info = payload.get("pulse_info") or {}
+            pulse_count = _safe_int(pulse_info.get("count"))
+            if pulse_count is None:
+                raise ValueError("pulse_info.count alanı yok")
             pulses = pulse_info.get("pulses", []) or []
 
             tags: set[str] = set()

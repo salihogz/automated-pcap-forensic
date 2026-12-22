@@ -88,6 +88,8 @@
     th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--border); font-size: 13px; word-wrap: break-word; }
     th { background: var(--panel-alt); color: var(--muted); text-transform: uppercase; font-size: 11px; letter-spacing: 0.04em; position: sticky; top: 0; z-index: 10; }
     tr:last-child td { border-bottom: none; }
+    /* Kanıt hücresi uzundur; ortalanan başlık ve önem, satırın görünmeyen yerinde kalıyordu. */
+    table.findings td { vertical-align: top; }
     
     .chart-container {
         display: grid;
@@ -150,10 +152,9 @@
     }
     .evidence-row {
         display: flex;
-        /* flex-wrap + evidence-val'in min-width'i birlikte şunu sağlar: kısa
-           değerler ("Sorgu Sayısı: 45") etiketle aynı satırda kalır, ancak
-           etiket genişse değer kendi satırına inip kutunun tam genişliğini
-           kullanır. Aksi halde "Örneklenen Sorgular:" gibi uzun bir etiket
+        /* flex-wrap + `.evidence-val.block` birlikte şunu sağlar: kısa
+           değerler ("Sorgu Sayısı: 45") etiketle aynı satırda kalır, uzun
+           değerler kendi satırına inip kutunun tam genişliğini kullanır. Aksi halde "Örneklenen Sorgular:" gibi uzun bir etiket
            değere ~40px bırakıp satırı yüzlerce piksel uzatıyordu. */
         flex-wrap: wrap;
         justify-content: space-between;
@@ -179,9 +180,12 @@
         overflow-wrap: anywhere;
         text-align: right;
         flex: 1 1 auto;
-        min-width: 55%;
+        min-width: 0;
         white-space: pre-line;
     }
+    /* Çok satırlı ya da uzun kanıt kendi satırına iner ve sola yaslanır; sağa
+       yaslı, ortadan bölünmüş alan adlarının nerede başladığı okunmuyordu. */
+    .evidence-val.block { flex-basis: 100%; text-align: left; margin-top: 2px; }
 
     .finding-title {
         font-weight: 600;
@@ -244,16 +248,27 @@
     <h1>PCAP Adli Analiz Raporu</h1>
     <p>
         {{ metadata.source_file }} &nbsp;•&nbsp; 
-        Oluşturulma: {% if metadata.generated_at.strftime is defined %}{{ metadata.generated_at.strftime('%d.%m.%Y %H:%M:%S') }}{% else %}{{ metadata.generated_at }}{% endif %} &nbsp;•&nbsp; 
+        Oluşturulma: {% if metadata.generated_at.strftime is defined %}{{ metadata.generated_at.strftime('%d.%m.%Y %H:%M:%S %Z') }}{% else %}{{ metadata.generated_at }}{% endif %} &nbsp;•&nbsp; 
         Tool: v{{ metadata.tool_version }}
     </p>
 </header>
 
 <main>
 
+    {% if statistics.capture_notes %}
+    <section id="capture_notes">
+        <h2>Delil Eksik İşlendi</h2>
+        <ul class="exec-summary">
+            {% for note in statistics.capture_notes %}
+            <li>{{ note }}</li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% endif %}
+
     <!-- Executive Summary -->
     <section>
-        <h2>Executive Summary (Yönetici Özeti)</h2>
+        <h2>Yönetici Özeti</h2>
         <div class="exec-summary">
             Analiz edilen <strong>{{ metadata.source_file }}</strong> isimli PCAP dosyasında toplam 
             <strong>{% if statistics.total_packets_formatted is defined %}{{ statistics.total_packets_formatted }}{% else %}{{ "{:,}".format(statistics.total_packets) }}{% endif %}</strong> paket başarıyla incelenmiştir.
@@ -266,7 +281,7 @@
                     {% endfor %}
                 </strong>şeklindedir. Sistem genelinde belirlenen risk seviyesi <strong>{{ risk_summary.risk_level }}</strong> (Ağırlıklı Skor: {{ risk_summary.risk_score }}) olarak değerlendirilmiştir.
             {% else %}
-                herhangi bir güvenlik ihlali veya şüpheli aktivite tespiti yapılmamıştır. Sistem genel risk seviyesi <strong>TEMİZ</strong> olarak değerlendirilmiştir.
+                tanımlı kuralların eşiklerini aşan bir davranış görülmemiştir (risk seviyesi: <strong>{{ risk_summary.risk_level }}</strong>). Bu, trafiğin zararsız olduğunun kanıtı DEĞİLDİR.
             {% endif %}
         </div>
     </section>
@@ -410,17 +425,17 @@
             ({{ findings|length }} desen{% if risk_summary.total_findings != findings|length %}, toplam {{ risk_summary.total_findings }} olay{% endif %})
         </h2>
         {% if findings %}
-        <table>
+        <table class="findings">
             <caption>Tespit Edilen Adli Tehdit Bulguları Listesi</caption>
             <thead>
                 <tr>
-                    <th scope="col" style="width: 12%;">Zaman</th>
-                    <th scope="col" style="width: 13%;">Rule ID</th>
-                    <th scope="col" style="width: 10%;">Önem</th>
-                    <th scope="col" style="width: 12%;">Kaynak IP</th>
-                    <th scope="col" style="width: 12%;">Hedef IP</th>
-                    <th scope="col" style="width: 22%;">Başlık &amp; Açıklama</th>
-                    <th scope="col" style="width: 19%;">Kanıt</th>
+                    <th scope="col" style="width: 11%;">Zaman</th>
+                    <th scope="col" style="width: 12%;">Kural</th>
+                    <th scope="col" style="width: 9%;">Önem</th>
+                    <th scope="col" style="width: 10%;">Kaynak IP</th>
+                    <th scope="col" style="width: 10%;">Hedef IP</th>
+                    <th scope="col" style="width: 20%;">Başlık &amp; Açıklama</th>
+                    <th scope="col" style="width: 28%;">Kanıt</th>
                 </tr>
             </thead>
             <tbody>
@@ -461,7 +476,7 @@
                             {% for label, val in finding.evidence_display %}
                             <div class="evidence-row">
                                 <span class="evidence-key">{{ label }}:</span>
-                                <span class="evidence-val">{{ val }}</span>
+                                <span class="evidence-val{% if val is string and ('\n' in val or val|length > 30) %} block{% endif %}">{{ val }}</span>
                             </div>
                             {% endfor %}
                         </div>
@@ -600,8 +615,9 @@
            okuyabilir. #}
         <div class="empty-state">
             Threat Intelligence zenginleştirmesi çalıştırılmadı: capture'da dış
-            sağlayıcılara sorulabilecek genel (public) bir IP bulunmadı ya da
-            hiçbir sağlayıcı için API anahtarı yapılandırılmadı.
+            sağlayıcılara sorulabilecek genel (public) bir IP bulunmadı, hiçbir
+            sağlayıcı için API anahtarı yapılandırılmadı ya da sorgu
+            <code>--no-intel</code> ile kapatıldı.
             <strong>Bu, IP'lerin temiz olduğu anlamına GELMEZ.</strong>
         </div>
 
@@ -640,7 +656,7 @@
 </main>
 
 <footer>
-    Automated PCAP Forensic Analysis Tool — Reporter v{{ metadata.tool_version }} | Rapor Oluşturulma: {% if metadata.generated_at.strftime is defined %}{{ metadata.generated_at.strftime('%d.%m.%Y %H:%M:%S') }}{% else %}{{ metadata.generated_at }}{% endif %}
+    Automated PCAP Forensic Analysis Tool — Reporter v{{ metadata.tool_version }} | Rapor Oluşturulma: {% if metadata.generated_at.strftime is defined %}{{ metadata.generated_at.strftime('%d.%m.%Y %H:%M:%S %Z') }}{% else %}{{ metadata.generated_at }}{% endif %}
 </footer>
 
 </body>
