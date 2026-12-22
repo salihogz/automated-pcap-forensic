@@ -51,7 +51,12 @@ jobs:
       # Transitif bağımlılıklar da dahil olsun diye kurulu ortamın tamamı
       # taranıyor (-r requirements.txt yalnızca doğrudan olanları görürdü).
       - name: Security audit (pip-audit)
-        run: pip-audit --strict
+      #
+      # İSTİSNA: CVE-2026-137940 (pillow, ImageMath tamsayı bölmesi). Yaması henüz
+      # yok ve araç ImageMath kullanmıyor; pillow yalnızca matplotlib/reportlab
+      # üzerinden, kendi ürettiğimiz PNG'ler için çalışıyor. Yamalı sürüm
+      # çıkınca bu istisna KALDIRILMALIDIR.
+        run: pip-audit --strict --ignore-vuln CVE-2026-137940
 
       - name: Test (pytest + coverage)
         run: pytest --cov --cov-report=term-missing --cov-report=xml
