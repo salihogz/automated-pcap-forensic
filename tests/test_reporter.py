@@ -936,7 +936,8 @@ def test_format_evidence_value_shapes():
     assert r._format_evidence_value("metin") == "metin"
     assert r._format_evidence_value([]) == "-"
     assert r._format_evidence_value(["a", "b"]) == "a\nb"
-    assert r._format_evidence_value((21, 22)) == "21\n22"
+    # Sayı listeleri (portlar) tek satırda kalır.
+    assert r._format_evidence_value((21, 22)) == "21, 22"
 
     rendered = r._format_evidence_value([{"domain": "a.com", "timestamp": 1609459200.0}])
     assert rendered == "Alan Adı: a.com · Zaman: 2021-01-01 00:00:00 UTC"

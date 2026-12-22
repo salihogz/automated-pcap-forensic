@@ -128,9 +128,9 @@ class PCAPParser:
         Uyarı tek bir sayı yerine ARALIK verir. Bellek paket sayısıyla orantılı
         olduğundan, aynı dosya boyutu paket boyutuna göre çok farklı bellek
         gerektirir: minimum boyutlu (64 bayt) paketlerle dosya boyutunun ~5
-        katı, büyük paketlerle ~0,15 katı. Tek bir kötümser çarpan basmak
+        katı, büyük paketlerle ~0,21 katı. Tek bir kötümser çarpan basmak
         (önceki davranış) 1,3 GB'lık gerçek bir capture için "6513 MB
-        gerekebilir" diyordu; gerçekte 179 MB kullanıldı. Bu 36 kat sapma,
+        gerekebilir" diyordu; gerçekte 269 MB kullanıldı. Bu 24 kat sapma,
         analisti gereksiz yere dosyayı bölmeye yönlendirir.
         """
         try:

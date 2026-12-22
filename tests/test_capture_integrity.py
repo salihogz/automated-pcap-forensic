@@ -227,3 +227,23 @@ def test_pdf_lists_evidence_line_by_line_under_readable_headers(tmp_path, monkey
     header, row = next(t for t in tables if len(t[0]) == 5)
     assert all(cell.style.textColor == colors.white for cell in header)
     assert "a.evil.com<br/>b.evil.com" in row[4].text
+
+
+@pytest.mark.parametrize("chart", ["protocol", "layered"])
+def test_log_axis_labels_are_plain_numbers(monkeypatch, chart):
+    """mathtext kapalıyken log ekseni ham "$\\mathdefault{10^{2}}$" basıyordu."""
+    labels = []
+
+    def capture(fig):
+        fig.canvas.draw()
+        labels.extend(t.get_text() for t in fig.axes[0].get_xticklabels(which="both"))
+        return "png"
+
+    monkeypatch.setattr(ChartBuilder, "_to_base64", staticmethod(capture))
+    counts = {"TLS": 50_000, "NTP": 3}
+    if chart == "protocol":
+        ChartBuilder().protocol_distribution_chart(counts)
+    else:
+        ChartBuilder().layered_protocol_chart(counts, counts, counts)
+    assert "1,000" in labels
+    assert not any("$" in label for label in labels)

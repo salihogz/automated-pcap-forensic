@@ -14,7 +14,7 @@ LOGS_DIR = BASE_DIR / "logs"
 # reporter.py "1.2.0-forensic"); rapordaki "Araç Sürümü" alanı adli bir
 # belgede yer aldığı için hangi sürümün üretildiği tek bir yerden
 # okunabilmelidir.
-TOOL_VERSION = "1.3.0"
+TOOL_VERSION = "1.4.0"
 
 # ==========================
 # General Statistics
@@ -256,7 +256,7 @@ SUPPORTED_EXTENSIONS = (".pcap", ".pcapng")
 #   - 64 baytlık minimum paketlerden oluşan bir dosyada MB başına ~16.000 paket
 #     vardır; paket başına ~300 bayt ile dosya boyutunun ~5 KATI bellek gerekir.
 #   - Ölçüm (1,3 GB'lık gerçek capture, ortalama paket ~5,7 KB): 236.843 paket,
-#     zirve 179 MB RSS -- yani dosya boyutunun ~0,14 KATI.
+#     dört çıktı biçimiyle zirve 269 MB RSS -- yani dosya boyutunun ~0,21 KATI.
 #
 # Tek bir çarpanla "X MB gerekecek" demek bu yüzden yanıltıcıdır: kötümser uç,
 # büyük paketli capture'larda gerçek kullanımın 30 katından fazlasını gösterip
@@ -273,7 +273,7 @@ LARGE_CAPTURE_WORST_CASE_MEMORY_FACTOR = 5
 # 1,3 GB'lık gerçek bir capture üzerinde ölçülen tipik oran (ortalama ~5,7 KB
 # paket). Alt sınır olarak değil, "büyük paketli capture'larda beklenen"
 # değer olarak sunulur.
-LARGE_CAPTURE_TYPICAL_MEMORY_FACTOR = 0.15
+LARGE_CAPTURE_TYPICAL_MEMORY_FACTOR = 0.21
 
 PROTOCOL_MAP = {
     1: "ICMP",

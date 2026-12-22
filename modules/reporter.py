@@ -53,6 +53,7 @@ matplotlib.use("Agg")  # GUI'siz ortamlarda (sunucu/CI) render için zorunlu.
 import matplotlib.pyplot as plt
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from jinja2.exceptions import TemplateError, UndefinedError
+from matplotlib.ticker import FuncFormatter, NullFormatter
 
 import config
 from modules.models import GeneralStatistics, ThreatFinding, ThreatSeverity
@@ -430,6 +431,10 @@ def _format_evidence_value(value: Any) -> Any:
             return "-"
         if all(isinstance(item, dict) for item in value):
             return "\n".join(_format_evidence_record(item) for item in value)
+        # Port listesi gibi kısa sayılar tek satıra sığar; alt alta dizilince
+        # tek bir bulgu raporda bir ekran boyu yer kaplıyordu.
+        if all(isinstance(item, int) for item in value):
+            return ", ".join(map(str, value))
         return "\n".join(str(item) for item in value)
     return value
 
@@ -852,7 +857,7 @@ class ChartBuilder:
         ax.set_title("Protokol Dağılımı")
 
         if use_log:
-            ax.set_xscale("log")
+            self._apply_log_scale(ax)
             # Log ekseninde bar tabanı 0 olamaz; sol sınır 1 paketin biraz
             # altına çekilir ki en küçük protokolün barı da görünür kalsın.
             ax.set_xlim(left=0.7, right=max(values) * 3)
@@ -969,7 +974,7 @@ class ChartBuilder:
         drawn_values = list(reversed(bar_values))
         smallest = min(v for v in drawn_values if v > 0)
         if max(drawn_values) / smallest >= self._LOG_SCALE_RATIO_THRESHOLD:
-            ax.set_xscale("log")
+            self._apply_log_scale(ax)
             ax.set_xlim(left=0.7, right=max(drawn_values) * 3)
             ax.set_xlabel("Paket Sayısı (logaritmik ölçek)")
         else:
@@ -1124,6 +1129,18 @@ class ChartBuilder:
 
         table_data = self._build_timeline_table(items, formatted_labels)
         return self._to_base64(fig), table_data
+
+    @staticmethod
+    def _apply_log_scale(ax: plt.Axes) -> None:
+        """X eksenini logaritmik yapar ve işaretleri düz sayı olarak yazar.
+
+        Varsayılan log biçimlendirici etiketleri mathtext ile üretir; mathtext
+        güvenlik gerekçesiyle kapalı olduğundan (bkz. `text.parse_math`)
+        eksende "100" yerine ham "$\\mathdefault{10^{2}}$" yazıyordu.
+        """
+        ax.set_xscale("log")
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda value, _pos: f"{value:,.0f}"))
+        ax.xaxis.set_minor_formatter(NullFormatter())
 
     @staticmethod
     def _resample_timeline(items: list[tuple[float, int]]) -> tuple[float, list[tuple[float, int]]]:

@@ -6,7 +6,7 @@
 
 > An automated PCAP/PCAPNG forensic analysis tool developed in Python for Digital Forensics & Incident Response (DFIR) and Network Security.
 
-> **Project Status:** ✅ Production-Ready — roadmap ~97% complete ([what's left](#development-status))
+> **Project status:** feature-complete learning and portfolio project ([what's left](#development-status)). Treat its output as input for an analyst, not as a verdict; see [Known limitations](#known-limitations).
 
 ---
 
@@ -44,7 +44,7 @@ This project automatically analyzes `.pcap` and `.pcapng` files and generates a 
 
 The primary goal of this project is to improve my Python, DFIR, and software engineering skills while building a production-oriented portfolio project.
 
-The tool is complete and fully operational: **~97% of the planned roadmap is done** (see [Development Status](#development-status)). Future development focuses on adding new detection techniques while preserving the existing architecture.
+Every planned capability is implemented; see [Development Status](#development-status) for what remains.
 
 ---
 
@@ -77,7 +77,7 @@ ABUSEIPDB_API_KEY=your_abuseipdb_key
 OTX_API_KEY=your_otx_key
 ```
 
-A provider with no key configured is **skipped**, not treated as an error — the tool runs fine with no `.env` at all, it just won't enrich IPs. Free tiers are enough to try it: VirusTotal gives 500 lookups/day, AbuseIPDB 1000 checks/day.
+A provider with no key configured is **skipped**, not treated as an error — the tool runs fine with no `.env` at all, it just won't enrich IPs. If keys *are* configured, every public IP in the capture is sent to those providers; pass `--no-intel` when the investigation is confidential. Free tiers are enough to try it: VirusTotal gives 500 lookups/day, AbuseIPDB 1000 checks/day.
 
 Each provider has a **threshold** before its verdict counts as malicious (`config.py`: 3 VirusTotal engines, AbuseIPDB confidence 25, 3 OTX pulses). One or two engines flagging a CDN address is routine noise, so without thresholds ordinary infrastructure gets stamped malicious. The raw score is always reported either way — a below-threshold signal stays visible, it just doesn't become a verdict.
 
@@ -110,7 +110,7 @@ Notes that affect how you run it:
 - **Captures are never baked into the image** — mount them read-only at runtime. Only the synthetic demo capture ships inside, so `docker run` works with no volumes at all.
 - **`.env` is never baked in either** — pass it with `--env-file`.
 - **The container runs as non-root** (`forensic`, UID 1000). If your host UID isn't 1000, add `--user "$(id -u):$(id -g)"` so files written to the mounted `reports/` belong to you.
-- **The container clock is UTC**, so timestamps differ from a host run. Exports carry an explicit offset, so nothing is ambiguous.
+- **The container clock is UTC.** Capture times are always reported in UTC, and generation times carry an explicit zone or offset, so nothing is ambiguous.
 
 ---
 
@@ -139,6 +139,7 @@ python main.py --format all
 | --- | --- |
 | `-f`, `--file` | Path to the PCAP/PCAPNG file to analyze |
 | `-v`, `--verbose` | Enable DEBUG-level logging |
+| `--no-intel` | Never contact threat-intel providers, even if keys are configured |
 | `--format` | Output formats to produce: `html`, `json`, `csv`, `pdf`, or `all`. Multiple values allowed. Default: `html` |
 
 All outputs are written to `reports/<clean|malicious>/`. The subfolder is derived from the capture's parent directory name (`samples/malicious/x.pcapng` → `reports/malicious/`); anything else falls back to `clean/`.
@@ -175,9 +176,13 @@ Each enriched IP gets one consensus verdict, computed once and reused by every f
 
 **A provider that couldn't answer is never counted as clean.** `is_malicious` is tri-state and stays tri-state everywhere: `true`/`false`/`null` in JSON, `true`/`false`/`unknown` in CSV (never a blank cell, which reads as "false"), "no verdict" in the PDF.
 
+### Damaged or partial captures
+
+A capture cut off mid-write (Ctrl+C, full disk) or corrupted halfway is still evidence. The tool keeps every packet it could read and states what is missing (truncation point, skipped packets, unreadable timestamps) in **every** output format, not just the log. Only a file that yields no packets at all is an error. Sizes are on-the-wire lengths, so captures taken with a short snap length (`tcpdump -s 96`) still report real traffic volume.
+
 ### The demo capture
 
-`samples/malicious/demo_capture.pcapng` is committed to the repository so the tool can be run immediately after cloning. It is **synthetic**: every address is from RFC 5737 (TEST-NET) or RFC 1918, so none of it can belong to a real host. It deliberately triggers 9 of the 12 detection rules, and also contains ordinary DNS/NTP response traffic as a regression guard against the port-scan false positive.
+`samples/malicious/demo_capture.pcapng` is committed to the repository so the tool can be run immediately after cloning. It is **synthetic**: every address is from RFC 5737 (TEST-NET) or RFC 1918, so none of it can belong to a real host. It deliberately triggers 9 of the 12 rules (the others need a SYN flood, a 50 MB transfer or a provider verdict), and also contains ordinary DNS/NTP response traffic as a regression guard against the port-scan false positive.
 
 Regenerate it (deterministic — same bytes every run) with:
 
@@ -192,7 +197,7 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 ## Current Features
 
 - PCAP / PCAPNG parsing
-- Streaming packet parsing (`PcapReader`, never `rdpcap`) — but see [the memory limitation](#known-limitation-memory-on-very-large-captures)
+- Streaming packet parsing (`PcapReader`, never `rdpcap`) — but see [the memory limitation](#memory-on-very-large-captures)
 - General traffic statistics
 - Protocol statistics
 - Rule-based threat detection (12 rules, see below)
@@ -241,7 +246,7 @@ All thresholds and time windows are defined in `config.py`, which is the single 
 
 ```
 Automated-PCAP-Forensic/
-├── modules/                 # parser, statistics, threat_detector, threat_intel, reporter, models
+├── modules/                 # parser, statistics, threat_detector, threat_intel, intel_findings, reporter, models
 │   └── exporters/           # JSON / CSV / PDF export formats (shared ExportPayload)
 ├── templates/               # report.html.j2 (Jinja2 view layer)
 ├── tests/                   # pytest suite + snapshots/
@@ -259,7 +264,7 @@ Automated-PCAP-Forensic/
 ├── pyproject.toml           # ruff / pytest / coverage configuration
 ├── requirements.txt         # runtime dependencies
 ├── requirements-dev.txt     # test & lint dependencies
-├── SECURITY.md             # threat model & vulnerability reporting
+├── SECURITY.md              # threat model & vulnerability reporting
 ├── LICENSE
 └── README.md
 ```
@@ -275,6 +280,7 @@ PCAPParser.parse()           →  list[PacketInfo]
 build_general_statistics()   →  GeneralStatistics
 ThreatDetector.detect()      →  list[ThreatFinding]
 ThreatIntelService.enrich()  →  dict[str, list[NormalizedIOCResult]]   (parallel, public IPs only)
+build_intel_findings()       →  list[ThreatFinding]                   (known-bad IPs reach the risk level)
         │
         ├─ Reporter.generate()   →  reports/<clean|malicious>/<name>_report.html
         └─ Exporter.export()     →  ...json / ...csv / ...pdf     (--format)
@@ -290,7 +296,7 @@ Data contracts live in `modules/models.py` and are shared across every stage. `P
 
 ## Development Status
 
-**Roadmap: ~97% complete.** Every capability the project set out to build is implemented, tested and running in CI. Two items remain, and neither is a gap left by accident — see below.
+Every capability the project set out to build is implemented, tested and running in CI. Two open-ended items remain.
 
 ### Completed
 
@@ -303,14 +309,14 @@ Data contracts live in `modules/models.py` and are shared across every stage. `P
 - CSV Export
 - PDF Export
 - Docker Support
-- Test suite (428 tests, 95% coverage)
+- Test suite (430 tests, 95% coverage)
 - Environment-based Configuration
 - Comprehensive Error Handling
 
 ### Remaining
 
 - **Additional detection rules** — open-ended by nature; a rule set is never "finished". The 12 shipped rules are a baseline, and the architecture (a threshold pair in `config.py` + a private `_detect_*` method) lets a new rule land without touching the existing ones.
-- **Chunked processing for very large captures** — deliberately deferred, because getting the window overlap or deduplication wrong produces *silent false negatives*, the worst failure mode a forensic tool can have. See [Known Limitation](#known-limitation-memory-on-very-large-captures); analysis is never refused, only warned about.
+- **Chunked processing for very large captures** — deliberately deferred, because getting the window overlap or deduplication wrong produces *silent false negatives*, the worst failure mode a forensic tool can have. See [Known Limitation](#memory-on-very-large-captures); analysis is never refused, only warned about.
 
 ---
 
@@ -327,7 +333,7 @@ pip-audit                                           # dependency vulnerability s
 
 Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency vulnerability scan (`pip-audit`, covering transitive dependencies) and the test suite on every push.
 
-**Current status:** 428 / 428 tests passing · **95%** total coverage (branch coverage enabled)
+**Current status:** 430 / 430 tests passing · **95%** total coverage (branch coverage enabled)
 
 | Module | Coverage |
 | --- | --- |
@@ -356,19 +362,26 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
 
 ---
 
-## Known Limitation: Memory on Very Large Captures
+## Known limitations
+
+- **Detection is heuristic.** DGA scoring was measured at 0.9% false positives on 20,000 word pairs, catching about 97% of random letter+digit names but only about half of random letters-only names. Some security products encode data in DNS lookups and look like tunnels.
+- **Encrypted traffic is not decrypted**; rules work on metadata, timing and volume.
+- **Tunnels (GRE, IP-in-IP)** are reported by their outer addresses; inner connections are not analysed separately.
+- **IPv6 direction is inferred.** Without NAT, "inside" cannot be read from the address, so IPv6 exfiltration is reported as HIGH rather than CRITICAL.
+
+### Memory on very large captures
 
 Parsing streams the file (`PcapReader`, never `rdpcap`), but the resulting `PacketInfo` objects are all held in memory, because the detection rules need to see the whole capture.
 
-Measured on a 300k-packet capture with realistic IP diversity: **291 bytes per packet** held after parsing, peaking at ~480 bytes during detection. So roughly:
+Measured on a 300k-packet capture with realistic IP diversity: roughly **310 bytes per packet** held after parsing, peaking at ~500 bytes during detection. So roughly:
 
 | Capture | Approx. memory |
 | --- | --- |
-| 300k packets | ~85 MB |
-| 1M packets | ~290 MB |
-| 10M packets | ~2.9 GB |
+| 300k packets | ~90 MB |
+| 1M packets | ~310 MB |
+| 10M packets | ~3.1 GB |
 
-Memory scales with *packet count*, not file size — a capture of small packets holds far more packets per MB. The spread is wide enough that a single number would mislead: a 1.3 GB capture of 5.7 KB packets measured **179 MB** peak RSS (0.14× the file size), while the same 1.3 GB made of minimum-size 64-byte packets would need roughly 5× the file size. Captures above 500 MB therefore log a warning giving that *range*, not one figure. The analysis is **not** refused, since refusing to process a large piece of evidence would be unacceptable in a forensic tool.
+Memory scales with *packet count*, not file size — a capture of small packets holds far more packets per MB. The spread is wide enough that a single number would mislead: a 1.3 GB capture of 5.7 KB packets measured **269 MB** peak RSS with all four output formats (0.21× the file size, 59 seconds), while the same 1.3 GB made of minimum-size 64-byte packets would need roughly 5× the file size. Captures above 500 MB therefore log a warning giving that *range*, not one figure. The analysis is **not** refused, since refusing to process a large piece of evidence would be unacceptable in a forensic tool.
 
 The planned fix is chunked processing: every detection rule has a bounded time window (the largest is exfiltration's 300s), so the capture can be split into time slices with an overlap of at least that window, with findings deduplicated across the overlap. This is deferred rather than rushed — getting the overlap or deduplication wrong would produce *silent false negatives*, which is the worst possible failure mode for a forensic tool.
 
@@ -376,7 +389,7 @@ The planned fix is chunked processing: every detection rule has a bounded time w
 
 ## Security
 
-The capture file is **untrusted input** — whoever's traffic is captured controls the domain names and packet contents that end up in the report, and the person at risk is the analyst who opens it. Two real attacks in that class have already been found and fixed (spreadsheet formula injection through a threat-intel tag, and a hostname that suppressed report generation entirely). See [SECURITY.md](SECURITY.md) for the threat model, the defences in place, and how to report a vulnerability.
+The capture file is **untrusted input** — whoever's traffic is captured controls the domain names and packet contents that end up in the report, and the person at risk is the analyst who opens it. Real attacks in that class have already been found and fixed: spreadsheet formula injection through a threat-intel tag, and hostnames that suppressed the HTML or PDF report entirely. See [SECURITY.md](SECURITY.md) for the threat model, the defences in place, and how to report a vulnerability.
 
 ---
 
@@ -400,7 +413,7 @@ This project follows:
 
 This project is developed as a hands-on learning and portfolio project with a strong focus on software engineering best practices.
 
-External development tools may be used for research, architecture discussions, documentation, and code review. All design decisions, implementations, testing, and final integration are performed manually before becoming part of the project.
+AI assistants were used in development, including for code, tests, documentation and review; commits made with one carry a `Co-Authored-By` trailer.
 
 ---
 
