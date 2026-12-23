@@ -1,4 +1,4 @@
-"""Rapor katmanındaki modüllerin bağımlılık yönünü korur.
+"""Rapor katmanındaki ve kural paketindeki bağımlılık yönünü korur.
 
 `reporter.py` bir zamanlar 1556 satırdı ve JSON/CSV çıktıları TI uzlaşısını
 almak için HTML üreticisini (Jinja2 + matplotlib) içe aktarıyordu. Bu testler
@@ -6,9 +6,12 @@ hesap modüllerinin yeniden reporter'a bağlanmasını engeller.
 """
 
 import ast
+import importlib
 from pathlib import Path
 
 import pytest
+
+from modules.rules import RULES
 
 MODULES_DIR = Path(__file__).resolve().parent.parent / "modules"
 
@@ -40,3 +43,34 @@ def test_calculation_modules_do_not_load_rendering_libraries(name: str):
 
     assert not roots & {"matplotlib", "jinja2", "reportlab"}
     assert "modules.charts" not in _imports(MODULES_DIR / f"{name}.py")
+
+
+RULE_FILES = sorted(
+    path for path in (MODULES_DIR / "rules").glob("*.py")
+    if any(
+        isinstance(node, ast.FunctionDef) and node.name.startswith("detect_")
+        for node in ast.parse(path.read_text(encoding="utf-8")).body
+    )
+)
+
+
+@pytest.mark.parametrize("path", RULE_FILES, ids=lambda p: p.stem)
+def test_rule_files_are_independent(path: Path):
+    """Bir kural ailesi motoru ya da başka bir aileyi içe aktarmaz; ortak kod yardımcı modüldedir."""
+    others = {f"modules.rules.{other.stem}" for other in RULE_FILES if other != path}
+
+    assert not _imports(path) & (others | {"modules.threat_detector"})
+
+
+def test_every_rule_function_is_registered():
+    """Yazılıp `RULES` listesine eklenmeyen kural hiç çalışmaz ve bunu kimse fark etmez."""
+    defined = {
+        function
+        for path in RULE_FILES
+        for name, function in vars(importlib.import_module(f"modules.rules.{path.stem}")).items()
+        if name.startswith("detect_")
+    }
+
+    assert defined
+    assert defined == set(RULES)
+    assert len(RULES) == len(set(RULES))

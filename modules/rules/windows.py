@@ -22,7 +22,7 @@ def slide_count_windows(
     şekilde kullanır).
     Exfiltration kuralı `weight_fn=lambda p: p.length` geçerek AYNI
     pencereleme mekanizmasını byte-toplamı taraması için yeniden kullanır
-    (bkz. `_detect_exfiltration`) — mantığı iki kez yazmamak için.
+    (bkz. `detect_exfiltration`) — mantığı iki kez yazmamak için.
 
     `right` işaretçisi tüm tarama boyunca yalnızca ileri gider ve hiçbir
     `left` adımında `left`'e sıfırlanmaz; bu yüzden toplam maliyet

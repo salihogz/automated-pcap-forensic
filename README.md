@@ -248,6 +248,7 @@ All thresholds and time windows are defined in `config.py`, which is the single 
 Automated-PCAP-Forensic/
 ├── modules/                 # parser, statistics, threat_detector, threat_intel, models
 │   │                        # risk, integrity, intel_consensus, intel_findings, presentation, charts, reporter
+│   ├── rules/               # detection rules by family + shared helpers (RULES list)
 │   └── exporters/           # JSON / CSV / PDF export formats (shared ExportPayload)
 ├── templates/               # report.html.j2 (Jinja2 view layer)
 ├── tests/                   # pytest suite + snapshots/
@@ -310,13 +311,13 @@ Every capability the project set out to build is implemented, tested and running
 - CSV Export
 - PDF Export
 - Docker Support
-- Test suite (453 tests, 95% coverage)
+- Test suite (469 tests, 96% coverage)
 - Environment-based Configuration
 - Comprehensive Error Handling
 
 ### Remaining
 
-- **Additional detection rules** — open-ended by nature; a rule set is never "finished". The 12 shipped rules are a baseline, and the architecture (a threshold pair in `config.py` + a private `_detect_*` method) lets a new rule land without touching the existing ones.
+- **Additional detection rules** — open-ended by nature; a rule set is never "finished". The 12 shipped rules are a baseline, and the architecture (a threshold pair in `config.py` + a `detect_*` function listed in `modules/rules/__init__.py`) lets a new rule land without touching the existing ones.
 - **Chunked processing for very large captures** — deliberately deferred, because getting the window overlap or deduplication wrong produces *silent false negatives*, the worst failure mode a forensic tool can have. See [Known Limitation](#memory-on-very-large-captures); analysis is never refused, only warned about.
 
 ---
@@ -334,7 +335,7 @@ pip-audit                                           # dependency vulnerability s
 
 Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency vulnerability scan (`pip-audit`, covering transitive dependencies) and the test suite on every push.
 
-**Current status:** 453 / 453 tests passing · **95%** total coverage (branch coverage enabled)
+**Current status:** 469 / 469 tests passing · **96%** total coverage (branch coverage enabled)
 
 | Module | Coverage |
 | --- | --- |
@@ -347,7 +348,8 @@ Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency v
 | `modules/risk.py` | 98% |
 | `modules/presentation.py` | 97% |
 | `modules/reporter.py` | 96% |
-| `modules/threat_detector.py` | 97% |
+| `modules/threat_detector.py` | 100% |
+| `modules/rules/` | 93–100% |
 | `main.py` | 97% |
 | `modules/exporters/pdf_exporter.py` | 96% |
 | `modules/models.py` | 94% |

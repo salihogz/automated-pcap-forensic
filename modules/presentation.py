@@ -20,7 +20,7 @@ from modules.models import GeneralStatistics, ThreatFinding
 # tarafından okunabilir bir tarihe çevrilir. Yeni bir tespit kuralı evidence
 # içine zaman damgası koyarsa, anahtarını buraya eklemesi yeterlidir.
 #
-# NOT: `first_seen_epoch`/`last_seen_epoch`, threat_detector.py'deki
+# NOT: `first_seen_epoch`/`last_seen_epoch`, modules/rules/ altındaki
 # kuralların (port/syn scan, SYN flood, ICMP flood, failed-TCP, DNS tunneling,
 # exfiltration) fiilen ürettiği anahtarlardır. `ilk_gorulme`/`son_gorulme`
 # ise yalnızca `group_recurring_findings()`'in tekrarlanan bulguları
