@@ -335,7 +335,7 @@ def test_json_export_preserves_tristate_is_malicious(payload: ExportPayload, tmp
 def test_json_export_consensus_counts_answering_providers_only(
     payload: ExportPayload, tmp_path: Path
 ):
-    """Yanıt veremeyen sağlayıcı paydaya dahil edilmemeli (uzlaşı reporter'dan gelir)."""
+    """Yanıt veremeyen sağlayıcı paydaya dahil edilmemeli (uzlaşı intel_consensus'tan gelir)."""
     document = json.loads(JSONExporter().export(payload, tmp_path)[0].read_text(encoding="utf-8"))
     consensus = document["threat_intel"][0]["consensus"]
 
@@ -723,9 +723,9 @@ def test_pdf_risk_class_colors_cover_every_band(risk_class: str):
 
 def test_risk_summary_classes_all_have_pdf_colors():
     """Eşik tablosuna yeni bir bant eklenirse rengi de eklenmiş olmalı."""
-    from modules import reporter as reporter_module
+    from modules import risk
 
-    declared = {css for _threshold, _label, css in reporter_module._RISK_THRESHOLDS}
+    declared = {css for _threshold, _label, css in risk._RISK_THRESHOLDS}
 
     assert declared <= set(pdf_mod._RISK_CLASS_COLORS)
 

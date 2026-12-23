@@ -9,7 +9,7 @@ eklenmek üzere tasarlanmış ayrı bir belgedir. Farklar bilinçlidir:
   numaralandırması, belgenin eksiksiz teslim edildiğinin kanıtıdır;
   toplam sayfa sayısı olmadan bir sayfanın çıkarıldığı anlaşılamaz.
 * Bulgular, HTML raporda olduğu gibi GRUPLANMIŞ ve önem sırasına dizilmiş
-  hâlde yer alır (aynı `_group_recurring_findings` çağrılır). JSON/CSV ham
+  hâlde yer alır (aynı `group_recurring_findings` çağrılır). JSON/CSV ham
   veriyi taşır; bu belge insan içindir, aynı tespitin 400 tekrarını 400 satır
   olarak basmak okunabilirliği yok eder.
 * Grafikler, HTML raporla AYNI `build_chart_sections()` çağrısından gelir --
@@ -31,17 +31,15 @@ from xml.sax.saxutils import escape
 
 import matplotlib
 
+from modules.charts import ChartBuilder, build_chart_sections
 from modules.exporters.base import Exporter, ExportError, ExportPayload
-from modules.reporter import (
-    _SEVERITY_PRIORITY,
-    CONSENSUS_SEVERITY_ORDER,
-    ChartBuilder,
-    _group_recurring_findings,
-    _prepare_findings_for_template,
-    _prepare_statistics_for_template,
-    _prepare_threat_intel_for_template,
-    build_chart_sections,
+from modules.intel_consensus import CONSENSUS_SEVERITY_ORDER, summarize_threat_intel
+from modules.presentation import (
+    group_recurring_findings,
+    prepare_findings_for_template,
+    prepare_statistics_for_template,
 )
+from modules.risk import SEVERITY_PRIORITY
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +153,7 @@ _RISK_CLASS_COLORS: Final[dict[str, str]] = {
 _DEFAULT_TEXT_COLOR: Final[str] = "#0f172a"
 
 # TI uzlaşı sıralaması, etiketlerin ÜRETİLDİĞİ yerden türetilir
-# (reporter.CONSENSUS_SEVERITY_ORDER). Buradaki sözlüğü elle tutmak, iki
+# (intel_consensus.CONSENSUS_SEVERITY_ORDER). Buradaki sözlüğü elle tutmak, iki
 # listeyi senkron tutma yükü ve SESSİZ bir hata modu demekti: eşleşmeyen bir
 # etiket varsayılan sıraya düşüp adli tablonun en altına iniyordu.
 _CONSENSUS_ORDER: Final[dict[str, int]] = {
@@ -362,7 +360,7 @@ class PDFExporter(Exporter):
         self, payload: ExportPayload, styles: dict[str, ParagraphStyle], width: float
     ) -> list[Any]:
         """Trafik özeti kartlarının PDF karşılığı (HTML raporla aynı değerler)."""
-        stats = _prepare_statistics_for_template(payload.statistics)
+        stats = prepare_statistics_for_template(payload.statistics)
         rows = [
             ("Toplam Paket", f"{stats['total_packets']:,}"),
             ("Toplam Boyut", stats["total_bytes_formatted"]),
@@ -400,10 +398,10 @@ class PDFExporter(Exporter):
             return story
 
         display = sorted(
-            _group_recurring_findings(payload.findings),
-            key=lambda finding: _SEVERITY_PRIORITY[finding.severity],
+            group_recurring_findings(payload.findings),
+            key=lambda finding: SEVERITY_PRIORITY[finding.severity],
         )
-        rows = _prepare_findings_for_template(display, payload.statistics.ip_hostname_map)
+        rows = prepare_findings_for_template(display, payload.statistics.ip_hostname_map)
 
         header = [
             Paragraph("<b>Önem</b>", styles["cell_header"]),
@@ -491,7 +489,7 @@ class PDFExporter(Exporter):
     ) -> list[Any]:
         """Threat Intelligence uzlaşı tablosu."""
         story: list[Any] = [Paragraph("5. Threat Intelligence", styles["heading"])]
-        summaries = _prepare_threat_intel_for_template(payload.threat_intel)
+        summaries = summarize_threat_intel(payload.threat_intel)
 
         if not summaries:
             story.append(

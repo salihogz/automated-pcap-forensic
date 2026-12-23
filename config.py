@@ -232,7 +232,7 @@ TIMELINE_BUCKET_SECONDS = 1
 # ile 5+ dakikalık capture) yüzlerce satıra çıkabilir. Grafik
 # ayrıca dilimlenir; tablo ise analist okunabilirliği için bu satır
 # sayısını aşarsa otomatik olarak daha geniş zaman dilimlerine (bucket'lara)
-# yeniden örneklenir (bkz. reporter.ChartBuilder._build_timeline_table).
+# yeniden örneklenir (bkz. charts.ChartBuilder._build_timeline_table).
 TIMELINE_TABLE_MAX_ROWS = 40
 # Zaman grafiğindeki azami nokta sayısı; daha uzun capture'larda dilim genişler.
 TIMELINE_CHART_MAX_POINTS = 600

@@ -32,8 +32,8 @@ from typing import Any, ClassVar, Final
 
 from modules.exporters.base import Exporter, ExportError, ExportPayload
 from modules.exporters.json_exporter import _json_default
+from modules.intel_consensus import summarize_threat_intel
 from modules.models import GeneralStatistics, ThreatFinding
-from modules.reporter import _prepare_threat_intel_for_template
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +130,7 @@ def _epoch_to_iso(epoch: float | None) -> str:
     izlenimi verir (bkz. statistics.py'deki aynı gerekçe).
 
     UTC seçilmesi bilinçlidir: HTML ve PDF raporlar zaman damgalarını UTC
-    olarak basıyor (bkz. reporter._format_timestamp_value). CSV yerel saati
+    olarak basıyor (bkz. presentation._format_timestamp_value). CSV yerel saati
     kullandığında aynı bulgu iki çıktıda farklı duvar saati gösteriyordu --
     ofset yazıldığı için belirsizlik yoktu ama iki adli belgeyi yan yana
     koyan analist için gereksiz bir uyuşmazlıktı. Ayrıca yerel saat, dosyayı
@@ -238,7 +238,7 @@ class CSVExporter(Exporter):
         süzülebilir hem de her satırı kendi başına anlamlı bırakır.
         """
         rows: list[tuple[Any, ...]] = []
-        for summary in _prepare_threat_intel_for_template(payload.threat_intel):
+        for summary in summarize_threat_intel(payload.threat_intel):
             for result in summary.results:
                 rows.append(
                     (

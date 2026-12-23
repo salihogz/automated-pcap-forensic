@@ -28,6 +28,7 @@ matplotlib.use("Agg")
 from bs4 import BeautifulSoup
 from jinja2 import TemplateError, TemplateNotFound
 
+from modules import charts, intel_consensus, presentation, risk
 from modules import reporter as r
 from modules.models import GeneralStatistics, ThreatFinding, ThreatSeverity
 from modules.threat_intel import NormalizedIOCResult
@@ -177,7 +178,7 @@ class TestReporterIsolatedUnitMethods:
 
         meta = r.ReportMetadata(source_file="test.pcap", analysis_duration_seconds=1.0)
         stats = GeneralStatistics(10, 100, 0.0, 1.0, 1.0, {}, {}, {}, {}, [], [], [], [], [], {})
-        risk_summary = r.compute_risk_summary([])
+        risk_summary = risk.compute_risk_summary([])
 
         with pytest.raises(r.ReportGenerationError) as exc_info:
             invalid_reporter._render(
@@ -262,28 +263,28 @@ class TestRiskSummaryAndChartBuilderUnits:
             return ThreatFinding("ID", "Title", severity, "", {}, "src", "dst", FIXED_TEST_NOW)
 
         # Score 0 -> TEMİZ
-        assert r.compute_risk_summary([]).risk_level == "TEMİZ"
+        assert risk.compute_risk_summary([]).risk_level == "TEMİZ"
 
         # Score 4 (4 x LOW = 4 pts) -> DÜŞÜK (Score >= 4)
-        summary_score_4 = r.compute_risk_summary([make_finding(ThreatSeverity.LOW)] * 4)
+        summary_score_4 = risk.compute_risk_summary([make_finding(ThreatSeverity.LOW)] * 4)
         assert summary_score_4.risk_level == "DÜŞÜK"
 
         # Score 5 (1 x MEDIUM = 5 pts) -> ORTA (Score >= 5)
-        summary_score_5 = r.compute_risk_summary([make_finding(ThreatSeverity.MEDIUM)])
+        summary_score_5 = risk.compute_risk_summary([make_finding(ThreatSeverity.MEDIUM)])
         assert summary_score_5.risk_level == "ORTA"
 
         # Score 14 (2 x MEDIUM + 4 x LOW = 14 pts) -> ORTA (Score < 15)
-        summary_score_14 = r.compute_risk_summary(
+        summary_score_14 = risk.compute_risk_summary(
             [make_finding(ThreatSeverity.MEDIUM)] * 2 + [make_finding(ThreatSeverity.LOW)] * 4
         )
         assert summary_score_14.risk_level == "ORTA"
 
         # Score 15 (1 x HIGH = 15 pts) -> YÜKSEK (Score >= 15)
-        summary_score_15 = r.compute_risk_summary([make_finding(ThreatSeverity.HIGH)])
+        summary_score_15 = risk.compute_risk_summary([make_finding(ThreatSeverity.HIGH)])
         assert summary_score_15.risk_level == "YÜKSEK"
 
         # Score 29 (1 x HIGH + 2 x MEDIUM + 4 x LOW = 29 pts) -> YÜKSEK (Score < 30)
-        summary_score_29 = r.compute_risk_summary(
+        summary_score_29 = risk.compute_risk_summary(
             [make_finding(ThreatSeverity.HIGH)]
             + [make_finding(ThreatSeverity.MEDIUM)] * 2
             + [make_finding(ThreatSeverity.LOW)] * 4
@@ -291,11 +292,11 @@ class TestRiskSummaryAndChartBuilderUnits:
         assert summary_score_29.risk_level == "YÜKSEK"
 
         # Score 30 (1 x CRITICAL = 30 pts) -> KRİTİK (Score >= 30)
-        summary_score_30 = r.compute_risk_summary([make_finding(ThreatSeverity.CRITICAL)])
+        summary_score_30 = risk.compute_risk_summary([make_finding(ThreatSeverity.CRITICAL)])
         assert summary_score_30.risk_level == "KRİTİK"
 
         # Score 59 -> KRİTİK
-        summary_score_59 = r.compute_risk_summary(
+        summary_score_59 = risk.compute_risk_summary(
             [make_finding(ThreatSeverity.CRITICAL)]
             + [make_finding(ThreatSeverity.HIGH)]
             + [make_finding(ThreatSeverity.MEDIUM)] * 2
@@ -304,7 +305,7 @@ class TestRiskSummaryAndChartBuilderUnits:
         assert summary_score_59.risk_level == "KRİTİK"
 
         # Score 60+ -> KRİTİK
-        summary_score_60 = r.compute_risk_summary([make_finding(ThreatSeverity.CRITICAL)] * 2)
+        summary_score_60 = risk.compute_risk_summary([make_finding(ThreatSeverity.CRITICAL)] * 2)
         assert summary_score_60.risk_level == "KRİTİK"
 
     def test_risk_score_is_unbounded_but_display_value_stays_in_range(self):
@@ -324,18 +325,18 @@ class TestRiskSummaryAndChartBuilderUnits:
         def make_finding(severity: ThreatSeverity) -> ThreatFinding:
             return ThreatFinding("ID", "Title", severity, "", {}, "src", "dst", FIXED_TEST_NOW)
 
-        summary = r.compute_risk_summary([make_finding(ThreatSeverity.HIGH)] * 20)
+        summary = risk.compute_risk_summary([make_finding(ThreatSeverity.HIGH)] * 20)
         assert summary.risk_score == 300, "ham skor kırpılmamalı (eşik tablosu buna bağlı)"
         assert summary.risk_score_normalized == 100, "çubuk kapsayıcısını taşımamalı"
         assert summary.risk_level == "KRİTİK"
 
         # Tek bir HIGH: ham skor 15, ama çubuk YÜKSEK bandının başında olmalı.
-        high_summary = r.compute_risk_summary([make_finding(ThreatSeverity.HIGH)])
+        high_summary = risk.compute_risk_summary([make_finding(ThreatSeverity.HIGH)])
         assert high_summary.risk_score == 15
         assert high_summary.risk_level == "YÜKSEK"
         assert high_summary.risk_score_normalized == 50
 
-        assert r.compute_risk_summary([]).risk_score_normalized == 0
+        assert risk.compute_risk_summary([]).risk_score_normalized == 0
 
     def test_build_charts_list_exact_count_and_titles(self, populated_statistics: GeneralStatistics):
         """Directly tests Reporter._build_charts_list to verify exact count (7) and keywords in titles."""
@@ -382,9 +383,9 @@ class TestRiskSummaryAndChartBuilderUnits:
         ağda böyle bir alan adının çözümlenmesini sağlayan saldırgan, kendi
         trafiğinin adli raporunu yok edebiliyordu.
 
-        Koruma: reporter.py'de `text.parse_math=False`.
+        Koruma: charts.py'de `text.parse_math=False`.
         """
-        builder = r.ChartBuilder()
+        builder = charts.ChartBuilder()
 
         img, table = builder.top_hosts_chart(
             [("1.2.3.4", 100)],
@@ -418,7 +419,7 @@ class TestRiskSummaryAndChartBuilderUnits:
         hostname_map = {"2606:4700::1111": "cloudflare.example"}
 
         assert (
-            r._with_hostname("2606:4700::1111", hostname_map)
+            presentation._with_hostname("2606:4700::1111", hostname_map)
             == "2606:4700::1111 (cloudflare.example)"
         )
 
@@ -426,8 +427,8 @@ class TestRiskSummaryAndChartBuilderUnits:
         """IPv6 düzeltmesi, port taşıyan IPv4 endpoint davranışını bozmamalı."""
         hostname_map = {"1.2.3.4": "ipv4.example"}
 
-        assert r._with_hostname("1.2.3.4:443", hostname_map) == "1.2.3.4:443 (ipv4.example)"
-        assert r._with_hostname("1.2.3.4", hostname_map) == "1.2.3.4 (ipv4.example)"
+        assert presentation._with_hostname("1.2.3.4:443", hostname_map) == "1.2.3.4:443 (ipv4.example)"
+        assert presentation._with_hostname("1.2.3.4", hostname_map) == "1.2.3.4 (ipv4.example)"
 
     @pytest.mark.parametrize("sentinel", [0, 0.0])
     def test_broken_timestamp_sentinel_is_not_rendered_as_1970(self, sentinel):
@@ -438,14 +439,14 @@ class TestRiskSummaryAndChartBuilderUnits:
         gibi gösteriyordu; CSV export'u aynı değeri zaten boş bırakıyordu,
         yani iki çıktı aynı veri için farklı şey söylüyordu.
         """
-        assert r._format_timestamp_value(sentinel) == "-"
+        assert presentation._format_timestamp_value(sentinel) == "-"
 
     def test_valid_timestamp_still_formats(self):
-        assert r._format_timestamp_value(1772355720.0) == "2026-03-01 09:02:00 UTC"
+        assert presentation._format_timestamp_value(1772355720.0) == "2026-03-01 09:02:00 UTC"
 
     def test_chart_builder_individual_charts(self, populated_statistics: GeneralStatistics):
         """Tests individual chart building methods using stateless ChartBuilder and explicit parameters."""
-        builder = r.ChartBuilder()
+        builder = charts.ChartBuilder()
 
         # Execute methods with exact parameter signatures returning tuple[image_base64, table_rows]
         img1, tbl1 = builder.protocol_distribution_chart(populated_statistics.protocol_distribution)
@@ -458,7 +459,7 @@ class TestRiskSummaryAndChartBuilderUnits:
             assert isinstance(tbl, list)
 
         # Test empty input gracefully with stateless builder
-        empty_builder = r.ChartBuilder()
+        empty_builder = charts.ChartBuilder()
         img_empty, tbl_empty = empty_builder.protocol_distribution_chart({})
         assert img_empty is None or isinstance(img_empty, str)
         assert isinstance(tbl_empty, list)
@@ -623,7 +624,7 @@ class TestSnapshotAndChartExceptions:
         pcap_file = tmp_path / "test.pcap"
         pcap_file.touch()
 
-        with patch.object(r.ChartBuilder, "_to_base64", side_effect=RuntimeError("Graphics Error")):
+        with patch.object(charts.ChartBuilder, "_to_base64", side_effect=RuntimeError("Graphics Error")):
             with pytest.raises(RuntimeError) as exc_info:
                 reporter.generate(
                     statistics=populated_statistics,
@@ -932,14 +933,14 @@ def test_list_evidence_is_not_rendered_as_python_repr(
 
 def test_format_evidence_value_shapes():
     """_format_evidence_value: liste/sözlük/skaler davranışları."""
-    assert r._format_evidence_value(42) == 42
-    assert r._format_evidence_value("metin") == "metin"
-    assert r._format_evidence_value([]) == "-"
-    assert r._format_evidence_value(["a", "b"]) == "a\nb"
+    assert presentation._format_evidence_value(42) == 42
+    assert presentation._format_evidence_value("metin") == "metin"
+    assert presentation._format_evidence_value([]) == "-"
+    assert presentation._format_evidence_value(["a", "b"]) == "a\nb"
     # Sayı listeleri (portlar) tek satırda kalır.
-    assert r._format_evidence_value((21, 22)) == "21, 22"
+    assert presentation._format_evidence_value((21, 22)) == "21, 22"
 
-    rendered = r._format_evidence_value([{"domain": "a.com", "timestamp": 1609459200.0}])
+    rendered = presentation._format_evidence_value([{"domain": "a.com", "timestamp": 1609459200.0}])
     assert rendered == "Alan Adı: a.com · Zaman: 2021-01-01 00:00:00 UTC"
 
 
@@ -954,7 +955,7 @@ class TestProtocolDistributionChart:
         tek bir daire ve gözle görülemeyen dilimler demekti. Adli analizde
         ilginç olan genellikle ezici çoğunluk değil, tam da o uzun kuyruktur.
         """
-        builder = r.ChartBuilder()
+        builder = charts.ChartBuilder()
         img, table = builder.protocol_distribution_chart(
             {"TLS": 233136, "QUIC": 3353, "DNS": 328, "NTP": 26}
         )
@@ -970,7 +971,7 @@ class TestProtocolDistributionChart:
 
     def test_uses_linear_scale_when_distribution_is_balanced(self):
         """Dengeli dağılımda logaritmik ölçek yanıltıcı olur, doğrusal kalmalı."""
-        builder = r.ChartBuilder()
+        builder = charts.ChartBuilder()
         distribution = {"TCP": 1000, "UDP": 800, "ICMP": 300, "ARP": 60}
         img, table = builder.protocol_distribution_chart(distribution)
 
@@ -986,14 +987,14 @@ class TestProtocolDistributionChart:
         Yüzdeler eskiden yalnızca pasta legend'indeydi; pasta kaldırıldığı için
         bu bilginin tabloya taşınmış olması gerekir.
         """
-        _img, table = r.ChartBuilder().protocol_distribution_chart({"TCP": 75, "UDP": 25})
+        _img, table = charts.ChartBuilder().protocol_distribution_chart({"TCP": 75, "UDP": 25})
         assert [(row.label, row.value) for row in table] == [
             ("TCP", "75 (75.0%)"),
             ("UDP", "25 (25.0%)"),
         ]
 
     def test_empty_distribution_returns_no_chart(self):
-        img, table = r.ChartBuilder().protocol_distribution_chart({})
+        img, table = charts.ChartBuilder().protocol_distribution_chart({})
         assert img is None
         assert table == []
 
@@ -1010,7 +1011,7 @@ class TestLayeredProtocolChart:
 
     def test_every_layer_and_protocol_appears_once(self):
         """Üç katmanın her protokolü, katman adıyla etiketli tek satır üretmeli."""
-        img, table = r.ChartBuilder().layered_protocol_chart(
+        img, table = charts.ChartBuilder().layered_protocol_chart(
             self.REAL_NETWORK, self.REAL_TRANSPORT, self.REAL_APPLICATION
         )
 
@@ -1037,7 +1038,7 @@ class TestLayeredProtocolChart:
         sayar; 233.136 TLS paketinin aynı zamanda TCP paketi olduğu orada
         görünmez. Bu grafik ikisini de ayrı ayrı göstermek zorundadır.
         """
-        _img, table = r.ChartBuilder().layered_protocol_chart(
+        _img, table = charts.ChartBuilder().layered_protocol_chart(
             self.REAL_NETWORK, self.REAL_TRANSPORT, self.REAL_APPLICATION
         )
         values = {row.label: row.value for row in table}
@@ -1051,7 +1052,7 @@ class TestLayeredProtocolChart:
         "Uygulama protokolü belirlenemeyen paket sayısı" başlı başına bir
         bulgudur: tanınmayan veya özel protokoller orada saklanır.
         """
-        _img, table = r.ChartBuilder().layered_protocol_chart(
+        _img, table = charts.ChartBuilder().layered_protocol_chart(
             {"IPv4": 364},
             {"ICMP": 150, "UDP": 137, "TCP": 77},
             {"UNKNOWN": 166, "DNS": 126, "TLS": 72},
@@ -1065,14 +1066,14 @@ class TestLayeredProtocolChart:
 
     def test_missing_layer_is_skipped_not_crashed(self):
         """Bir katman boşsa grafik yine üretilmeli, o katman atlanmalı."""
-        img, table = r.ChartBuilder().layered_protocol_chart(
+        img, table = charts.ChartBuilder().layered_protocol_chart(
             {"IPv4": 10}, {}, {"DNS": 10}
         )
         assert isinstance(img, str) and img
         assert [row.label for row in table] == ["Ağ · IPv4", "Uygulama · DNS"]
 
     def test_all_layers_empty_returns_no_chart(self):
-        assert r.ChartBuilder().layered_protocol_chart({}, {}, {}) == (None, [])
+        assert charts.ChartBuilder().layered_protocol_chart({}, {}, {}) == (None, [])
 
     def test_chart_section_is_wired_into_report(self, populated_statistics: GeneralStatistics):
         """Grafik, protokol dağılımının hemen ardında rapora girmeli."""
@@ -1116,7 +1117,7 @@ class TestRiskBarAndLevelConsistency:
         yok saymak -- en tehlikelisidir.
         """
         for count in (1, 2, 3):
-            summary = r.compute_risk_summary(self._findings(low=count))
+            summary = risk.compute_risk_summary(self._findings(low=count))
             assert summary.risk_score == count
             assert summary.total_findings == count
             assert summary.risk_level == "DÜŞÜK", (
@@ -1125,9 +1126,9 @@ class TestRiskBarAndLevelConsistency:
 
     def test_clean_is_reserved_for_zero_weight(self):
         """"TEMİZ" yalnızca ağırlıklı skor 0 iken görünmeli."""
-        assert r.compute_risk_summary([]).risk_level == "TEMİZ"
+        assert risk.compute_risk_summary([]).risk_level == "TEMİZ"
         # INFO'nun ağırlığı 0'dır (bilgilendirme, tehdit değil).
-        assert r.compute_risk_summary(self._findings(info=5)).risk_level == "TEMİZ"
+        assert risk.compute_risk_summary(self._findings(info=5)).risk_level == "TEMİZ"
 
     @pytest.mark.parametrize(
         "counts",
@@ -1147,7 +1148,7 @@ class TestRiskBarAndLevelConsistency:
         görünüyordu. Ters uçta 20 HIGH (300) ile 100 CRITICAL (3000) çubukta
         ayırt edilemiyor, ikisi de %100'e kırpılıyordu.
         """
-        summary = r.compute_risk_summary(self._findings(**counts))
+        summary = risk.compute_risk_summary(self._findings(**counts))
         low, high = self.LEVEL_BANDS[summary.risk_level]
 
         assert low <= summary.risk_score_normalized <= high, (
@@ -1157,14 +1158,14 @@ class TestRiskBarAndLevelConsistency:
 
     def test_bar_never_exceeds_container_width(self):
         """Sınırsız skor, çubuğu kapsayıcısından taşırmamalı."""
-        summary = r.compute_risk_summary(self._findings(critical=1000))
+        summary = risk.compute_risk_summary(self._findings(critical=1000))
         assert summary.risk_score == 30000
-        assert summary.risk_score_normalized == r._RISK_SCORE_DISPLAY_MAX
+        assert summary.risk_score_normalized == risk._RISK_SCORE_DISPLAY_MAX
 
     def test_bar_is_monotonic_in_score(self):
         """Skor arttıkça çubuk asla geri gitmemeli."""
         positions = [
-            r._compute_risk_bar_position(score)
+            risk._compute_risk_bar_position(score)
             for score in range(0, 400)
         ]
         assert positions == sorted(positions)
@@ -1190,7 +1191,7 @@ class TestThreatIntelConsensus:
         )
 
     def _summarize(self, *results):
-        summaries = r._prepare_threat_intel_for_template({"9.9.9.9": list(results)})
+        summaries = intel_consensus.summarize_threat_intel({"9.9.9.9": list(results)})
         assert len(summaries) == 1
         return summaries[0]
 
@@ -1366,7 +1367,7 @@ def test_https_card_counts_quic_alongside_tls():
         top_tcp_ports=[], top_udp_ports=[], timeline={},
     )
 
-    prepared = r._prepare_statistics_for_template(stats)
+    prepared = presentation.prepare_statistics_for_template(stats)
 
     assert prepared["tls_count"] == 233136
     assert prepared["quic_count"] == 3353
@@ -1426,7 +1427,7 @@ def test_consensus_flags_sub_threshold_signal_as_suspicious():
         _ioc("AlienVault OTX", False, 0),
     ]
 
-    summary = r._prepare_threat_intel_for_template({"9.9.9.9": results})[0]
+    summary = intel_consensus.summarize_threat_intel({"9.9.9.9": results})[0]
 
     assert summary.consensus_label == "ŞÜPHELİ"
     assert summary.consensus_class == "MEDIUM"
@@ -1439,7 +1440,7 @@ def test_consensus_stays_clean_when_every_score_is_zero():
     """Gerçekten sıfır olan skorlar "TEMİZ" olmaya devam etmeli."""
     results = [_ioc(name, False, 0) for name in ("VirusTotal", "AbuseIPDB", "AlienVault OTX")]
 
-    summary = r._prepare_threat_intel_for_template({"9.9.9.9": results})[0]
+    summary = intel_consensus.summarize_threat_intel({"9.9.9.9": results})[0]
 
     assert summary.consensus_label == "TEMİZ"
 
@@ -1448,7 +1449,7 @@ def test_malicious_verdict_still_outranks_sub_threshold_signal():
     """Eşiği aşan bir hüküm varsa etiket ŞÜPHELİ değil ZARARLI/ÇELİŞKİLİ olmalı."""
     results = [_ioc("VirusTotal", True, 9), _ioc("AbuseIPDB", False, 3)]
 
-    summary = r._prepare_threat_intel_for_template({"9.9.9.9": results})[0]
+    summary = intel_consensus.summarize_threat_intel({"9.9.9.9": results})[0]
 
     assert summary.consensus_label == "ÇELİŞKİLİ"
 
@@ -1465,18 +1466,22 @@ def test_every_consensus_label_has_a_severity_rank():
     from modules.exporters import pdf_exporter as pdf_mod
 
     produced = {
-        r.CONSENSUS_MALICIOUS, r.CONSENSUS_CONFLICTING, r.CONSENSUS_SUSPICIOUS,
-        r.CONSENSUS_PARTIAL_CLEAN, r.CONSENSUS_NO_DATA, r.CONSENSUS_CLEAN,
+        intel_consensus.CONSENSUS_MALICIOUS,
+        intel_consensus.CONSENSUS_CONFLICTING,
+        intel_consensus.CONSENSUS_SUSPICIOUS,
+        intel_consensus.CONSENSUS_PARTIAL_CLEAN,
+        intel_consensus.CONSENSUS_NO_DATA,
+        intel_consensus.CONSENSUS_CLEAN,
     }
 
-    assert produced == set(r.CONSENSUS_SEVERITY_ORDER)
+    assert produced == set(intel_consensus.CONSENSUS_SEVERITY_ORDER)
     assert produced == set(pdf_mod._CONSENSUS_ORDER)
 
 
 def test_consensus_order_puts_malicious_first_and_clean_last():
     """Sıralama ciddiyet yönünde olmalı: analist en kaygı verici satırı ilk görsün."""
-    order = r.CONSENSUS_SEVERITY_ORDER
+    order = intel_consensus.CONSENSUS_SEVERITY_ORDER
 
-    assert order[0] == r.CONSENSUS_MALICIOUS
-    assert order[-1] == r.CONSENSUS_CLEAN
-    assert order.index(r.CONSENSUS_SUSPICIOUS) < order.index(r.CONSENSUS_CLEAN)
+    assert order[0] == intel_consensus.CONSENSUS_MALICIOUS
+    assert order[-1] == intel_consensus.CONSENSUS_CLEAN
+    assert order.index(intel_consensus.CONSENSUS_SUSPICIOUS) < order.index(intel_consensus.CONSENSUS_CLEAN)

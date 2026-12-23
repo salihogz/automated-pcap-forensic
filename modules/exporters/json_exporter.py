@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Final
 
 from modules.exporters.base import Exporter, ExportError, ExportPayload
-from modules.reporter import _prepare_threat_intel_for_template
+from modules.intel_consensus import summarize_threat_intel
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ def _json_default(value: Any) -> Any:
 
     Fail Fast: tanınmayan bir tip sessizce ``str(value)``'ya düşürülmez.
     Ham Python ``repr``'ının çıktıya sızması bu projede daha önce yaşanmış
-    bir hatadır (bkz. reporter.py `_format_evidence_value`); makine tarafından
+    bir hatadır (bkz. presentation.py `_format_evidence_value`); makine tarafından
     okunan bir çıktıda "<Foo object at 0x7f...>" gibi bir değer, veriyi
     sessizce kullanılamaz hale getirir. Bilinmeyen tip TypeError'a düşer ve
     ExportError'a çevrilir.
@@ -118,7 +118,7 @@ class JSONExporter(Exporter):
     @staticmethod
     def _build_document(payload: ExportPayload) -> dict[str, Any]:
         """Payload'ı sürümlenmiş JSON belge yapısına dönüştürür."""
-        intel_summaries = _prepare_threat_intel_for_template(payload.threat_intel)
+        intel_summaries = summarize_threat_intel(payload.threat_intel)
 
         return {
             "schema_version": _SCHEMA_VERSION,
@@ -139,7 +139,7 @@ class JSONExporter(Exporter):
                 "severity_counts": payload.risk_summary.severity_counts,
                 # Sınırsız ağırlıklı toplam (20 HIGH bulgu = 300). Ölçeklenmiş
                 # ya da 100'e kırpılmış DEĞİLDİR; eşik tablosu bu ham değere
-                # göre kalibre edilmiştir (bkz. reporter.py).
+                # göre kalibre edilmiştir (bkz. risk.py).
                 "risk_score": payload.risk_summary.risk_score,
                 "risk_level": payload.risk_summary.risk_level,
             },
@@ -153,7 +153,7 @@ class JSONExporter(Exporter):
             "threat_intel": [
                 {
                     "ip": summary.ip,
-                    # Uzlaşı reporter.py'de hesaplanır; HTML raporla birebir
+                    # Uzlaşı intel_consensus.py'de hesaplanır; HTML raporla birebir
                     # aynı etiketin çıkmasının tek garantisi budur.
                     "consensus": {
                         "label": summary.consensus_label,

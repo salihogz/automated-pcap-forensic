@@ -9,19 +9,17 @@ türetmelerin YALNIZCA BİR KEZ yapılmasını garanti eder:
 
 * ``sha256`` -- kaynak capture'ın tamamı okunarak hesaplanır. Her export
   kendi hesaplasaydı 1,3 GB'lık bir delil dosyası dört kez okunurdu.
-* ``risk_summary`` -- eşik tablosu bir API sözleşmesidir (bkz. reporter.py);
+* ``risk_summary`` -- eşik tablosu bir API sözleşmesidir (bkz. risk.py);
   her biçimin kendi hesabını yapması, aynı capture için farklı risk seviyesi
   bildiren iki çıktı üretme riski demektir.
 
-NEDEN reporter.py'nin "private" yardımcıları import ediliyor:
-``_prepare_findings_for_template`` / ``_prepare_threat_intel_for_template``
-gibi fonksiyonlar sunum katmanının tek doğruluk kaynağıdır. Özellikle TI
-uzlaşısı (consensus), "cevap verememe"yi "temiz" saymama kuralını taşır ve
-bu kural daha önce bir kez sessizce bozulmuştu (bkz. reporter.py'deki uzun
-açıklama). PDF çıktısının kendi uzlaşı hesabını yapması, aynı IP için HTML'de
-"KISMİ TEMİZ", PDF'te "TEMİZ" yazan iki adli belge üretebilirdi. Alt çizgi
-burada "modül dışına kapalı" değil, "``modules`` paketi dışına kapalı"
-anlamında okunmalıdır.
+NEDEN uzlaşı ve sunum hesapları ortak modüllerden geliyor:
+``intel_consensus.summarize_threat_intel`` ve ``presentation`` tek doğruluk
+kaynağıdır. Özellikle TI uzlaşısı (consensus), "cevap verememe"yi "temiz"
+saymama kuralını taşır ve bu kural daha önce bir kez sessizce bozulmuştu (bkz.
+intel_consensus.py'deki uzun açıklama). PDF çıktısının kendi uzlaşı hesabını
+yapması, aynı IP için HTML'de "KISMİ TEMİZ", PDF'te "TEMİZ" yazan iki adli
+belge üretebilirdi.
 """
 import logging
 from abc import ABC, abstractmethod
@@ -32,8 +30,9 @@ from pathlib import Path
 from typing import ClassVar
 
 import config
+from modules.integrity import compute_sha256
 from modules.models import GeneralStatistics, ThreatFinding
-from modules.reporter import RiskSummary, _compute_sha256, compute_risk_summary
+from modules.risk import RiskSummary, compute_risk_summary
 from modules.threat_intel import NormalizedIOCResult
 
 logger = logging.getLogger(__name__)
@@ -106,7 +105,7 @@ class ExportPayload:
             # (Reporter.generate() ile aynı kural).
             risk_summary=compute_risk_summary(findings),
             analysis_duration_seconds=analysis_duration,
-            sha256=sha256 if sha256 is not None else _compute_sha256(source_file),
+            sha256=sha256 if sha256 is not None else compute_sha256(source_file),
             # astimezone(): yerel saat + UTC farkı. Naive datetime yerine bunun
             # seçilmesinin sebebi, çıktının ISO biçiminde "+03:00" gibi bir ofset
             # taşıması; farklı dilimdeki bir analist zaman damgasını doğru okur.

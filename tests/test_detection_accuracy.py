@@ -8,7 +8,8 @@ import string
 
 import pytest
 
-import modules.reporter as reporter
+import modules.presentation as presentation
+import modules.risk as risk
 from modules.intel_findings import build_intel_findings
 from modules.models import PacketInfo, ThreatSeverity
 from modules.threat_detector import ThreatDetector
@@ -112,7 +113,7 @@ def test_dga_behind_www_is_detected_and_escalates_with_count():
 def test_random_cdn_subdomain_does_not_raise_risk():
     findings = ThreatDetector().detect([_dns(0, "d3a7k9x2qbz8mf.cloudfront.net")])
     assert [(f.rule_id, f.severity) for f in findings] == [("SEC-DGA-002", ThreatSeverity.INFO)]
-    assert reporter.compute_risk_summary(findings).risk_level == "TEMİZ"
+    assert risk.compute_risk_summary(findings).risk_level == "TEMİZ"
 
 
 def test_dga_heuristic_catches_most_mixed_random_labels():
@@ -230,7 +231,7 @@ def test_malicious_ip_reaches_risk_level(verdicts, expected):
         assert findings[0].timestamp == T0 + 2
         assert findings[0].evidence["contacted_by"] == [CLIENT]
         assert findings[0].evidence["packet_count"] == 2
-        assert set(findings[0].evidence) <= set(reporter._EVIDENCE_LABELS)
+        assert set(findings[0].evidence) <= set(presentation._EVIDENCE_LABELS)
 
 
 def test_every_rule_evidence_key_has_a_report_label():
@@ -246,5 +247,5 @@ def test_every_rule_evidence_key_has_a_report_label():
     packets += [_packet(i, dst="8.8.8.8", length=1024 * 1024, tcp_flags="A") for i in range(60)]
     findings = ThreatDetector().detect(packets)
     assert len({f.rule_id for f in findings}) == 11
-    missing = {key for f in findings for key in f.evidence} - set(reporter._EVIDENCE_LABELS)
+    missing = {key for f in findings for key in f.evidence} - set(presentation._EVIDENCE_LABELS)
     assert missing == set()
