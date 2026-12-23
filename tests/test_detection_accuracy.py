@@ -12,6 +12,7 @@ import modules.presentation as presentation
 import modules.risk as risk
 from modules.intel_findings import build_intel_findings
 from modules.models import PacketInfo, ThreatSeverity
+from modules.rules import dns_names
 from modules.threat_detector import ThreatDetector
 from modules.threat_intel import NormalizedIOCResult, _utc_now
 
@@ -120,7 +121,7 @@ def test_dga_heuristic_catches_most_mixed_random_labels():
     rng = random.Random(3)
     alphabet = string.ascii_lowercase + string.digits
     labels = ["".join(rng.choices(alphabet, k=16)) for _ in range(500)]
-    assert sum(map(ThreatDetector._looks_generated, labels)) >= 450
+    assert sum(map(dns_names.looks_generated, labels)) >= 450
 
 
 # --- TCP / ICMP ---

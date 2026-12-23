@@ -1,0 +1,170 @@
+# modules/rules/floods.py
+"""Hacimsel saldırı kuralları: SEC-SYN-FLOOD-001 ve SEC-ICMP-FLOOD-001."""
+import logging
+from collections import defaultdict
+
+import config
+from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
+from modules.rules.connections import (
+    is_initial_syn,
+)
+from modules.rules.context import DetectionContext
+from modules.rules.windows import slide_count_windows
+
+logger = logging.getLogger(__name__)
+
+# (ICMP, ICMPv6) mesaj tipleri.
+_ECHO_REQUEST_TYPES = (8, 128)
+_ECHO_REPLY_TYPES = (0, 129)
+
+
+def detect_syn_flood(ctx: DetectionContext) -> list[ThreatFinding]:
+    """Tek bir hedef servise yönelen hacimsel SYN yoğunluğunu tespit eder.
+
+    NEDEN AYRI BİR KURAL: Mevcut kuralların hiçbiri bu senaryoyu görmüyordu.
+    `detect_syn_scan` tek kaynaktan ÇOK SAYIDA FARKLI PORTA bakar; flood
+    ise TEK PORTA yığılır, dolayısıyla o kuralın eşiğini hiç zorlamaz.
+    `detect_failed_tcp_connections` ise yalnızca YANITSIZ SYN'leri sayar;
+    hedef SYN-ACK ile cevap veriyorsa (yani sunucu ayaktayken yapılan
+    sıradan bir flood) hiçbir SYN "başarısız" görünmez. Sonuç, saniyede
+    yüzlerce SYN alan bir servisin raporda hiç yer almamasıydı.
+
+    HEDEFE göre gruplanır (kaynağa değil): flood'larda kaynak IP'ler
+    genellikle sahtedir (spoofed) ve her paket farklı bir kaynaktan
+    geliyormuş gibi görünür; kaynağa göre gruplamak saldırıyı binlerce
+    tek paketlik kovaya bölerek görünmez kılardı.
+    """
+    logger.info("SYN Flood kuralı çalıştırılıyor...")
+    findings: list[ThreatFinding] = []
+
+    time_window = config.SYN_FLOOD_TIME_WINDOW_SECONDS
+    threshold = config.SYN_FLOOD_PACKET_THRESHOLD
+
+    # (dst_ip, dst_port) -> saf SYN paketleri
+    target_buckets: dict[tuple[str, int], list[PacketInfo]] = defaultdict(list)
+
+    for pkt in ctx.packets:
+        if (
+            is_initial_syn(pkt)
+            and pkt.dst_ip
+            and pkt.dst_port
+            and pkt.epoch_time > 0
+        ):
+            target_buckets[(pkt.dst_ip, pkt.dst_port)].append(pkt)
+
+    for (dst_ip, dst_port), syn_pkts in target_buckets.items():
+        if len(syn_pkts) < threshold:
+            continue
+
+        sorted_pkts = sorted(syn_pkts, key=lambda p: p.epoch_time)
+
+        for left, right in slide_count_windows(sorted_pkts, time_window, threshold):
+            window_pkts = sorted_pkts[left:right]
+            count = len(window_pkts)
+            sources = {p.src_ip for p in window_pkts if p.src_ip}
+            first_seen = window_pkts[0].epoch_time
+            last_seen = window_pkts[-1].epoch_time
+
+            # Tek kaynaklı bir flood'da o kaynağı adlandırmak analiste
+            # doğrudan bir pivot noktası verir; çok kaynaklıda "VARIOUS"
+            # yazmak, uydurma bir tekil kaynak göstermekten dürüsttür.
+            source = next(iter(sources)) if len(sources) == 1 else "VARIOUS"
+
+            findings.append(
+                ThreatFinding(
+                    rule_id="SEC-SYN-FLOOD-001",
+                    title="TCP SYN Flood Saldırısı Tespiti",
+                    severity=ThreatSeverity.HIGH,
+                    description=(
+                        f"{dst_ip}:{dst_port} hedefine {time_window} saniye içinde "
+                        f"{count} adet TCP SYN paketi gönderildi "
+                        f"({len(sources)} farklı kaynak IP)."
+                    ),
+                    evidence={
+                        "packet_count": count,
+                        "distinct_source_count": len(sources),
+                        "target_port": dst_port,
+                        "time_window_seconds": time_window,
+                        "first_seen_epoch": first_seen,
+                        "last_seen_epoch": last_seen,
+                        "sampled_sources": sorted(sources)[:10],
+                    },
+                    source=source,
+                    destination=dst_ip,
+                    timestamp=first_seen,
+                )
+            )
+
+    logger.info("SYN Flood kuralı tamamlandı. %d bulgu üretildi.", len(findings))
+    return findings
+
+
+def detect_icmp_flood(ctx: DetectionContext) -> list[ThreatFinding]:
+    """ICMP ve ICMPv6 Flood DoS/DDoS saldırılarını tespit eder.
+
+    Kurbanın echo YANITLARI sayılmaz: 100 ping'e 100 yanıt dönen hedef de
+    saldırgan olarak raporlanıyordu. Karşılığında istek bulunmayan yanıtlar
+    (yansıtmalı/smurf saldırısı) sayılmaya devam eder.
+    """
+    logger.info("ICMP Flood kuralı çalıştırılıyor...")
+    findings: list[ThreatFinding] = []
+
+    time_window = config.ICMP_FLOOD_TIME_WINDOW_SECONDS
+    threshold = config.ICMP_FLOOD_PACKET_THRESHOLD
+
+    pair_buckets: dict[tuple[str, str], list[PacketInfo]] = defaultdict(list)
+
+    for pkt in ctx.packets:
+        if (
+            pkt.transport_protocol in ("ICMP", "ICMPv6")
+            and pkt.src_ip
+            and pkt.dst_ip
+            and pkt.epoch_time
+            and pkt.epoch_time > 0
+        ):
+            pair_buckets[(pkt.src_ip, pkt.dst_ip)].append(pkt)
+
+    for (src_ip, dst_ip), pair_pkts in pair_buckets.items():
+        replies = sum(p.icmp_type in _ECHO_REPLY_TYPES for p in pair_pkts)
+        requests = sum(
+            p.icmp_type in _ECHO_REQUEST_TYPES
+            for p in pair_buckets.get((dst_ip, src_ip), [])
+        )
+        icmp_pkts = (
+            [p for p in pair_pkts if p.icmp_type not in _ECHO_REPLY_TYPES]
+            if replies and requests >= replies
+            else pair_pkts
+        )
+        if len(icmp_pkts) < threshold:
+            continue
+
+        sorted_pkts = sorted(icmp_pkts, key=lambda p: p.epoch_time)
+
+        for left, right in slide_count_windows(sorted_pkts, time_window, threshold):
+            window_pkts = sorted_pkts[left:right]
+            count = len(window_pkts)
+            first_seen = window_pkts[0].epoch_time
+            last_seen = window_pkts[-1].epoch_time
+
+            finding = ThreatFinding(
+                rule_id="SEC-ICMP-FLOOD-001",
+                title="ICMP Flood Saldırısı Tespiti",
+                severity=ThreatSeverity.HIGH,
+                description=(
+                    f"{src_ip} adresinden {dst_ip} adresine {time_window} saniye "
+                    f"içinde {count} adet ICMP paketi gönderildi."
+                ),
+                evidence={
+                    "packet_count": count,
+                    "time_window_seconds": time_window,
+                    "first_seen_epoch": first_seen,
+                    "last_seen_epoch": last_seen,
+                },
+                source=src_ip,
+                destination=dst_ip,
+                timestamp=first_seen,
+            )
+            findings.append(finding)
+
+    logger.info("ICMP Flood kuralı tamamlandı. %d bulgu üretildi.", len(findings))
+    return findings

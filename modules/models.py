@@ -45,7 +45,7 @@ class PacketInfo:
 
     # DNS paketi bir YANIT mı (qr == 1)? Yanıtın kaynağı istemci değil DNS
     # sunucusudur; bu ayrım yapılmazsa sunucu, istemcinin davranışından
-    # sorumlu tutulur (bkz. ThreatDetector._dns_client).
+    # sorumlu tutulur (bkz. rules/dns_names.dns_client).
     dns_is_response: bool = False
 
     # ICMP/ICMPv6 mesaj tipi (8/128 = echo request, 0/129 = echo reply).

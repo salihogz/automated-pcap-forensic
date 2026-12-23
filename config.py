@@ -38,7 +38,7 @@ PORT_SCAN_PORT_THRESHOLD: int = 15
 # daha geniş (daha temkinli) olan alt sınır seçilmiştir.
 #
 # Neden gerekli olduğu ve elediği yanlış-pozitif:
-# threat_detector._is_probable_response_packet docstring'i.
+# rules/port_scans._is_probable_response_packet docstring'i.
 EPHEMERAL_PORT_MIN: int = 32768
 
 # --------------------------------------------------------------------
@@ -99,7 +99,7 @@ DNS_TUNNEL_SUSPICIOUS_QTYPES: tuple[str, ...] = ("TXT", "NULL", "CNAME")
 # Çok parçalı public suffix'ler ("com.tr", "co.uk"). Tam bir Public Suffix
 # List DEĞİL; offline çalışabilmek için tutulan küçük, statik bir tablodur.
 # Neden gerekli ve kapsanmayan suffix'te ne olur:
-# threat_detector._compute_base_domain docstring'i.
+# rules/dns_names.compute_base_domain docstring'i.
 DNS_TUNNEL_MULTI_LABEL_SUFFIXES: frozenset[str] = frozenset({
     # Türkiye
     "com.tr", "gov.tr", "org.tr", "net.tr", "edu.tr", "web.tr", "info.tr", "gen.tr",
@@ -112,7 +112,7 @@ DNS_TUNNEL_MULTI_LABEL_SUFFIXES: frozenset[str] = frozenset({
 
 DGA_MIN_LABEL_LENGTH: int = 12
 # Entropiye EK olarak aranan yapısal işaretlerden en az biri görülmelidir
-# (gerekçe: threat_detector._looks_generated).
+# (gerekçe: rules/dns_names.looks_generated).
 DGA_MIN_DIGIT_SWITCHES: int = 3  # harf<->rakam geçişi: "x3k9q" -> 4
 DGA_MIXED_ENTROPY_THRESHOLD: float = 3.0  # rakam karışık etiketler için
 DGA_MAX_VOWEL_RATIO: float = 0.20
@@ -313,7 +313,7 @@ UNKNOWN_PROTOCOL = "OTHER"
 DEFAULT_FLAGS = "NONE"
 
 # Eşik, sabit bir zaman penceresi İÇİNDE aşılması gereken byte miktarıdır;
-# pencerenin neden şart olduğu: threat_detector._detect_exfiltration.
+# pencerenin neden şart olduğu: rules/exfiltration.detect_exfiltration.
 EXFILTRATION_TIME_WINDOW_SECONDS: int = 300
 EXFILTRATION_THRESHOLD = 50 * 1024 * 1024
 LONG_DOMAIN_LENGTH = 50
