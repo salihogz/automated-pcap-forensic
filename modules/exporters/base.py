@@ -13,15 +13,13 @@ türetmelerin YALNIZCA BİR KEZ yapılmasını garanti eder:
   her biçimin kendi hesabını yapması, aynı capture için farklı risk seviyesi
   bildiren iki çıktı üretme riski demektir.
 
-NEDEN reporter.py'nin "private" yardımcıları import ediliyor:
-``_prepare_findings_for_template`` / ``_prepare_threat_intel_for_template``
-gibi fonksiyonlar sunum katmanının tek doğruluk kaynağıdır. Özellikle TI
-uzlaşısı (consensus), "cevap verememe"yi "temiz" saymama kuralını taşır ve
-bu kural daha önce bir kez sessizce bozulmuştu (bkz. reporter.py'deki uzun
-açıklama). PDF çıktısının kendi uzlaşı hesabını yapması, aynı IP için HTML'de
-"KISMİ TEMİZ", PDF'te "TEMİZ" yazan iki adli belge üretebilirdi. Alt çizgi
-burada "modül dışına kapalı" değil, "``modules`` paketi dışına kapalı"
-anlamında okunmalıdır.
+NEDEN uzlaşı ve sunum hesapları ortak modüllerden geliyor:
+``intel_consensus.summarize_threat_intel`` ve ``presentation`` tek doğruluk
+kaynağıdır. Özellikle TI uzlaşısı (consensus), "cevap verememe"yi "temiz"
+saymama kuralını taşır ve bu kural daha önce bir kez sessizce bozulmuştu (bkz.
+intel_consensus.py'deki uzun açıklama). PDF çıktısının kendi uzlaşı hesabını
+yapması, aynı IP için HTML'de "KISMİ TEMİZ", PDF'te "TEMİZ" yazan iki adli
+belge üretebilirdi.
 """
 import logging
 from abc import ABC, abstractmethod

@@ -43,7 +43,7 @@ def _json_default(value: Any) -> Any:
 
     Fail Fast: tanınmayan bir tip sessizce ``str(value)``'ya düşürülmez.
     Ham Python ``repr``'ının çıktıya sızması bu projede daha önce yaşanmış
-    bir hatadır (bkz. reporter.py `_format_evidence_value`); makine tarafından
+    bir hatadır (bkz. presentation.py `_format_evidence_value`); makine tarafından
     okunan bir çıktıda "<Foo object at 0x7f...>" gibi bir değer, veriyi
     sessizce kullanılamaz hale getirir. Bilinmeyen tip TypeError'a düşer ve
     ExportError'a çevrilir.

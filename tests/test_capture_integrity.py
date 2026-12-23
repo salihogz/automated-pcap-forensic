@@ -24,10 +24,12 @@ from scapy.all import (
 )
 
 import config
+from modules.charts import ChartBuilder
 from modules.exporters import EXPORTERS, ExportError, ExportPayload
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
 from modules.parser import PCAPParser
-from modules.reporter import ChartBuilder, Reporter, _group_recurring_findings
+from modules.presentation import group_recurring_findings
+from modules.reporter import Reporter
 from modules.statistics import build_general_statistics
 
 MACS = {"src": "02:00:00:00:00:01", "dst": "02:00:00:00:00:02"}
@@ -184,10 +186,10 @@ def test_pdf_layout_failure_becomes_export_error(tmp_path, monkeypatch):
 
 def test_grouping_keeps_distinct_incidents_apart():
     findings = [_finding(target_port=80), _finding(target_port=443), _finding(target_port=80, timestamp=1.7e9 + 60)]
-    grouped = _group_recurring_findings(findings)
+    grouped = group_recurring_findings(findings)
     assert [(f.evidence["target_port"], f.evidence.get("tekrar_sayisi")) for f in grouped] == [(80, 2), (443, None)]
     mixed = [_finding(severity=ThreatSeverity.CRITICAL), _finding(timestamp=1.7e9 + 60)]
-    assert len(_group_recurring_findings(mixed)) == 2
+    assert len(group_recurring_findings(mixed)) == 2
 
 
 def test_timeline_chart_shows_silence_and_stays_bounded():

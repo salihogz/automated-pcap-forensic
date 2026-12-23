@@ -335,7 +335,7 @@ def test_json_export_preserves_tristate_is_malicious(payload: ExportPayload, tmp
 def test_json_export_consensus_counts_answering_providers_only(
     payload: ExportPayload, tmp_path: Path
 ):
-    """Yanıt veremeyen sağlayıcı paydaya dahil edilmemeli (uzlaşı reporter'dan gelir)."""
+    """Yanıt veremeyen sağlayıcı paydaya dahil edilmemeli (uzlaşı intel_consensus'tan gelir)."""
     document = json.loads(JSONExporter().export(payload, tmp_path)[0].read_text(encoding="utf-8"))
     consensus = document["threat_intel"][0]["consensus"]
 

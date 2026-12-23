@@ -130,7 +130,7 @@ def _epoch_to_iso(epoch: float | None) -> str:
     izlenimi verir (bkz. statistics.py'deki aynı gerekçe).
 
     UTC seçilmesi bilinçlidir: HTML ve PDF raporlar zaman damgalarını UTC
-    olarak basıyor (bkz. reporter._format_timestamp_value). CSV yerel saati
+    olarak basıyor (bkz. presentation._format_timestamp_value). CSV yerel saati
     kullandığında aynı bulgu iki çıktıda farklı duvar saati gösteriyordu --
     ofset yazıldığı için belirsizlik yoktu ama iki adli belgeyi yan yana
     koyan analist için gereksiz bir uyuşmazlıktı. Ayrıca yerel saat, dosyayı
