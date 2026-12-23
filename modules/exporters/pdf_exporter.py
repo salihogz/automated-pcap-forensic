@@ -33,7 +33,6 @@ import matplotlib
 
 from modules.exporters.base import Exporter, ExportError, ExportPayload
 from modules.reporter import (
-    _SEVERITY_PRIORITY,
     CONSENSUS_SEVERITY_ORDER,
     ChartBuilder,
     _group_recurring_findings,
@@ -42,6 +41,7 @@ from modules.reporter import (
     _prepare_threat_intel_for_template,
     build_chart_sections,
 )
+from modules.risk import SEVERITY_PRIORITY
 
 logger = logging.getLogger(__name__)
 
@@ -401,7 +401,7 @@ class PDFExporter(Exporter):
 
         display = sorted(
             _group_recurring_findings(payload.findings),
-            key=lambda finding: _SEVERITY_PRIORITY[finding.severity],
+            key=lambda finding: SEVERITY_PRIORITY[finding.severity],
         )
         rows = _prepare_findings_for_template(display, payload.statistics.ip_hostname_map)
 

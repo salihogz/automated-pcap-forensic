@@ -139,7 +139,7 @@ class JSONExporter(Exporter):
                 "severity_counts": payload.risk_summary.severity_counts,
                 # Sınırsız ağırlıklı toplam (20 HIGH bulgu = 300). Ölçeklenmiş
                 # ya da 100'e kırpılmış DEĞİLDİR; eşik tablosu bu ham değere
-                # göre kalibre edilmiştir (bkz. reporter.py).
+                # göre kalibre edilmiştir (bkz. risk.py).
                 "risk_score": payload.risk_summary.risk_score,
                 "risk_level": payload.risk_summary.risk_level,
             },

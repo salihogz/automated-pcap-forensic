@@ -723,9 +723,9 @@ def test_pdf_risk_class_colors_cover_every_band(risk_class: str):
 
 def test_risk_summary_classes_all_have_pdf_colors():
     """Eşik tablosuna yeni bir bant eklenirse rengi de eklenmiş olmalı."""
-    from modules import reporter as reporter_module
+    from modules import risk
 
-    declared = {css for _threshold, _label, css in reporter_module._RISK_THRESHOLDS}
+    declared = {css for _threshold, _label, css in risk._RISK_THRESHOLDS}
 
     assert declared <= set(pdf_mod._RISK_CLASS_COLORS)
 

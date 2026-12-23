@@ -9,6 +9,7 @@ import string
 import pytest
 
 import modules.reporter as reporter
+import modules.risk as risk
 from modules.intel_findings import build_intel_findings
 from modules.models import PacketInfo, ThreatSeverity
 from modules.threat_detector import ThreatDetector
@@ -112,7 +113,7 @@ def test_dga_behind_www_is_detected_and_escalates_with_count():
 def test_random_cdn_subdomain_does_not_raise_risk():
     findings = ThreatDetector().detect([_dns(0, "d3a7k9x2qbz8mf.cloudfront.net")])
     assert [(f.rule_id, f.severity) for f in findings] == [("SEC-DGA-002", ThreatSeverity.INFO)]
-    assert reporter.compute_risk_summary(findings).risk_level == "TEMİZ"
+    assert risk.compute_risk_summary(findings).risk_level == "TEMİZ"
 
 
 def test_dga_heuristic_catches_most_mixed_random_labels():

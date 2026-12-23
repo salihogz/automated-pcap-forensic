@@ -29,6 +29,7 @@ from bs4 import BeautifulSoup
 from jinja2 import TemplateError, TemplateNotFound
 
 from modules import reporter as r
+from modules import risk
 from modules.models import GeneralStatistics, ThreatFinding, ThreatSeverity
 from modules.threat_intel import NormalizedIOCResult
 
@@ -177,7 +178,7 @@ class TestReporterIsolatedUnitMethods:
 
         meta = r.ReportMetadata(source_file="test.pcap", analysis_duration_seconds=1.0)
         stats = GeneralStatistics(10, 100, 0.0, 1.0, 1.0, {}, {}, {}, {}, [], [], [], [], [], {})
-        risk_summary = r.compute_risk_summary([])
+        risk_summary = risk.compute_risk_summary([])
 
         with pytest.raises(r.ReportGenerationError) as exc_info:
             invalid_reporter._render(
@@ -262,28 +263,28 @@ class TestRiskSummaryAndChartBuilderUnits:
             return ThreatFinding("ID", "Title", severity, "", {}, "src", "dst", FIXED_TEST_NOW)
 
         # Score 0 -> TEMİZ
-        assert r.compute_risk_summary([]).risk_level == "TEMİZ"
+        assert risk.compute_risk_summary([]).risk_level == "TEMİZ"
 
         # Score 4 (4 x LOW = 4 pts) -> DÜŞÜK (Score >= 4)
-        summary_score_4 = r.compute_risk_summary([make_finding(ThreatSeverity.LOW)] * 4)
+        summary_score_4 = risk.compute_risk_summary([make_finding(ThreatSeverity.LOW)] * 4)
         assert summary_score_4.risk_level == "DÜŞÜK"
 
         # Score 5 (1 x MEDIUM = 5 pts) -> ORTA (Score >= 5)
-        summary_score_5 = r.compute_risk_summary([make_finding(ThreatSeverity.MEDIUM)])
+        summary_score_5 = risk.compute_risk_summary([make_finding(ThreatSeverity.MEDIUM)])
         assert summary_score_5.risk_level == "ORTA"
 
         # Score 14 (2 x MEDIUM + 4 x LOW = 14 pts) -> ORTA (Score < 15)
-        summary_score_14 = r.compute_risk_summary(
+        summary_score_14 = risk.compute_risk_summary(
             [make_finding(ThreatSeverity.MEDIUM)] * 2 + [make_finding(ThreatSeverity.LOW)] * 4
         )
         assert summary_score_14.risk_level == "ORTA"
 
         # Score 15 (1 x HIGH = 15 pts) -> YÜKSEK (Score >= 15)
-        summary_score_15 = r.compute_risk_summary([make_finding(ThreatSeverity.HIGH)])
+        summary_score_15 = risk.compute_risk_summary([make_finding(ThreatSeverity.HIGH)])
         assert summary_score_15.risk_level == "YÜKSEK"
 
         # Score 29 (1 x HIGH + 2 x MEDIUM + 4 x LOW = 29 pts) -> YÜKSEK (Score < 30)
-        summary_score_29 = r.compute_risk_summary(
+        summary_score_29 = risk.compute_risk_summary(
             [make_finding(ThreatSeverity.HIGH)]
             + [make_finding(ThreatSeverity.MEDIUM)] * 2
             + [make_finding(ThreatSeverity.LOW)] * 4
@@ -291,11 +292,11 @@ class TestRiskSummaryAndChartBuilderUnits:
         assert summary_score_29.risk_level == "YÜKSEK"
 
         # Score 30 (1 x CRITICAL = 30 pts) -> KRİTİK (Score >= 30)
-        summary_score_30 = r.compute_risk_summary([make_finding(ThreatSeverity.CRITICAL)])
+        summary_score_30 = risk.compute_risk_summary([make_finding(ThreatSeverity.CRITICAL)])
         assert summary_score_30.risk_level == "KRİTİK"
 
         # Score 59 -> KRİTİK
-        summary_score_59 = r.compute_risk_summary(
+        summary_score_59 = risk.compute_risk_summary(
             [make_finding(ThreatSeverity.CRITICAL)]
             + [make_finding(ThreatSeverity.HIGH)]
             + [make_finding(ThreatSeverity.MEDIUM)] * 2
@@ -304,7 +305,7 @@ class TestRiskSummaryAndChartBuilderUnits:
         assert summary_score_59.risk_level == "KRİTİK"
 
         # Score 60+ -> KRİTİK
-        summary_score_60 = r.compute_risk_summary([make_finding(ThreatSeverity.CRITICAL)] * 2)
+        summary_score_60 = risk.compute_risk_summary([make_finding(ThreatSeverity.CRITICAL)] * 2)
         assert summary_score_60.risk_level == "KRİTİK"
 
     def test_risk_score_is_unbounded_but_display_value_stays_in_range(self):
@@ -324,18 +325,18 @@ class TestRiskSummaryAndChartBuilderUnits:
         def make_finding(severity: ThreatSeverity) -> ThreatFinding:
             return ThreatFinding("ID", "Title", severity, "", {}, "src", "dst", FIXED_TEST_NOW)
 
-        summary = r.compute_risk_summary([make_finding(ThreatSeverity.HIGH)] * 20)
+        summary = risk.compute_risk_summary([make_finding(ThreatSeverity.HIGH)] * 20)
         assert summary.risk_score == 300, "ham skor kırpılmamalı (eşik tablosu buna bağlı)"
         assert summary.risk_score_normalized == 100, "çubuk kapsayıcısını taşımamalı"
         assert summary.risk_level == "KRİTİK"
 
         # Tek bir HIGH: ham skor 15, ama çubuk YÜKSEK bandının başında olmalı.
-        high_summary = r.compute_risk_summary([make_finding(ThreatSeverity.HIGH)])
+        high_summary = risk.compute_risk_summary([make_finding(ThreatSeverity.HIGH)])
         assert high_summary.risk_score == 15
         assert high_summary.risk_level == "YÜKSEK"
         assert high_summary.risk_score_normalized == 50
 
-        assert r.compute_risk_summary([]).risk_score_normalized == 0
+        assert risk.compute_risk_summary([]).risk_score_normalized == 0
 
     def test_build_charts_list_exact_count_and_titles(self, populated_statistics: GeneralStatistics):
         """Directly tests Reporter._build_charts_list to verify exact count (7) and keywords in titles."""
@@ -1116,7 +1117,7 @@ class TestRiskBarAndLevelConsistency:
         yok saymak -- en tehlikelisidir.
         """
         for count in (1, 2, 3):
-            summary = r.compute_risk_summary(self._findings(low=count))
+            summary = risk.compute_risk_summary(self._findings(low=count))
             assert summary.risk_score == count
             assert summary.total_findings == count
             assert summary.risk_level == "DÜŞÜK", (
@@ -1125,9 +1126,9 @@ class TestRiskBarAndLevelConsistency:
 
     def test_clean_is_reserved_for_zero_weight(self):
         """"TEMİZ" yalnızca ağırlıklı skor 0 iken görünmeli."""
-        assert r.compute_risk_summary([]).risk_level == "TEMİZ"
+        assert risk.compute_risk_summary([]).risk_level == "TEMİZ"
         # INFO'nun ağırlığı 0'dır (bilgilendirme, tehdit değil).
-        assert r.compute_risk_summary(self._findings(info=5)).risk_level == "TEMİZ"
+        assert risk.compute_risk_summary(self._findings(info=5)).risk_level == "TEMİZ"
 
     @pytest.mark.parametrize(
         "counts",
@@ -1147,7 +1148,7 @@ class TestRiskBarAndLevelConsistency:
         görünüyordu. Ters uçta 20 HIGH (300) ile 100 CRITICAL (3000) çubukta
         ayırt edilemiyor, ikisi de %100'e kırpılıyordu.
         """
-        summary = r.compute_risk_summary(self._findings(**counts))
+        summary = risk.compute_risk_summary(self._findings(**counts))
         low, high = self.LEVEL_BANDS[summary.risk_level]
 
         assert low <= summary.risk_score_normalized <= high, (
@@ -1157,14 +1158,14 @@ class TestRiskBarAndLevelConsistency:
 
     def test_bar_never_exceeds_container_width(self):
         """Sınırsız skor, çubuğu kapsayıcısından taşırmamalı."""
-        summary = r.compute_risk_summary(self._findings(critical=1000))
+        summary = risk.compute_risk_summary(self._findings(critical=1000))
         assert summary.risk_score == 30000
-        assert summary.risk_score_normalized == r._RISK_SCORE_DISPLAY_MAX
+        assert summary.risk_score_normalized == risk._RISK_SCORE_DISPLAY_MAX
 
     def test_bar_is_monotonic_in_score(self):
         """Skor arttıkça çubuk asla geri gitmemeli."""
         positions = [
-            r._compute_risk_bar_position(score)
+            risk._compute_risk_bar_position(score)
             for score in range(0, 400)
         ]
         assert positions == sorted(positions)

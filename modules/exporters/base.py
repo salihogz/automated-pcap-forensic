@@ -9,7 +9,7 @@ türetmelerin YALNIZCA BİR KEZ yapılmasını garanti eder:
 
 * ``sha256`` -- kaynak capture'ın tamamı okunarak hesaplanır. Her export
   kendi hesaplasaydı 1,3 GB'lık bir delil dosyası dört kez okunurdu.
-* ``risk_summary`` -- eşik tablosu bir API sözleşmesidir (bkz. reporter.py);
+* ``risk_summary`` -- eşik tablosu bir API sözleşmesidir (bkz. risk.py);
   her biçimin kendi hesabını yapması, aynı capture için farklı risk seviyesi
   bildiren iki çıktı üretme riski demektir.
 
@@ -32,8 +32,9 @@ from pathlib import Path
 from typing import ClassVar
 
 import config
+from modules.integrity import compute_sha256
 from modules.models import GeneralStatistics, ThreatFinding
-from modules.reporter import RiskSummary, _compute_sha256, compute_risk_summary
+from modules.risk import RiskSummary, compute_risk_summary
 from modules.threat_intel import NormalizedIOCResult
 
 logger = logging.getLogger(__name__)
@@ -106,7 +107,7 @@ class ExportPayload:
             # (Reporter.generate() ile aynı kural).
             risk_summary=compute_risk_summary(findings),
             analysis_duration_seconds=analysis_duration,
-            sha256=sha256 if sha256 is not None else _compute_sha256(source_file),
+            sha256=sha256 if sha256 is not None else compute_sha256(source_file),
             # astimezone(): yerel saat + UTC farkı. Naive datetime yerine bunun
             # seçilmesinin sebebi, çıktının ISO biçiminde "+03:00" gibi bir ofset
             # taşıması; farklı dilimdeki bir analist zaman damgasını doğru okur.
