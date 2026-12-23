@@ -1,0 +1,36 @@
+# modules/rules/__init__.py
+"""
+Tespit kuralları.
+
+Yeni kural eklemek için: eşik ve pencereyi `config.py`'ye yaz, ilgili dosyaya
+`detect_x(ctx) -> list[ThreatFinding]` fonksiyonunu ekle ve aşağıdaki listeye
+koy. Birden çok kuralın ihtiyaç duyduğu bir harita gerekiyorsa kuralda değil
+`DetectionContext`'te hesaplanmalıdır.
+"""
+from collections.abc import Callable
+from typing import Final
+
+from modules.models import ThreatFinding
+from modules.rules.context import DetectionContext
+from modules.rules.dns import detect_dga_domains, detect_dns_tunneling, detect_long_domains
+from modules.rules.exfiltration import detect_exfiltration
+from modules.rules.failed_connections import detect_failed_tcp_connections, detect_host_sweep
+from modules.rules.floods import detect_icmp_flood, detect_syn_flood
+from modules.rules.port_scans import detect_port_scan, detect_syn_scan
+
+type Rule = Callable[[DetectionContext], list[ThreatFinding]]
+
+#: Çalışma sırası bulguların rapordaki sırasını da belirler (aynı önemdeki
+#: bulgular bu sırayla listelenir); yeni kural sona eklenir.
+RULES: Final[tuple[Rule, ...]] = (
+    detect_port_scan,
+    detect_syn_scan,
+    detect_syn_flood,
+    detect_icmp_flood,
+    detect_failed_tcp_connections,
+    detect_host_sweep,
+    detect_dns_tunneling,
+    detect_long_domains,
+    detect_dga_domains,
+    detect_exfiltration,
+)

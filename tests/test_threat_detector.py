@@ -9,7 +9,7 @@ import pytest
 
 import config
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
-from modules.rules import connections, dns_names
+from modules.rules import connections, dns, dns_names, exfiltration
 from modules.rules.context import DetectionContext
 from modules.threat_detector import ThreatDetector
 
@@ -843,13 +843,13 @@ def test_exfiltration_ignores_multicast_destinations(multicast_dst):
 
 def test_is_egress_traffic_multicast_and_public():
     """_is_egress_traffic: gerçek public hedef kabul, multicast ret."""
-    assert ThreatDetector._is_egress_traffic("192.168.1.50", "93.184.216.34") is True
-    assert ThreatDetector._is_egress_traffic("192.168.1.50", "239.255.255.250") is False
-    assert ThreatDetector._is_egress_traffic("192.168.1.50", "ff02::fb") is False
+    assert exfiltration._is_egress_traffic("192.168.1.50", "93.184.216.34") is True
+    assert exfiltration._is_egress_traffic("192.168.1.50", "239.255.255.250") is False
+    assert exfiltration._is_egress_traffic("192.168.1.50", "ff02::fb") is False
     # Hedef zaten iç ağdaysa egress değildir.
-    assert ThreatDetector._is_egress_traffic("192.168.1.50", "192.168.1.60") is False
+    assert exfiltration._is_egress_traffic("192.168.1.50", "192.168.1.60") is False
     # Ayrıştırılamayan adres sessizce False döner (kural çökmemeli).
-    assert ThreatDetector._is_egress_traffic("gecersiz", "93.184.216.34") is False
+    assert exfiltration._is_egress_traffic("gecersiz", "93.184.216.34") is False
 
 
 def test_long_domain_and_dga_share_query_domain_map():
@@ -880,8 +880,8 @@ def test_long_domain_and_dga_share_query_domain_map():
         "modules.rules.context.collect_unique_query_domains",
         wraps=dns_names.collect_unique_query_domains,
     ) as collect:
-        findings = ThreatDetector()._detect_long_domains(ctx)
-        ThreatDetector()._detect_dga_domains(ctx)
+        findings = dns.detect_long_domains(ctx)
+        dns.detect_dga_domains(ctx)
 
     assert collect.call_count == 1
     assert [f.rule_id for f in findings] == ["SEC-LONG-DOMAIN-001"]
