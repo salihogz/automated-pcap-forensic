@@ -1,0 +1,174 @@
+# modules/rules/connections.py
+"""
+Kuralların ortak bağlantı yardımcıları: yön duyarsız bağlantı anahtarı, akışı
+başlatan taraf ve yanıtsız kalan SYN'ler.
+"""
+from bisect import bisect_left
+from collections import defaultdict
+
+import config
+from modules.models import PacketInfo
+
+type Endpoint = tuple[str, int]
+type ConnectionKey = tuple[Endpoint, Endpoint]
+
+
+def is_valid_transport_packet(packet: PacketInfo) -> bool:
+    """Taşıma katmanı tespiti (Port Scan vb.) için paketin uygunluğunu kontrol eder."""
+    if packet.src_ip is None or packet.dst_ip is None:
+        return False
+    if packet.dst_port is None or packet.dst_port <= 0:
+        return False
+    if packet.epoch_time is None or packet.epoch_time <= 0:
+        return False
+    return packet.transport_protocol in ("TCP", "UDP")
+
+
+def is_initial_syn(packet: PacketInfo) -> bool:
+    """Paket, TCP el sıkışmasının ilk adımı (SYN, ACK'siz) mı?
+
+    `tcp_flags == "S"` karşılaştırması YETMEZ: ECN pazarlığı yapan istemciler
+    (macOS/iOS varsayılanı) SYN'i ECE+CWR ile gönderir ve bayraklar "SEC"
+    olur. Bu SYN'ler SYN kurallarının tümüne görünmezdi; saldırgan iki bit
+    ekleyerek flood tespitini atlatabiliyordu.
+    """
+    flags = packet.tcp_flags or ""
+    return packet.transport_protocol == "TCP" and "S" in flags and not set("ARF") & set(flags)
+
+
+def connection_key(
+    packet: PacketInfo,
+) -> ConnectionKey:
+    """Bir TCP paketini, YÖNDEN BAĞIMSIZ bir bağlantı kimliğine indirger.
+
+    Aynı bağlantının iki yönü (istemci->sunucu SYN ve sunucu->istemci
+    SYN-ACK) aynı anahtarı üretmelidir; aksi halde bir SYN'in yanıtlanıp
+    yanıtlanmadığı anlaşılamaz. İki uç nokta sıralanarak kanonik hale
+    getirilir, böylece yön bilgisi anahtardan düşer.
+
+    `or ""` / `or 0`: None uç nokta değerleri karşılaştırmada TypeError
+    fırlatırdı. TCP paketlerinde portlar pratikte hep doludur; bu yalnızca
+    bozuk/kısmi bir pakette kuralın çökmemesini garanti eder.
+    """
+    endpoint_a = (packet.src_ip or "", packet.src_port or 0)
+    endpoint_b = (packet.dst_ip or "", packet.dst_port or 0)
+    return (endpoint_a, endpoint_b) if endpoint_a <= endpoint_b else (endpoint_b, endpoint_a)
+
+
+def collect_flow_initiators(packets: list[PacketInfo]) -> dict[ConnectionKey, Endpoint]:
+    """Bağlantı anahtarı -> akışı BAŞLATAN uç nokta haritası üretir.
+
+    İlk görülen paketin kaynağı başlatan sayılır; tek istisna SYN-ACK'tir
+    (yakalama el sıkışmanın ortasında başlamışsa ilk paket yanıt olabilir).
+    """
+    initiators: dict[ConnectionKey, Endpoint] = {}
+    for packet in packets:
+        if packet.transport_protocol not in ("TCP", "UDP") or packet.dst_port is None:
+            continue
+        key = connection_key(packet)
+        if key not in initiators:
+            flags = packet.tcp_flags or ""
+            source = (packet.src_ip or "", packet.src_port or 0)
+            target = (packet.dst_ip or "", packet.dst_port)
+            initiators[key] = target if "S" in flags and "A" in flags else source
+    return initiators
+
+
+def _collect_syn_ack_times(
+    packets: list[PacketInfo]
+) -> dict[ConnectionKey, list[float]]:
+    """Bağlantı anahtarı -> SYN-ACK zamanları (artan sırada) haritası üretir.
+
+    Küme değil ZAMAN LİSTESİ tutulur, çünkü "bu bağlantı yanıtlandı mı"
+    sorusu zamandan bağımsız sorulamaz: ephemeral portlar çekirdek
+    tarafından geri dönüşüme sokulduğu için aynı 4'lü capture içinde
+    birden çok kez, farklı sonuçlarla görülebilir (bkz.
+    `config.FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS`).
+
+    SYN-ACK ya da SYN'i izleyen ilk ACK "başarılı yanıt" sayılır. ACK, tek
+    yönlü capture'lar içindir (yalnızca giden trafiği gören bir TAP):
+    SYN-ACK orada hiç görünmez ama istemcinin ACK'i bağlantının kurulduğunu
+    kanıtlar. Yalnızca İLK ACK tutulur, böylece bellek paket sayısıyla değil
+    bağlantı sayısıyla büyür. RST ile reddedilen bir
+    bağlantı bilinçli olarak BAŞARISIZ kabul edilir: port taramasının
+    tipik imzası tam olarak budur (SYN -> RST) ve analistin görmek
+    isteyeceği şey de odur.
+    """
+    syn_ack_times: dict[ConnectionKey, list[float]] = defaultdict(list)
+    awaiting_answer: set[ConnectionKey] = set()
+    for packet in packets:
+        if packet.transport_protocol != "TCP":
+            continue
+        flags = packet.tcp_flags or ""
+        if is_initial_syn(packet):
+            awaiting_answer.add(connection_key(packet))
+        elif "A" in flags and "R" not in flags:
+            key = connection_key(packet)
+            if "S" in flags or key in awaiting_answer:
+                syn_ack_times[key].append(packet.epoch_time)
+                awaiting_answer.discard(key)
+
+    for times in syn_ack_times.values():
+        times.sort()
+    return syn_ack_times
+
+
+def _is_answered_within_timeout(
+    syn_time: float, syn_ack_times: list[float], timeout: int
+) -> bool:
+    """SYN'den SONRA ve zaman aşımı içinde bir SYN-ACK var mı?
+
+    `bisect_left` ile O(log n): bir 4'lü için yüzlerce SYN-ACK
+    birikebileceğinden (uzun capture'larda port yeniden kullanımı) doğrusal
+    arama, kuralın tamamını ikinci dereceden maliyete taşırdı.
+    """
+    index = bisect_left(syn_ack_times, syn_time)
+    return index < len(syn_ack_times) and syn_ack_times[index] <= syn_time + timeout
+
+
+def collect_failed_syns(packets: list[PacketInfo]) -> list[PacketInfo]:
+    """Yanıtsız kalan her bağlantı denemesi için EN ERKEN SYN'i döndürür."""
+    # Yanıt zamanları, IP ÇİFTİ KOVALARINDAN BAĞIMSIZ olarak, tüm paketler
+    # üzerinden tek bir geçişte toplanır.
+    #
+    # NEDEN BÖYLE OLMAK ZORUNDA: Bir SYN istemciden sunucuya, ona karşılık
+    # gelen SYN-ACK ise sunucudan istemciye gider. Kovalar (src_ip, dst_ip)
+    # ile anahtarlandığı için bu iki paket FARKLI kovalara düşer; SYN-ACK
+    # aranırken yalnızca SYN'in kendi kovasına bakmak, orada hiçbir zaman
+    # SYN-ACK bulunmaması demekti. Sonuç: her SYN "yanıtsız" sayılıyordu ve
+    # kural, aynı hedefe 60 saniyede 20+ bağlantı açan HERHANGİ bir istemci
+    # için (sıradan bir tarayıcı, yedekleme istemcisi, API çağrısı yapan bir
+    # servis) MEDIUM bulgu üretiyordu. Doğrulandı: 25 paket alışverişi tam
+    # ve başarılı el sıkışma "25 adet başarısız TCP bağlantı denemesi"
+    # olarak raporlanıyordu.
+    syn_ack_times = _collect_syn_ack_times(packets)
+    handshake_timeout = config.FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS
+
+    # BAĞLANTI BAŞINA TEK KAYIT: TCP, yanıt alamadığı bir SYN'i aynı
+    # 4'lü üzerinden defalarca yeniden gönderir (Linux varsayılanı
+    # tcp_syn_retries=6 -> t=0,1,3,7,15,31,63 sn). Her retransmission
+    # ayrı bir "deneme" sayılırsa TEK bir başarısız bağlantı 6-7 kez
+    # sayılır: güvenlik duvarı tarafından sessizce düşürülen bir
+    # servise 4 soket açan sıradan bir istemci, 24 paketle 20'lik eşiği
+    # aşıp MEDIUM bulgu üretirdi. Bulgunun "24 adet başarısız bağlantı
+    # denemesi" iddiası da gerçekle örtüşmezdi -- gerçek sayı 4'tü.
+    # Bağlantı başına EN ERKEN SYN temsilci alınır.
+    earliest_syns: dict[tuple[str, ConnectionKey], PacketInfo] = {}
+    for pkt in packets:
+        if not (
+            is_initial_syn(pkt)
+            and pkt.src_ip
+            and pkt.dst_ip
+            and pkt.dst_port
+            and pkt.epoch_time > 0
+        ):
+            continue
+        key = connection_key(pkt)
+        if _is_answered_within_timeout(
+            pkt.epoch_time, syn_ack_times.get(key, []), handshake_timeout
+        ):
+            continue
+        existing = earliest_syns.get((pkt.src_ip, key))
+        if existing is None or pkt.epoch_time < existing.epoch_time:
+            earliest_syns[(pkt.src_ip, key)] = pkt
+    return list(earliest_syns.values())

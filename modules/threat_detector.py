@@ -6,31 +6,31 @@ Kural tabanlı tehdit tespit motoru.
 
 import ipaddress
 import logging
-import math
-import re
-from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Callable, Hashable, Iterable, Iterator
-from itertools import pairwise
-from typing import Any
+from collections.abc import Iterable
 
 import config
 from modules.models import GeneralStatistics, PacketInfo, ThreatFinding, ThreatSeverity
+from modules.rules.connections import (
+    ConnectionKey,
+    Endpoint,
+    connection_key,
+    is_initial_syn,
+    is_valid_transport_packet,
+)
+from modules.rules.context import DetectionContext
+from modules.rules.dns_names import (
+    compute_base_domain,
+    dns_client,
+    earliest_packet,
+    first_valid_time,
+    is_infrastructure_name,
+    looks_generated,
+    shannon_entropy,
+)
+from modules.rules.windows import slide_count_windows, slide_distinct_windows
 
 logger = logging.getLogger(__name__)
-
-type Endpoint = tuple[str, int]
-type ConnectionKey = tuple[Endpoint, Endpoint]
-
-_VOWELS = frozenset("aeiouy")
-# Doğal dilde başka bir sessizle yan yana nadiren gelen harfler.
-_RARE_CONSONANTS = frozenset("jqxzvw")
-
-# Ters DNS (in-addr.arpa / ip6.arpa) adında bulunması normal olan etiketler:
-# sekizli ve RFC 2317 aralıkları ("0-25"), IPv6 yarım baytı ("f") ve DNS-SD gezinme
-# adları ("lb._dns-sd._udp"). Başka bir etiket, bölgenin veri taşımak için
-# kötüye kullanıldığını gösterebilir ve muaf TUTULMAZ.
-_REVERSE_LABEL = re.compile(r"^(?:\d{1,3}(?:[-/]\d{1,3})?|[0-9a-f]|_[a-z-]{1,15}|[a-z]{1,2})$")
 
 
 class ThreatDetector:
@@ -59,73 +59,21 @@ class ThreatDetector:
 
         logger.info("Tehdit tespit motoru başlatılıyor. Paket sayısı: %d", len(packet_list))
 
-        # Long-domain ve DGA kurallarının ikisi de "sorgulanan alan adı ->
-        # paketler" haritasına ihtiyaç duyar. Harita burada BİR KEZ kurulup
-        # ikisine de verilir; daha önce her kural haritayı kendisi kuruyor,
-        # yani paket listesi üzerinde iki tam geçiş yapılıp aynı içerikte iki
-        # sözlük birden bellekte tutuluyordu.
-        query_domains = self._collect_unique_query_domains(packet_list)
+        ctx = DetectionContext(packet_list)
 
-        # Akışı kimin başlattığı ve hangi SYN'lerin yanıtsız kaldığı da aynı
-        # gerekçeyle bir kez hesaplanıp kurallar arasında paylaşılır.
-        initiators = self._collect_flow_initiators(packet_list)
-        failed_syns = self._collect_failed_syns(packet_list)
-
-        findings.extend(self._detect_port_scan(packet_list, initiators))
-        findings.extend(self._detect_syn_scan(packet_list))
-        findings.extend(self._detect_syn_flood(packet_list))
-        findings.extend(self._detect_icmp_flood(packet_list))
-        findings.extend(self._detect_failed_tcp_connections(packet_list, failed_syns))
-        findings.extend(self._detect_host_sweep(packet_list, failed_syns))
-        findings.extend(self._detect_dns_tunneling(packet_list))
-        findings.extend(self._detect_long_domains(packet_list, query_domains))
-        findings.extend(self._detect_dga_domains(packet_list, query_domains))
-        findings.extend(self._detect_exfiltration(packet_list, initiators))
+        findings.extend(self._detect_port_scan(ctx))
+        findings.extend(self._detect_syn_scan(ctx))
+        findings.extend(self._detect_syn_flood(ctx))
+        findings.extend(self._detect_icmp_flood(ctx))
+        findings.extend(self._detect_failed_tcp_connections(ctx))
+        findings.extend(self._detect_host_sweep(ctx))
+        findings.extend(self._detect_dns_tunneling(ctx))
+        findings.extend(self._detect_long_domains(ctx))
+        findings.extend(self._detect_dga_domains(ctx))
+        findings.extend(self._detect_exfiltration(ctx))
 
         logger.info("Tehdit tespiti tamamlandı. Toplam %d bulgu üretildi.", len(findings))
         return findings
-
-    @staticmethod
-    def _is_valid_transport_packet(packet: PacketInfo) -> bool:
-        """Taşıma katmanı tespiti (Port Scan vb.) için paketin uygunluğunu kontrol eder."""
-        if packet.src_ip is None or packet.dst_ip is None:
-            return False
-        if packet.dst_port is None or packet.dst_port <= 0:
-            return False
-        if packet.epoch_time is None or packet.epoch_time <= 0:
-            return False
-        return packet.transport_protocol in ("TCP", "UDP")
-
-    @staticmethod
-    def _is_initial_syn(packet: PacketInfo) -> bool:
-        """Paket, TCP el sıkışmasının ilk adımı (SYN, ACK'siz) mı?
-
-        `tcp_flags == "S"` karşılaştırması YETMEZ: ECN pazarlığı yapan istemciler
-        (macOS/iOS varsayılanı) SYN'i ECE+CWR ile gönderir ve bayraklar "SEC"
-        olur. Bu SYN'ler SYN kurallarının tümüne görünmezdi; saldırgan iki bit
-        ekleyerek flood tespitini atlatabiliyordu.
-        """
-        flags = packet.tcp_flags or ""
-        return packet.transport_protocol == "TCP" and "S" in flags and not set("ARF") & set(flags)
-
-    @classmethod
-    def _collect_flow_initiators(cls, packets: list[PacketInfo]) -> dict[ConnectionKey, Endpoint]:
-        """Bağlantı anahtarı -> akışı BAŞLATAN uç nokta haritası üretir.
-
-        İlk görülen paketin kaynağı başlatan sayılır; tek istisna SYN-ACK'tir
-        (yakalama el sıkışmanın ortasında başlamışsa ilk paket yanıt olabilir).
-        """
-        initiators: dict[ConnectionKey, Endpoint] = {}
-        for packet in packets:
-            if packet.transport_protocol not in ("TCP", "UDP") or packet.dst_port is None:
-                continue
-            key = cls._connection_key(packet)
-            if key not in initiators:
-                flags = packet.tcp_flags or ""
-                source = (packet.src_ip or "", packet.src_port or 0)
-                target = (packet.dst_ip or "", packet.dst_port)
-                initiators[key] = target if "S" in flags and "A" in flags else source
-        return initiators
 
     @staticmethod
     def _is_probable_response_packet(packet: PacketInfo) -> bool:
@@ -180,229 +128,6 @@ class ThreatDetector:
         return (not src_obj.is_global) and dst_obj.is_global and not dst_obj.is_multicast
 
     @staticmethod
-    def _shannon_entropy(text: str) -> float:
-        """Verilen metnin Shannon entropisini hesaplar."""
-        if not text:
-            return 0.0
-        length = len(text)
-        counts: dict[str, int] = defaultdict(int)
-        for char in text:
-            counts[char] += 1
-        entropy = 0.0
-        for count in counts.values():
-            p = count / length
-            entropy -= p * math.log2(p)
-        return entropy
-
-    @staticmethod
-    def _compute_base_domain(query_name: str) -> str:
-        """Bir DNS sorgu adından, gruplama için kullanılacak "temel alan adı"nı çıkarır.
-
-        Naif yaklaşım sondan iki etiketi alır (`"sub.evil.com"` -> `"evil.com"`),
-        ancak çok parçalı public suffix'lere sahip alan adlarında
-        (`"sub.firma.com.tr"`, `"sub.firma.co.uk"`) bu, suffix'in kendisini
-        ("com.tr", "co.uk") temel alan adı sanar; bunun sonucunda birbiriyle
-        hiçbir ilgisi olmayan şirketlerin ".com.tr"/".co.uk" trafiği aynı
-        (src_ip, base_domain) kovasında toplanır — hem yanlış-pozitif
-        SEC-DNS-TUNNEL-001 bulgularına hem de bulgudaki `base_domain` kanıt
-        alanının anlamsız bir suffix'e (ör. gerçek saldırgan alan adı yerine
-        "com.tr") işaret etmesine yol açar.
-
-        `config.DNS_TUNNEL_MULTI_LABEL_SUFFIXES` tam bir Public Suffix List
-        (PSL) değildir — offline çalışma gereksinimi nedeniyle internetten
-        PSL çekmek yerine en yaygın çok parçalı suffix'leri kapsayan küçük,
-        statik bir tablo kullanılır. Tabloda olmayan bir suffix ile
-        karşılaşılırsa eski (sondan-iki-etiket) davranışa sessizce geri döner.
-        """
-        parts = query_name.split(".")
-        if len(parts) < 2:
-            return query_name
-
-        last_two = ".".join(parts[-2:])
-        if len(parts) >= 3 and last_two in config.DNS_TUNNEL_MULTI_LABEL_SUFFIXES:
-            return ".".join(parts[-3:])
-        return last_two
-
-    @staticmethod
-    def _earliest_packet(packets: list[PacketInfo]) -> PacketInfo:
-        """Listedeki en erken paketi döndürür; BOZUK zaman damgalarını atlar.
-
-        Parser, okunamayan bir zaman damgasını `epoch_time=0.0` sentinel'i ile
-        işaretleyip paketi listede tutar (bkz. parser._parse_single_packet).
-        Düz bir `min(..., key=epoch_time)` bu sentinel'i her zaman "en erken"
-        seçer; sonuçta bulgunun `timestamp` alanı ve kanıttaki "İlk Görülme"
-        değeri raporda 1970-01-01 olarak görünür — capture'ın gerçek zamanıyla
-        hiç ilgisi olmayan bir tarih. statistics.py aynı sentinel'i zaman bazlı
-        hesaplardan zaten dışlıyor; bu yardımcı, aynı korumayı DNS tabanlı
-        kurallara (long-domain, DGA) taşır.
-
-        Hiç geçerli zamanlı paket yoksa elde olan en iyi veriye düşülür:
-        bulgu üretilmemesindense 0.0 zamanlı bulgu üretmek yeğdir (kanıt kaybı
-        olmaz, kural sessizce kaybolmaz).
-        """
-        valid = [p for p in packets if p.epoch_time > 0]
-        return min(valid or packets, key=lambda p: p.epoch_time)
-
-    @staticmethod
-    def _first_valid_time(records: Iterable[dict[str, Any]]) -> float:
-        """Kanıt kayıtlarındaki en erken zaman; bozuk (0.0) damgaları atlar (bkz. `_earliest_packet`)."""
-        times = [float(record["timestamp"]) for record in records]
-        return min([t for t in times if t > 0] or times)
-
-    @staticmethod
-    def _collect_unique_query_domains(packets: list[PacketInfo]) -> dict[str, list[PacketInfo]]:
-        """Sorgulanan domain adlarına göre paketleri gruplar."""
-        domains_map: dict[str, list[PacketInfo]] = defaultdict(list)
-        for pkt in packets:
-            # DNS büyük/küçük harfe duyarsızdır ve bazı çözümleyiciler harfleri
-            # bilerek karıştırır (0x20 kodlaması). İndirgenmezse aynı ad onlarca
-            # ayrı alan adı sayılır, karışık harfler entropiyi de şişirir.
-            if pkt.dns_query_name and not ThreatDetector._is_infrastructure_name(pkt.dns_query_name):
-                domains_map[pkt.dns_query_name.lower()].append(pkt)
-        return domains_map
-
-    @staticmethod
-    def _is_infrastructure_name(name: str) -> bool:
-        """Ad, ağın kendi işleyişine ait mi (mDNS `.local` ya da geçerli bir ters DNS adı)?
-
-        Bu adlar doğaları gereği uzun ve çok sayıdadır: bir ip6.arpa adı 72
-        karakterdir, bir log sunucusu saniyede onlarca PTR sorar. `.local`
-        yerel ağdan çıkmadığı için dışarı veri taşıyamaz.
-        """
-        labels = name.lower().rstrip(".").split(".")
-        if labels[-1] == "local":
-            return True
-        if labels[-2:] in (["in-addr", "arpa"], ["ip6", "arpa"]):
-            return all(_REVERSE_LABEL.match(label) for label in labels[:-2])
-        return False
-
-    @staticmethod
-    def _dns_client(packet: PacketInfo) -> str | None:
-        """Sorguyu yapan istemci: yanıt paketinde kaynak değil HEDEF adrestir."""
-        return packet.dst_ip if packet.dns_is_response else packet.src_ip
-
-    @staticmethod
-    def _looks_generated(label: str) -> bool:
-        """Etiket, bir algoritma tarafından üretilmiş gibi mi görünüyor?
-
-        Entropi TEK BAŞINA yetmez: kısa metinde yalnızca "harfler tekrar
-        etmiyor" demektir ve "stackoverflow" (3,55) DGA sayılıyordu. Ek olarak
-        doğal dilde görülmeyen bir yapı aranır. Ölçüm (20.000 birleşik kelime):
-        yanlış pozitif %13,9'dan %0,9'a indi; 16 karakterlik rastgele adlarda
-        yakalama harf+rakam için %97, onaltılık için %85, yalnız harf için %48
-        (yalnız entropiyle bu da en fazla %54'tü).
-        """
-        if len(label) < config.DGA_MIN_LABEL_LENGTH or label.startswith("xn--"):
-            return False  # Punycode kodlaması her zaman rastgele görünür
-
-        entropy = ThreatDetector._shannon_entropy(label)
-        pairs = list(pairwise(label))
-        digit_switches = sum(
-            a.isalnum() and b.isalnum() and a.isdigit() != b.isdigit() for a, b in pairs
-        )
-        # Onaltılık alfabe yalnızca 16 simgelidir; entropisi harflerinkinden düşük kalır.
-        if digit_switches >= config.DGA_MIN_DIGIT_SWITCHES and entropy >= config.DGA_MIXED_ENTROPY_THRESHOLD:
-            return True
-        if entropy < config.DGA_ENTROPY_THRESHOLD:
-            return False
-
-        letters = [c for c in label if c.isalpha()]
-        vowel_ratio = sum(c in _VOWELS for c in letters) / len(letters) if letters else 0.0
-        longest_consonants = max(len(run) for run in re.split(r"[aeiouy\W\d_]", label))
-        rare_pairs = sum(
-            a.isalpha() and b.isalpha() and not {a, b} & _VOWELS and bool({a, b} & _RARE_CONSONANTS)
-            for a, b in pairs
-        )
-        return (
-            vowel_ratio < config.DGA_MAX_VOWEL_RATIO
-            or longest_consonants >= config.DGA_MIN_CONSONANT_RUN
-            or rare_pairs >= config.DGA_MIN_RARE_PAIRS
-        )
-
-    @staticmethod
-    def _slide_count_windows(
-        sorted_pkts: list[PacketInfo],
-        time_window: int,
-        threshold: float,
-        weight_fn: Callable[[PacketInfo], float] | None = None,
-    ) -> Iterator[tuple[int, int]]:
-        """Zamana göre sıralı bir paket listesi üzerinde kayan pencere
-        taraması yapar; pencere içindeki toplam AĞIRLIK eşiği karşılarsa
-        yarı-açık `[left, right)` indeks aralığını üretir (`sorted_pkts[left:right]`).
-
-        `weight_fn` her paketin pencere toplamına ne kadar katkı yapacağını
-        belirler; varsayılan `None` her paketi 1 olarak sayar (saf paket-sayım
-        taraması — ICMP flood, SYN flood, failed-TCP ve DNS tunneling bu
-        şekilde kullanır).
-        Exfiltration kuralı `weight_fn=lambda p: p.length` geçerek AYNI
-        pencereleme mekanizmasını byte-toplamı taraması için yeniden kullanır
-        (bkz. `_detect_exfiltration`) — mantığı iki kez yazmamak için.
-
-        `right` işaretçisi tüm tarama boyunca yalnızca ileri gider ve hiçbir
-        `left` adımında `left`'e sıfırlanmaz; bu yüzden toplam maliyet
-        O(N)'dir. (ICMP flood, SYN flood, failed-TCP, DNS tunneling kuralları
-        arasında paylaşılan bu döngünün eski, her-`left`-adımında-pencereyi-baştan-
-        tarayan hali, tek bir zaman penceresinde binlerce paketin biriktiği
-        yoğun trafikte O(N * pencere_boyutu)'ya -pratikte O(N^2)'ye-
-        yaklaşıyordu.)
-        """
-        weight = weight_fn or (lambda _pkt: 1)
-        left = 0
-        right = 0
-        n = len(sorted_pkts)
-        window_weight = 0.0
-
-        while left < n:
-            window_end = sorted_pkts[left].epoch_time + time_window
-            right = max(right, left)
-            while right < n and sorted_pkts[right].epoch_time < window_end:
-                window_weight += weight(sorted_pkts[right])
-                right += 1
-
-            if window_weight >= threshold:
-                yield left, right
-                for i in range(left, right):
-                    window_weight -= weight(sorted_pkts[i])
-                left = right
-            else:
-                window_weight -= weight(sorted_pkts[left])
-                left += 1
-
-    @staticmethod
-    def _slide_distinct_windows(
-        sorted_pkts: list[PacketInfo],
-        time_window: int,
-        threshold: int,
-        key_fn: Callable[[PacketInfo], Hashable],
-    ) -> Iterator[tuple[int, int, set[Hashable]]]:
-        """`_slide_count_windows`'un FARKLI DEĞER sayan karşılığı.
-
-        Eşiği karşılayan her pencere için `(left, right, farklı_değerler)` üretir.
-        `right` yalnızca ileri gider, bu yüzden maliyet O(N)'dir. Aynı olay için
-        çakışan bulgular üretilmesin diye pencere bulunduktan sonra atlanır.
-        """
-        counts: dict[Hashable, int] = defaultdict(int)
-        left = right = 0
-        n = len(sorted_pkts)
-        while left < n:
-            window_end = sorted_pkts[left].epoch_time + time_window
-            while right < n and sorted_pkts[right].epoch_time < window_end:
-                counts[key_fn(sorted_pkts[right])] += 1
-                right += 1
-
-            if len(counts) >= threshold:
-                yield left, right, set(counts)
-                counts.clear()
-                left = right
-                continue
-
-            key = key_fn(sorted_pkts[left])
-            counts[key] -= 1
-            if not counts[key]:
-                del counts[key]
-            left += 1
-
-    @staticmethod
     def _scan_window_for_threshold(
         ip_pair: tuple[str, str],
         packets_for_pair: list[PacketInfo],
@@ -422,7 +147,7 @@ class ThreatDetector:
         sorted_pkts = sorted(packets_for_pair, key=lambda p: p.epoch_time)
         src_ip, dst_ip = ip_pair
 
-        for left, right, distinct_ports in ThreatDetector._slide_distinct_windows(
+        for left, right, distinct_ports in slide_distinct_windows(
             sorted_pkts, time_window, port_threshold, lambda p: p.dst_port
         ):
             window_packets = sorted_pkts[left:right]
@@ -460,11 +185,7 @@ class ThreatDetector:
 
         return findings
 
-    def _detect_port_scan(
-        self,
-        packets: list[PacketInfo],
-        initiators: dict[ConnectionKey, Endpoint] | None = None,
-    ) -> list[ThreatFinding]:
+    def _detect_port_scan(self, ctx: DetectionContext) -> list[ThreatFinding]:
         """Aynı kaynak IP'nin aynı hedefe kısa sürede çok sayıda farklı portla erişimini tespit eder.
 
         Yalnızca akışı BAŞLATAN tarafın paketleri sayılır. Port numarasına bakan
@@ -472,8 +193,7 @@ class ThreatDetector:
         istemcileri 32768'in altındaki portları kullanır ve böyle 15 istemciye
         yanıt veren sıradan bir web sunucusu port tarayıcı görünüyordu.
         """
-        if initiators is None:
-            initiators = self._collect_flow_initiators(packets)
+        initiators = ctx.initiators
         logger.info("Port Scan kuralı çalıştırılıyor...")
         findings: list[ThreatFinding] = []
 
@@ -483,11 +203,11 @@ class ThreatDetector:
         # (src_ip, dst_ip) -> list[PacketInfo]
         pair_buckets: dict[tuple[str, str], list[PacketInfo]] = defaultdict(list)
 
-        for pkt in packets:
+        for pkt in ctx.packets:
             if (
-                self._is_valid_transport_packet(pkt)
+                is_valid_transport_packet(pkt)
                 and not self._is_probable_response_packet(pkt)
-                and initiators[self._connection_key(pkt)] == (pkt.src_ip, pkt.src_port or 0)
+                and initiators[connection_key(pkt)] == (pkt.src_ip, pkt.src_port or 0)
             ):
                 pair_buckets[(pkt.src_ip, pkt.dst_ip)].append(pkt)  # type: ignore[arg-type]
 
@@ -514,7 +234,7 @@ class ThreatDetector:
         logger.info("Port Scan kuralı tamamlandı. %d bulgu üretildi.", len(findings))
         return findings
 
-    def _detect_syn_scan(self, packets: list[PacketInfo]) -> list[ThreatFinding]:
+    def _detect_syn_scan(self, ctx: DetectionContext) -> list[ThreatFinding]:
         """SYN taraması (Stealth Scan) tespiti yapar."""
         logger.info("SYN Scan kuralı çalıştırılıyor...")
         findings: list[ThreatFinding] = []
@@ -524,8 +244,8 @@ class ThreatDetector:
 
         pair_buckets: dict[tuple[str, str], list[PacketInfo]] = defaultdict(list)
 
-        for pkt in packets:
-            if self._is_valid_transport_packet(pkt) and self._is_initial_syn(pkt):
+        for pkt in ctx.packets:
+            if is_valid_transport_packet(pkt) and is_initial_syn(pkt):
                 pair_buckets[(pkt.src_ip, pkt.dst_ip)].append(pkt)  # type: ignore[arg-type]
 
         for (src_ip, dst_ip), pair_packets in pair_buckets.items():
@@ -551,7 +271,7 @@ class ThreatDetector:
         logger.info("SYN Scan kuralı tamamlandı. %d bulgu üretildi.", len(findings))
         return findings
 
-    def _detect_syn_flood(self, packets: list[PacketInfo]) -> list[ThreatFinding]:
+    def _detect_syn_flood(self, ctx: DetectionContext) -> list[ThreatFinding]:
         """Tek bir hedef servise yönelen hacimsel SYN yoğunluğunu tespit eder.
 
         NEDEN AYRI BİR KURAL: Mevcut kuralların hiçbiri bu senaryoyu görmüyordu.
@@ -576,9 +296,9 @@ class ThreatDetector:
         # (dst_ip, dst_port) -> saf SYN paketleri
         target_buckets: dict[tuple[str, int], list[PacketInfo]] = defaultdict(list)
 
-        for pkt in packets:
+        for pkt in ctx.packets:
             if (
-                self._is_initial_syn(pkt)
+                is_initial_syn(pkt)
                 and pkt.dst_ip
                 and pkt.dst_port
                 and pkt.epoch_time > 0
@@ -591,7 +311,7 @@ class ThreatDetector:
 
             sorted_pkts = sorted(syn_pkts, key=lambda p: p.epoch_time)
 
-            for left, right in self._slide_count_windows(sorted_pkts, time_window, threshold):
+            for left, right in slide_count_windows(sorted_pkts, time_window, threshold):
                 window_pkts = sorted_pkts[left:right]
                 count = len(window_pkts)
                 sources = {p.src_ip for p in window_pkts if p.src_ip}
@@ -635,7 +355,7 @@ class ThreatDetector:
     _ECHO_REQUEST_TYPES = (8, 128)
     _ECHO_REPLY_TYPES = (0, 129)
 
-    def _detect_icmp_flood(self, packets: list[PacketInfo]) -> list[ThreatFinding]:
+    def _detect_icmp_flood(self, ctx: DetectionContext) -> list[ThreatFinding]:
         """ICMP ve ICMPv6 Flood DoS/DDoS saldırılarını tespit eder.
 
         Kurbanın echo YANITLARI sayılmaz: 100 ping'e 100 yanıt dönen hedef de
@@ -650,7 +370,7 @@ class ThreatDetector:
 
         pair_buckets: dict[tuple[str, str], list[PacketInfo]] = defaultdict(list)
 
-        for pkt in packets:
+        for pkt in ctx.packets:
             if (
                 pkt.transport_protocol in ("ICMP", "ICMPv6")
                 and pkt.src_ip
@@ -676,7 +396,7 @@ class ThreatDetector:
 
             sorted_pkts = sorted(icmp_pkts, key=lambda p: p.epoch_time)
 
-            for left, right in self._slide_count_windows(sorted_pkts, time_window, threshold):
+            for left, right in slide_count_windows(sorted_pkts, time_window, threshold):
                 window_pkts = sorted_pkts[left:right]
                 count = len(window_pkts)
                 first_seen = window_pkts[0].epoch_time
@@ -705,128 +425,7 @@ class ThreatDetector:
         logger.info("ICMP Flood kuralı tamamlandı. %d bulgu üretildi.", len(findings))
         return findings
 
-    @staticmethod
-    def _connection_key(
-        packet: PacketInfo,
-    ) -> ConnectionKey:
-        """Bir TCP paketini, YÖNDEN BAĞIMSIZ bir bağlantı kimliğine indirger.
-
-        Aynı bağlantının iki yönü (istemci->sunucu SYN ve sunucu->istemci
-        SYN-ACK) aynı anahtarı üretmelidir; aksi halde bir SYN'in yanıtlanıp
-        yanıtlanmadığı anlaşılamaz. İki uç nokta sıralanarak kanonik hale
-        getirilir, böylece yön bilgisi anahtardan düşer.
-
-        `or ""` / `or 0`: None uç nokta değerleri karşılaştırmada TypeError
-        fırlatırdı. TCP paketlerinde portlar pratikte hep doludur; bu yalnızca
-        bozuk/kısmi bir pakette kuralın çökmemesini garanti eder.
-        """
-        endpoint_a = (packet.src_ip or "", packet.src_port or 0)
-        endpoint_b = (packet.dst_ip or "", packet.dst_port or 0)
-        return (endpoint_a, endpoint_b) if endpoint_a <= endpoint_b else (endpoint_b, endpoint_a)
-
-    @classmethod
-    def _collect_syn_ack_times(
-        cls, packets: list[PacketInfo]
-    ) -> dict[ConnectionKey, list[float]]:
-        """Bağlantı anahtarı -> SYN-ACK zamanları (artan sırada) haritası üretir.
-
-        Küme değil ZAMAN LİSTESİ tutulur, çünkü "bu bağlantı yanıtlandı mı"
-        sorusu zamandan bağımsız sorulamaz: ephemeral portlar çekirdek
-        tarafından geri dönüşüme sokulduğu için aynı 4'lü capture içinde
-        birden çok kez, farklı sonuçlarla görülebilir (bkz.
-        `config.FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS`).
-
-        SYN-ACK ya da SYN'i izleyen ilk ACK "başarılı yanıt" sayılır. ACK, tek
-        yönlü capture'lar içindir (yalnızca giden trafiği gören bir TAP):
-        SYN-ACK orada hiç görünmez ama istemcinin ACK'i bağlantının kurulduğunu
-        kanıtlar. Yalnızca İLK ACK tutulur, böylece bellek paket sayısıyla değil
-        bağlantı sayısıyla büyür. RST ile reddedilen bir
-        bağlantı bilinçli olarak BAŞARISIZ kabul edilir: port taramasının
-        tipik imzası tam olarak budur (SYN -> RST) ve analistin görmek
-        isteyeceği şey de odur.
-        """
-        syn_ack_times: dict[ConnectionKey, list[float]] = defaultdict(list)
-        awaiting_answer: set[ConnectionKey] = set()
-        for packet in packets:
-            if packet.transport_protocol != "TCP":
-                continue
-            flags = packet.tcp_flags or ""
-            if cls._is_initial_syn(packet):
-                awaiting_answer.add(cls._connection_key(packet))
-            elif "A" in flags and "R" not in flags:
-                key = cls._connection_key(packet)
-                if "S" in flags or key in awaiting_answer:
-                    syn_ack_times[key].append(packet.epoch_time)
-                    awaiting_answer.discard(key)
-
-        for times in syn_ack_times.values():
-            times.sort()
-        return syn_ack_times
-
-    @staticmethod
-    def _is_answered_within_timeout(
-        syn_time: float, syn_ack_times: list[float], timeout: int
-    ) -> bool:
-        """SYN'den SONRA ve zaman aşımı içinde bir SYN-ACK var mı?
-
-        `bisect_left` ile O(log n): bir 4'lü için yüzlerce SYN-ACK
-        birikebileceğinden (uzun capture'larda port yeniden kullanımı) doğrusal
-        arama, kuralın tamamını ikinci dereceden maliyete taşırdı.
-        """
-        index = bisect_left(syn_ack_times, syn_time)
-        return index < len(syn_ack_times) and syn_ack_times[index] <= syn_time + timeout
-
-    @classmethod
-    def _collect_failed_syns(cls, packets: list[PacketInfo]) -> list[PacketInfo]:
-        """Yanıtsız kalan her bağlantı denemesi için EN ERKEN SYN'i döndürür."""
-        # Yanıt zamanları, IP ÇİFTİ KOVALARINDAN BAĞIMSIZ olarak, tüm paketler
-        # üzerinden tek bir geçişte toplanır.
-        #
-        # NEDEN BÖYLE OLMAK ZORUNDA: Bir SYN istemciden sunucuya, ona karşılık
-        # gelen SYN-ACK ise sunucudan istemciye gider. Kovalar (src_ip, dst_ip)
-        # ile anahtarlandığı için bu iki paket FARKLI kovalara düşer; SYN-ACK
-        # aranırken yalnızca SYN'in kendi kovasına bakmak, orada hiçbir zaman
-        # SYN-ACK bulunmaması demekti. Sonuç: her SYN "yanıtsız" sayılıyordu ve
-        # kural, aynı hedefe 60 saniyede 20+ bağlantı açan HERHANGİ bir istemci
-        # için (sıradan bir tarayıcı, yedekleme istemcisi, API çağrısı yapan bir
-        # servis) MEDIUM bulgu üretiyordu. Doğrulandı: 25 paket alışverişi tam
-        # ve başarılı el sıkışma "25 adet başarısız TCP bağlantı denemesi"
-        # olarak raporlanıyordu.
-        syn_ack_times = cls._collect_syn_ack_times(packets)
-        handshake_timeout = config.FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS
-
-        # BAĞLANTI BAŞINA TEK KAYIT: TCP, yanıt alamadığı bir SYN'i aynı
-        # 4'lü üzerinden defalarca yeniden gönderir (Linux varsayılanı
-        # tcp_syn_retries=6 -> t=0,1,3,7,15,31,63 sn). Her retransmission
-        # ayrı bir "deneme" sayılırsa TEK bir başarısız bağlantı 6-7 kez
-        # sayılır: güvenlik duvarı tarafından sessizce düşürülen bir
-        # servise 4 soket açan sıradan bir istemci, 24 paketle 20'lik eşiği
-        # aşıp MEDIUM bulgu üretirdi. Bulgunun "24 adet başarısız bağlantı
-        # denemesi" iddiası da gerçekle örtüşmezdi -- gerçek sayı 4'tü.
-        # Bağlantı başına EN ERKEN SYN temsilci alınır.
-        earliest_syns: dict[tuple[str, ConnectionKey], PacketInfo] = {}
-        for pkt in packets:
-            if not (
-                cls._is_initial_syn(pkt)
-                and pkt.src_ip
-                and pkt.dst_ip
-                and pkt.dst_port
-                and pkt.epoch_time > 0
-            ):
-                continue
-            key = cls._connection_key(pkt)
-            if cls._is_answered_within_timeout(
-                pkt.epoch_time, syn_ack_times.get(key, []), handshake_timeout
-            ):
-                continue
-            existing = earliest_syns.get((pkt.src_ip, key))
-            if existing is None or pkt.epoch_time < existing.epoch_time:
-                earliest_syns[(pkt.src_ip, key)] = pkt
-        return list(earliest_syns.values())
-
-    def _detect_host_sweep(
-        self, packets: list[PacketInfo], failed_syns: list[PacketInfo] | None = None
-    ) -> list[ThreatFinding]:
+    def _detect_host_sweep(self, ctx: DetectionContext) -> list[ThreatFinding]:
         """Yatay tarama: tek kaynağın AYNI portu çok sayıda farklı hostta denemesi.
 
         Solucan yayılımının ve ağ keşfinin imzasıdır (ör. 200 hosta :445).
@@ -840,16 +439,14 @@ class ThreatDetector:
         findings: list[ThreatFinding] = []
         time_window = config.HOST_SWEEP_TIME_WINDOW_SECONDS
         threshold = config.HOST_SWEEP_HOST_THRESHOLD
-        if failed_syns is None:
-            failed_syns = self._collect_failed_syns(packets)
 
         buckets: dict[tuple[str, int], list[PacketInfo]] = defaultdict(list)
-        for pkt in failed_syns:
+        for pkt in ctx.failed_syns:
             buckets[(pkt.src_ip, pkt.dst_port)].append(pkt)  # type: ignore[index]
 
         for (src_ip, dst_port), syns in buckets.items():
             sorted_pkts = sorted(syns, key=lambda p: p.epoch_time)
-            for left, right, hosts in self._slide_distinct_windows(
+            for left, right, hosts in slide_distinct_windows(
                 sorted_pkts, time_window, threshold, lambda p: p.dst_ip
             ):
                 findings.append(
@@ -878,9 +475,7 @@ class ThreatDetector:
         logger.info("Host Sweep kuralı tamamlandı. %d bulgu üretildi.", len(findings))
         return findings
 
-    def _detect_failed_tcp_connections(
-        self, packets: list[PacketInfo], failed_syns: list[PacketInfo] | None = None
-    ) -> list[ThreatFinding]:
+    def _detect_failed_tcp_connections(self, ctx: DetectionContext) -> list[ThreatFinding]:
         """Yanıtlanmamış TCP bağlantı denemelerinin yoğunlaştığı pencereleri tespit eder.
 
         "Başarısız" tanımı: gönderilmiş bir SYN'e, `config.
@@ -889,7 +484,7 @@ class ThreatDetector:
         SYN -> RST, port taramasının tipik imzasıdır.
 
         Sayılan birim PAKET DEĞİL BAĞLANTIDIR: yeniden gönderilen SYN'ler tek
-        bir denemeye indirgenir (bkz. `_collect_failed_syns`).
+        bir denemeye indirgenir (bkz. `collect_failed_syns`).
 
         BİLİNEN KAPSAM SINIRI: hedefin YANIT VERDİĞİ hacimsel bir SYN flood bu
         kuralın kapsamına girmez -- her SYN yanıtlandığı için hiçbiri
@@ -898,7 +493,7 @@ class ThreatDetector:
 
         Bir SYN ile ona ait SYN-ACK zıt yönlerde aktığı için eşleştirme,
         IP çifti kovalarından bağımsız, yön duyarsız bir bağlantı anahtarı
-        üzerinden yapılır (bkz. `_connection_key`). Bu ayrımın atlanması
+        üzerinden yapılır (bkz. `connection_key`). Bu ayrımın atlanması
         kuralın en ciddi yanlış-pozitif kaynağıydı: SYN-ACK hiçbir zaman
         SYN'in kovasında olmadığı için her SYN yanıtsız sayılıyor ve aynı
         hedefe 60 saniyede 20+ bağlantı açan sıradan bir istemci (tarayıcı,
@@ -910,12 +505,10 @@ class ThreatDetector:
         time_window = config.FAILED_TCP_TIME_WINDOW_SECONDS
         threshold = config.FAILED_TCP_ATTEMPT_THRESHOLD
 
-        if failed_syns is None:
-            failed_syns = self._collect_failed_syns(packets)
 
         # (src_ip, dst_ip) -> yanıtsız SYN'ler
         ip_pair_buckets: dict[tuple[str, str], list[PacketInfo]] = defaultdict(list)
-        for pkt in failed_syns:
+        for pkt in ctx.failed_syns:
             ip_pair_buckets[(pkt.src_ip, pkt.dst_ip)].append(pkt)  # type: ignore[arg-type]
 
         for (src_ip, dst_ip), failed_syn_pkts in ip_pair_buckets.items():
@@ -924,7 +517,7 @@ class ThreatDetector:
 
             sorted_failed = sorted(failed_syn_pkts, key=lambda p: p.epoch_time)
 
-            for left, right in self._slide_count_windows(sorted_failed, time_window, threshold):
+            for left, right in slide_count_windows(sorted_failed, time_window, threshold):
                 window_pkts = sorted_failed[left:right]
                 count = len(window_pkts)
                 first_seen = window_pkts[0].epoch_time
@@ -955,7 +548,7 @@ class ThreatDetector:
         logger.info("Failed TCP Connections kuralı tamamlandı. %d bulgu üretildi.", len(findings))
         return findings
 
-    def _detect_dns_tunneling(self, packets: list[PacketInfo]) -> list[ThreatFinding]:
+    def _detect_dns_tunneling(self, ctx: DetectionContext) -> list[ThreatFinding]:
         """DNS Tünelleme (DNS Tunneling) şüphesini tespit eder.
 
         Sorgu SAYISI tek başına tünelleme kanıtı değildir. Kural eskiden yalnızca
@@ -979,16 +572,16 @@ class ThreatDetector:
         buckets: dict[tuple[str, str], tuple[list[PacketInfo], list[PacketInfo]]] = defaultdict(
             lambda: ([], [])
         )
-        for pkt in packets:
-            client = self._dns_client(pkt)
+        for pkt in ctx.packets:
+            client = dns_client(pkt)
             if (
                 pkt.application_protocol == "DNS"
                 and pkt.dns_query_name
                 and client
                 and pkt.epoch_time > 0
-                and not self._is_infrastructure_name(pkt.dns_query_name)
+                and not is_infrastructure_name(pkt.dns_query_name)
             ):
-                base_domain = self._compute_base_domain(pkt.dns_query_name.lower())
+                base_domain = compute_base_domain(pkt.dns_query_name.lower())
                 buckets[(client, base_domain)][pkt.dns_is_response].append(pkt)
 
         for (client, base_domain), (queries, responses) in buckets.items():
@@ -1007,12 +600,12 @@ class ThreatDetector:
             ]
             windows = [
                 (carriers[left:right], ThreatSeverity.CRITICAL)
-                for left, right, _names in self._slide_distinct_windows(
+                for left, right, _names in slide_distinct_windows(
                     carriers, time_window, query_threshold, lambda p: (p.dns_query_name or "").lower()
                 )
             ] or [
                 (suspicious[left:right], ThreatSeverity.HIGH)
-                for left, right in self._slide_count_windows(suspicious, time_window, query_threshold)
+                for left, right in slide_count_windows(suspicious, time_window, query_threshold)
             ]
 
             for window_pkts, severity in windows:
@@ -1049,40 +642,26 @@ class ThreatDetector:
         logger.info("DNS Tunneling kuralı tamamlandı. %d bulgu üretildi.", len(findings))
         return findings
 
-    def _detect_long_domains(
-        self,
-        packets: list[PacketInfo],
-        query_domains: dict[str, list[PacketInfo]] | None = None,
-    ) -> list[ThreatFinding]:
-        """Aşırı uzun alan adı (Long Domain) sorgularını tespit eder.
-
-        `query_domains` verilirse (bkz. `detect()`), alan adı haritası yeniden
-        kurulmaz; DGA kuralıyla paylaşılan tek bir harita kullanılır.
-        Verilmezse kural tek başına da çalışabilir.
-        """
+    def _detect_long_domains(self, ctx: DetectionContext) -> list[ThreatFinding]:
+        """Aşırı uzun alan adı (Long Domain) sorgularını tespit eder."""
         logger.info("Long Domain kuralı çalıştırılıyor...")
         findings: list[ThreatFinding] = []
 
-        domains_map = (
-            query_domains
-            if query_domains is not None
-            else self._collect_unique_query_domains(packets)
-        )
         long_domains_evidence: list[dict[str, float | str | int | None]] = []
 
-        for domain, domain_pkts in domains_map.items():
+        for domain, domain_pkts in ctx.query_domains.items():
             if len(domain) > config.LONG_DOMAIN_LENGTH:
-                first_pkt = self._earliest_packet(domain_pkts)
+                first_pkt = earliest_packet(domain_pkts)
                 long_domains_evidence.append({
                     # Gruplama küçük harfle yapılır, kanıt capture'daki haliyle yazılır.
                     "domain": first_pkt.dns_query_name,
                     "length": len(domain),
-                    "src_ip": self._dns_client(first_pkt) or "UNKNOWN",
+                    "src_ip": dns_client(first_pkt) or "UNKNOWN",
                     "timestamp": first_pkt.epoch_time,
                 })
 
         if long_domains_evidence:
-            first_seen = self._first_valid_time(long_domains_evidence)
+            first_seen = first_valid_time(long_domains_evidence)
             finding = ThreatFinding(
                 rule_id="SEC-LONG-DOMAIN-001",
                 title="Anormal Uzunlukta Alan Adı Sorguları Tespiti",
@@ -1104,11 +683,7 @@ class ThreatDetector:
         logger.info("Long Domain kuralı tamamlandı. %d bulgu üretildi.", len(findings))
         return findings
 
-    def _detect_dga_domains(
-        self,
-        packets: list[PacketInfo],
-        query_domains: dict[str, list[PacketInfo]] | None = None,
-    ) -> list[ThreatFinding]:
+    def _detect_dga_domains(self, ctx: DetectionContext) -> list[ThreatFinding]:
         """Yüksek entropili DGA (Domain Generation Algorithm) alan adlarını tespit eder.
 
         Zararlı yazılım KAYDEDİLEBİLİR alan adını üretir, bu yüzden SEC-DGA-001
@@ -1118,38 +693,30 @@ class ThreatDetector:
         olarak, INFO önemle (risk puanı 0) ayrıca bildirilir. LOW verildiğinde
         gerçek ve temiz bir capture, iki CDN adı yüzünden TEMİZ'den DÜŞÜK'e
         çıkıyordu; veri taşıyan alt alanları zaten SEC-DNS-TUNNEL-001 yakalar.
-
-        `query_domains` için bkz. `_detect_long_domains` — iki kural aynı
-        alan adı haritasını paylaşır.
         """
         logger.info("DGA Detection kuralı çalıştırılıyor...")
         findings: list[ThreatFinding] = []
 
-        domains_map = (
-            query_domains
-            if query_domains is not None
-            else self._collect_unique_query_domains(packets)
-        )
         generated: list[dict[str, float | str]] = []
         subdomains: list[dict[str, float | str]] = []
 
-        for domain, domain_pkts in domains_map.items():
-            base_label, *_ = self._compute_base_domain(domain).split(".")
-            sub_labels = domain.removesuffix(self._compute_base_domain(domain)).split(".")
-            if self._looks_generated(base_label):
+        for domain, domain_pkts in ctx.query_domains.items():
+            base_label, *_ = compute_base_domain(domain).split(".")
+            sub_labels = domain.removesuffix(compute_base_domain(domain)).split(".")
+            if looks_generated(base_label):
                 label, target = base_label, generated
             else:
-                label = next((part for part in sub_labels if self._looks_generated(part)), "")
+                label = next((part for part in sub_labels if looks_generated(part)), "")
                 target = subdomains
             if not label:
                 continue
 
-            first_pkt = self._earliest_packet(domain_pkts)
+            first_pkt = earliest_packet(domain_pkts)
             target.append({
                 "domain": first_pkt.dns_query_name or domain,
                 "label": label,
-                "entropy": round(self._shannon_entropy(label), 2),
-                "src_ip": self._dns_client(first_pkt) or "UNKNOWN",
+                "entropy": round(shannon_entropy(label), 2),
+                "src_ip": dns_client(first_pkt) or "UNKNOWN",
                 "timestamp": first_pkt.epoch_time,
             })
 
@@ -1180,7 +747,7 @@ class ThreatDetector:
                     evidence={"total_dga_domains": len(evidence), "domains": evidence[:10]},
                     source="VARIOUS",
                     destination=None,
-                    timestamp=self._first_valid_time(evidence),
+                    timestamp=first_valid_time(evidence),
                 )
             )
 
@@ -1206,14 +773,10 @@ class ThreatDetector:
             return False
         if not (src.is_global and dst.is_global) or int(src) >> 64 == int(dst) >> 64:
             return False
-        key = ThreatDetector._connection_key(packet)
+        key = connection_key(packet)
         return initiators.get(key) == (packet.src_ip, packet.src_port or 0)
 
-    def _detect_exfiltration(
-        self,
-        packets: list[PacketInfo],
-        initiators: dict[ConnectionKey, Endpoint] | None = None,
-    ) -> list[ThreatFinding]:
+    def _detect_exfiltration(self, ctx: DetectionContext) -> list[ThreatFinding]:
         """Zaman penceresi içinde aşırı dışa veri aktarımı (Data Exfiltration) durumlarını tespit eder.
 
         NOT: Önceki sürüm zaman penceresi kullanmıyordu; tüm capture boyunca
@@ -1223,7 +786,7 @@ class ThreatDetector:
         saniyede aynı hacmi bir C2'ye sızdıran bir saldırıyla AYNI CRITICAL
         skoru üretmesine yol açıyordu — hacim hiçbir zaman hıza/zamana göre
         değerlendirilmiyordu. Diğer kayan-pencere kurallarıyla (ICMP flood,
-        failed-TCP, DNS tunneling) aynı `_slide_count_windows` mekanizması
+        failed-TCP, DNS tunneling) aynı `slide_count_windows` mekanizması
         `weight_fn=lambda p: p.length` ile yeniden kullanılarak artık hacim,
         sabit bir `config.EXFILTRATION_TIME_WINDOW_SECONDS` penceresi
         İÇİNDE ölçülür; bu "kısa sürede yüksek hacim" olan gerçek sızdırma
@@ -1235,8 +798,7 @@ class ThreatDetector:
         time_window = config.EXFILTRATION_TIME_WINDOW_SECONDS
         threshold = config.EXFILTRATION_THRESHOLD
 
-        if initiators is None:
-            initiators = self._collect_flow_initiators(packets)
+        initiators = ctx.initiators
 
         # Yön kararı çift başına bir kez verilir; adresleri her paket için
         # yeniden ayrıştırmak milyonlarca pakette kuralın en pahalı adımıydı.
@@ -1246,7 +808,7 @@ class ThreatDetector:
         # (src_ip, dst_ip) -> list[PacketInfo] (yalnızca egress trafiği)
         pair_buckets: dict[tuple[str, str], list[PacketInfo]] = defaultdict(list)
 
-        for pkt in packets:
+        for pkt in ctx.packets:
             if not (pkt.src_ip and pkt.dst_ip and pkt.epoch_time > 0):
                 continue
             pair = (pkt.src_ip, pkt.dst_ip)
@@ -1269,7 +831,7 @@ class ThreatDetector:
 
             sorted_pkts = sorted(pair_packets, key=lambda p: p.epoch_time)
 
-            for left, right in self._slide_count_windows(
+            for left, right in slide_count_windows(
                 sorted_pkts, time_window, threshold, weight_fn=lambda p: p.length
             ):
                 window_pkts = sorted_pkts[left:right]

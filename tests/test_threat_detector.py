@@ -3,11 +3,14 @@
 test_threat_detector.py - Threat Detector Framework Unit Testleri
 """
 from dataclasses import FrozenInstanceError
+from unittest.mock import patch
 
 import pytest
 
 import config
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
+from modules.rules import connections, dns_names
+from modules.rules.context import DetectionContext
 from modules.threat_detector import ThreatDetector
 
 
@@ -249,18 +252,17 @@ def test_failed_tcp_answer_matching_is_time_aware():
     kurulan BAŞARILI bir bağlantının SYN-ACK'i, capture'ın başındaki yanıtsız
     SYN'i geçmişe dönük "yanıtlanmış" gösteriyor ve kanıt sessizce düşüyordu.
     """
-    detector = ThreatDetector()
     packets = [
         _tcp(1, 1000.0, "10.0.0.5", "10.0.0.9", 51000, 445, "S"),  # yanıtsız
         _tcp(2, 1300.0, "10.0.0.5", "10.0.0.9", 51000, 445, "S"),  # port yeniden kullanımı
         _tcp(3, 1300.1, "10.0.0.9", "10.0.0.5", 445, 51000, "SA"),
     ]
-    key = detector._connection_key(packets[0])
-    syn_ack_times = detector._collect_syn_ack_times(packets)
+    key = connections.connection_key(packets[0])
+    syn_ack_times = connections._collect_syn_ack_times(packets)
     timeout = config.FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS
 
-    assert detector._is_answered_within_timeout(1000.0, syn_ack_times[key], timeout) is False
-    assert detector._is_answered_within_timeout(1300.0, syn_ack_times[key], timeout) is True
+    assert connections._is_answered_within_timeout(1000.0, syn_ack_times[key], timeout) is False
+    assert connections._is_answered_within_timeout(1300.0, syn_ack_times[key], timeout) is True
 
 
 # --- SYN Flood Detection Testleri ---
@@ -330,7 +332,7 @@ def test_connection_key_is_direction_independent():
     forward = _tcp(1, 1000.0, "10.0.0.5", "10.0.0.9", 40000, 443, "S")
     backward = _tcp(2, 1000.1, "10.0.0.9", "10.0.0.5", 443, 40000, "SA")
 
-    assert ThreatDetector._connection_key(forward) == ThreatDetector._connection_key(backward)
+    assert connections.connection_key(forward) == connections.connection_key(backward)
 
 
 # --- Port Scan Detection Testleri ---
@@ -612,7 +614,7 @@ def test_dns_tunneling_base_domain_handles_multi_label_public_suffix():
     """base_domain çıkarımı, ikinci seviye TLD'lerde (örn. .com.tr) sondan
     iki etiketi ("com.tr") değil, gerçek kayıtlı alan adını ("evilcorp.com.tr")
     döndürmelidir; aksi halde bu alan adı yanlışlıkla suffix'in kendisiyle
-    eşleşir (bkz. ThreatDetector._compute_base_domain)."""
+    eşleşir (bkz. dns_names.compute_base_domain)."""
     packets = [
         PacketInfo(
             id=i,
@@ -851,11 +853,10 @@ def test_is_egress_traffic_multicast_and_public():
 
 
 def test_long_domain_and_dga_share_query_domain_map():
-    """detect() alan adı haritasını bir kez kurup iki kurala da vermeli.
+    """Alan adı haritası bir kez kurulmalı ve iki kural aynı haritayı okumalı.
 
-    Harita paylaşımı bir optimizasyon; ancak kuralların TEK BAŞINA da
-    çalışabilmesi (harita verilmezse kendisi kurar) korunmalıdır, aksi halde
-    kural tek başına test edilemez hale gelir.
+    Kural sayısı arttıkça her kuralın kendi haritasını kurması paket listesini
+    yeniden dolaşmak demektir; ortak bağlam bunu önler.
     """
     packet = PacketInfo(
         id=1,
@@ -873,19 +874,21 @@ def test_long_domain_and_dga_share_query_domain_map():
         dns_query_name="a" * 60 + ".example.com",
         dns_query_type="TXT",
     )
-    detector = ThreatDetector()
+    ctx = DetectionContext([packet])
 
-    standalone = detector._detect_long_domains([packet])
-    shared = detector._detect_long_domains(
-        [packet], detector._collect_unique_query_domains([packet])
-    )
+    with patch(
+        "modules.rules.context.collect_unique_query_domains",
+        wraps=dns_names.collect_unique_query_domains,
+    ) as collect:
+        findings = ThreatDetector()._detect_long_domains(ctx)
+        ThreatDetector()._detect_dga_domains(ctx)
 
-    assert len(standalone) == 1
-    assert [f.rule_id for f in standalone] == [f.rule_id for f in shared]
-    assert standalone[0].evidence == shared[0].evidence
+    assert collect.call_count == 1
+    assert [f.rule_id for f in findings] == ["SEC-LONG-DOMAIN-001"]
+    assert findings[0].evidence["total_long_domains"] == 1
 
 
-# --- _is_valid_transport_packet Parametrik Testleri ---
+# --- is_valid_transport_packet Parametrik Testleri ---
 
 @pytest.mark.parametrize(
     "invalid_packet",
@@ -912,9 +915,9 @@ def test_long_domain_and_dga_share_query_domain_map():
 def test_is_valid_transport_packet_rejects_invalid_packets(invalid_packet):
     """
     Bozuk veya taşıma katmanı tespiti için yetersiz olan paketlerin
-    _is_valid_transport_packet tarafından reddedildiğini (False döndüğünü) doğrular.
+    is_valid_transport_packet tarafından reddedildiğini (False döndüğünü) doğrular.
     """
-    assert ThreatDetector._is_valid_transport_packet(invalid_packet) is False
+    assert connections.is_valid_transport_packet(invalid_packet) is False
 
 
 @pytest.mark.parametrize(
@@ -926,4 +929,4 @@ def test_is_valid_transport_packet_rejects_invalid_packets(invalid_packet):
 )
 def test_is_valid_transport_packet_accepts_valid_packets(valid_packet):
     """Doğru yapılandırılmış TCP/UDP paketlerinin kabul edildiğini (True döndüğünü) doğrular."""
-    assert ThreatDetector._is_valid_transport_packet(valid_packet) is True
+    assert connections.is_valid_transport_packet(valid_packet) is True
