@@ -246,7 +246,8 @@ All thresholds and time windows are defined in `config.py`, which is the single 
 
 ```
 Automated-PCAP-Forensic/
-├── modules/                 # parser, statistics, threat_detector, threat_intel, intel_findings, reporter, models
+├── modules/                 # parser, statistics, threat_detector, threat_intel, models
+│   │                        # risk, integrity, intel_consensus, intel_findings, presentation, charts, reporter
 │   └── exporters/           # JSON / CSV / PDF export formats (shared ExportPayload)
 ├── templates/               # report.html.j2 (Jinja2 view layer)
 ├── tests/                   # pytest suite + snapshots/
@@ -309,7 +310,7 @@ Every capability the project set out to build is implemented, tested and running
 - CSV Export
 - PDF Export
 - Docker Support
-- Test suite (430 tests, 95% coverage)
+- Test suite (453 tests, 95% coverage)
 - Environment-based Configuration
 - Comprehensive Error Handling
 
@@ -333,14 +334,19 @@ pip-audit                                           # dependency vulnerability s
 
 Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency vulnerability scan (`pip-audit`, covering transitive dependencies) and the test suite on every push.
 
-**Current status:** 430 / 430 tests passing · **95%** total coverage (branch coverage enabled)
+**Current status:** 453 / 453 tests passing · **95%** total coverage (branch coverage enabled)
 
 | Module | Coverage |
 | --- | --- |
 | `config.py` | 100% |
 | `modules/exporters/base.py` | 100% |
 | `modules/output_paths.py` | 100% |
-| `modules/reporter.py` | 98% |
+| `modules/integrity.py` | 100% |
+| `modules/intel_consensus.py` | 100% |
+| `modules/charts.py` | 99% |
+| `modules/risk.py` | 98% |
+| `modules/presentation.py` | 97% |
+| `modules/reporter.py` | 96% |
 | `modules/threat_detector.py` | 97% |
 | `main.py` | 97% |
 | `modules/exporters/pdf_exporter.py` | 96% |
