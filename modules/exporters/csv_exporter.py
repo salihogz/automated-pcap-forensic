@@ -32,8 +32,8 @@ from typing import Any, ClassVar, Final
 
 from modules.exporters.base import Exporter, ExportError, ExportPayload
 from modules.exporters.json_exporter import _json_default
+from modules.intel_consensus import summarize_threat_intel
 from modules.models import GeneralStatistics, ThreatFinding
-from modules.reporter import _prepare_threat_intel_for_template
 
 logger = logging.getLogger(__name__)
 
@@ -238,7 +238,7 @@ class CSVExporter(Exporter):
         süzülebilir hem de her satırı kendi başına anlamlı bırakır.
         """
         rows: list[tuple[Any, ...]] = []
-        for summary in _prepare_threat_intel_for_template(payload.threat_intel):
+        for summary in summarize_threat_intel(payload.threat_intel):
             for result in summary.results:
                 rows.append(
                     (

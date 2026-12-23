@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Final
 
 from modules.exporters.base import Exporter, ExportError, ExportPayload
-from modules.reporter import _prepare_threat_intel_for_template
+from modules.intel_consensus import summarize_threat_intel
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +118,7 @@ class JSONExporter(Exporter):
     @staticmethod
     def _build_document(payload: ExportPayload) -> dict[str, Any]:
         """Payload'ı sürümlenmiş JSON belge yapısına dönüştürür."""
-        intel_summaries = _prepare_threat_intel_for_template(payload.threat_intel)
+        intel_summaries = summarize_threat_intel(payload.threat_intel)
 
         return {
             "schema_version": _SCHEMA_VERSION,
@@ -153,7 +153,7 @@ class JSONExporter(Exporter):
             "threat_intel": [
                 {
                     "ip": summary.ip,
-                    # Uzlaşı reporter.py'de hesaplanır; HTML raporla birebir
+                    # Uzlaşı intel_consensus.py'de hesaplanır; HTML raporla birebir
                     # aynı etiketin çıkmasının tek garantisi budur.
                     "consensus": {
                         "label": summary.consensus_label,

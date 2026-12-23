@@ -8,8 +8,8 @@ konuşan bir capture'da en üstte "Risk Seviyesi: TEMİZ" yazabiliyordu.
 """
 from collections.abc import Iterable
 
+from modules.intel_consensus import summarize_threat_intel
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
-from modules.reporter import _prepare_threat_intel_for_template
 from modules.threat_intel import NormalizedIOCResult
 
 
@@ -24,7 +24,7 @@ def build_intel_findings(
     """
     flagged = {
         summary.ip: summary
-        for summary in _prepare_threat_intel_for_template(threat_intel)
+        for summary in summarize_threat_intel(threat_intel)
         if summary.malicious_providers
     }
     if not flagged:

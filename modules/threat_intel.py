@@ -11,7 +11,7 @@ Kapsam SADECE enrichment ile sınırlıdır:
     IP -> Provider sorguları -> Normalize edilmiş IOC sonuçları
 
 Skorlama, severity ve IP başına uzlaşı (consensus) hesabı bu modülde
-YAPILMAZ; bilinçli olarak reporter.py'ye bırakılmıştır (SRP).
+YAPILMAZ; bilinçli olarak intel_consensus.py ve risk.py'ye bırakılmıştır (SRP).
 
 API anahtarları yalnızca .env dosyasından okunur ve hiçbir koşulda
 loglanmaz. Tüm HTTP istekleri ``verify=True`` ile SSL doğrulamalı

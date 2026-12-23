@@ -32,13 +32,12 @@ from xml.sax.saxutils import escape
 import matplotlib
 
 from modules.exporters.base import Exporter, ExportError, ExportPayload
+from modules.intel_consensus import CONSENSUS_SEVERITY_ORDER, summarize_threat_intel
 from modules.reporter import (
-    CONSENSUS_SEVERITY_ORDER,
     ChartBuilder,
     _group_recurring_findings,
     _prepare_findings_for_template,
     _prepare_statistics_for_template,
-    _prepare_threat_intel_for_template,
     build_chart_sections,
 )
 from modules.risk import SEVERITY_PRIORITY
@@ -155,7 +154,7 @@ _RISK_CLASS_COLORS: Final[dict[str, str]] = {
 _DEFAULT_TEXT_COLOR: Final[str] = "#0f172a"
 
 # TI uzlaşı sıralaması, etiketlerin ÜRETİLDİĞİ yerden türetilir
-# (reporter.CONSENSUS_SEVERITY_ORDER). Buradaki sözlüğü elle tutmak, iki
+# (intel_consensus.CONSENSUS_SEVERITY_ORDER). Buradaki sözlüğü elle tutmak, iki
 # listeyi senkron tutma yükü ve SESSİZ bir hata modu demekti: eşleşmeyen bir
 # etiket varsayılan sıraya düşüp adli tablonun en altına iniyordu.
 _CONSENSUS_ORDER: Final[dict[str, int]] = {
@@ -491,7 +490,7 @@ class PDFExporter(Exporter):
     ) -> list[Any]:
         """Threat Intelligence uzlaşı tablosu."""
         story: list[Any] = [Paragraph("5. Threat Intelligence", styles["heading"])]
-        summaries = _prepare_threat_intel_for_template(payload.threat_intel)
+        summaries = summarize_threat_intel(payload.threat_intel)
 
         if not summaries:
             story.append(

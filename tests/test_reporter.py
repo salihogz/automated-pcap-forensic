@@ -28,8 +28,8 @@ matplotlib.use("Agg")
 from bs4 import BeautifulSoup
 from jinja2 import TemplateError, TemplateNotFound
 
+from modules import intel_consensus, risk
 from modules import reporter as r
-from modules import risk
 from modules.models import GeneralStatistics, ThreatFinding, ThreatSeverity
 from modules.threat_intel import NormalizedIOCResult
 
@@ -1191,7 +1191,7 @@ class TestThreatIntelConsensus:
         )
 
     def _summarize(self, *results):
-        summaries = r._prepare_threat_intel_for_template({"9.9.9.9": list(results)})
+        summaries = intel_consensus.summarize_threat_intel({"9.9.9.9": list(results)})
         assert len(summaries) == 1
         return summaries[0]
 
@@ -1427,7 +1427,7 @@ def test_consensus_flags_sub_threshold_signal_as_suspicious():
         _ioc("AlienVault OTX", False, 0),
     ]
 
-    summary = r._prepare_threat_intel_for_template({"9.9.9.9": results})[0]
+    summary = intel_consensus.summarize_threat_intel({"9.9.9.9": results})[0]
 
     assert summary.consensus_label == "ŞÜPHELİ"
     assert summary.consensus_class == "MEDIUM"
@@ -1440,7 +1440,7 @@ def test_consensus_stays_clean_when_every_score_is_zero():
     """Gerçekten sıfır olan skorlar "TEMİZ" olmaya devam etmeli."""
     results = [_ioc(name, False, 0) for name in ("VirusTotal", "AbuseIPDB", "AlienVault OTX")]
 
-    summary = r._prepare_threat_intel_for_template({"9.9.9.9": results})[0]
+    summary = intel_consensus.summarize_threat_intel({"9.9.9.9": results})[0]
 
     assert summary.consensus_label == "TEMİZ"
 
@@ -1449,7 +1449,7 @@ def test_malicious_verdict_still_outranks_sub_threshold_signal():
     """Eşiği aşan bir hüküm varsa etiket ŞÜPHELİ değil ZARARLI/ÇELİŞKİLİ olmalı."""
     results = [_ioc("VirusTotal", True, 9), _ioc("AbuseIPDB", False, 3)]
 
-    summary = r._prepare_threat_intel_for_template({"9.9.9.9": results})[0]
+    summary = intel_consensus.summarize_threat_intel({"9.9.9.9": results})[0]
 
     assert summary.consensus_label == "ÇELİŞKİLİ"
 
@@ -1466,18 +1466,22 @@ def test_every_consensus_label_has_a_severity_rank():
     from modules.exporters import pdf_exporter as pdf_mod
 
     produced = {
-        r.CONSENSUS_MALICIOUS, r.CONSENSUS_CONFLICTING, r.CONSENSUS_SUSPICIOUS,
-        r.CONSENSUS_PARTIAL_CLEAN, r.CONSENSUS_NO_DATA, r.CONSENSUS_CLEAN,
+        intel_consensus.CONSENSUS_MALICIOUS,
+        intel_consensus.CONSENSUS_CONFLICTING,
+        intel_consensus.CONSENSUS_SUSPICIOUS,
+        intel_consensus.CONSENSUS_PARTIAL_CLEAN,
+        intel_consensus.CONSENSUS_NO_DATA,
+        intel_consensus.CONSENSUS_CLEAN,
     }
 
-    assert produced == set(r.CONSENSUS_SEVERITY_ORDER)
+    assert produced == set(intel_consensus.CONSENSUS_SEVERITY_ORDER)
     assert produced == set(pdf_mod._CONSENSUS_ORDER)
 
 
 def test_consensus_order_puts_malicious_first_and_clean_last():
     """Sıralama ciddiyet yönünde olmalı: analist en kaygı verici satırı ilk görsün."""
-    order = r.CONSENSUS_SEVERITY_ORDER
+    order = intel_consensus.CONSENSUS_SEVERITY_ORDER
 
-    assert order[0] == r.CONSENSUS_MALICIOUS
-    assert order[-1] == r.CONSENSUS_CLEAN
-    assert order.index(r.CONSENSUS_SUSPICIOUS) < order.index(r.CONSENSUS_CLEAN)
+    assert order[0] == intel_consensus.CONSENSUS_MALICIOUS
+    assert order[-1] == intel_consensus.CONSENSUS_CLEAN
+    assert order.index(intel_consensus.CONSENSUS_SUSPICIOUS) < order.index(intel_consensus.CONSENSUS_CLEAN)
