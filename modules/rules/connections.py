@@ -3,14 +3,44 @@
 Kuralların ortak bağlantı yardımcıları: yön duyarsız bağlantı anahtarı, akışı
 başlatan taraf ve yanıtsız kalan SYN'ler.
 """
+import ipaddress
 from bisect import bisect_left
 from collections import defaultdict
+from functools import lru_cache
 
 import config
 from modules.models import PacketInfo
 
 type Endpoint = tuple[str, int]
 type ConnectionKey = tuple[Endpoint, Endpoint]
+
+
+@lru_cache(maxsize=65536)
+def is_external_host(ip: str) -> bool:
+    """Genel ağdaki tekil bir host mu? (multicast grubu ve bozuk adres değildir)
+
+    Önbellek hedefler içindir: sahte kaynaklı bir flood'da her paket yeni bir
+    (kaynak, hedef) çiftidir ama hedef hep aynıdır; adres her çift için yeniden
+    ayrıştırıldığında bu kural bütün tespit süresinin %40'ını harcıyordu.
+    """
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return address.is_global and not address.is_multicast
+
+
+def share_network(first_ip: str, second_ip: str) -> bool:
+    """İki adres aynı yerel ağda mı? (IPv4 /24, IPv6 /64)
+
+    Üniversite ve veri merkezi ağları içeride de genel adres kullanır; orada
+    `is_global` "dışarıda" demek değildir.
+    """
+    first, second = ipaddress.ip_address(first_ip), ipaddress.ip_address(second_ip)
+    if first.version != second.version:
+        return False
+    host_bits = 8 if first.version == 4 else 64
+    return int(first) >> host_bits == int(second) >> host_bits
 
 
 def is_valid_transport_packet(packet: PacketInfo) -> bool:

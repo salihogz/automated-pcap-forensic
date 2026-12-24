@@ -227,6 +227,8 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 | `SEC-UDP-FLOOD-001` | UDP flooding: heavy traffic to one host that goes *unanswered* (under 2% replies), whatever the port or source — MEDIUM |
 | `SEC-ICMP-FLOOD-001` | ICMP / ICMPv6 flooding (solicited echo replies are not blamed on the victim) |
 | `SEC-FAILED-TCP-001` | Bursts of TCP SYNs that were never answered by a SYN-ACK (RST-refused connections count as failed) |
+| `SEC-LOGIN-BURST-001` | Many *accepted* connections from one host to a login service (FTP, SSH, Telnet, MSSQL, MySQL, RDP, VNC) in 5 minutes: possible password guessing — MEDIUM |
+| `SEC-BEACON-001` | Connections to the same public service at regular intervals, as malware does to reach its controller — LOW, because updaters and analytics do it too (INFO for a short list of known ones) |
 | `SEC-DNS-TUNNEL-001` | DNS tunneling: many *distinct* data-carrying names (CRITICAL) or heavy TXT/NULL/CNAME polling (HIGH) per client and base domain |
 | `SEC-LONG-DOMAIN-001` | Abnormally long domain names |
 | `SEC-DGA-001` | Algorithmically generated (DGA) registrable domains — MEDIUM, HIGH from 3 distinct names |
@@ -308,20 +310,20 @@ Every capability the project set out to build is implemented, tested and running
 
 - Parser
 - Statistics Engine
-- Threat Detection (13 rules)
+- Threat Detection (15 rules)
 - Threat Intelligence (3 providers)
 - HTML Reporter
 - JSON Export
 - CSV Export
 - PDF Export
 - Docker Support
-- Test suite (481 tests, 96% coverage)
+- Test suite (700 tests, 97% coverage)
 - Environment-based Configuration
 - Comprehensive Error Handling
 
 ### Remaining
 
-- **Additional detection rules** — open-ended by nature; a rule set is never "finished". The 13 shipped rules are a baseline, and the architecture (a threshold pair in `config.py` + a `detect_*` function listed in `modules/rules/__init__.py`) lets a new rule land without touching the existing ones.
+- **Additional detection rules** — open-ended by nature; a rule set is never "finished". The 15 shipped rules are a baseline, and the architecture (a threshold pair in `config.py` + a `detect_*` function listed in `modules/rules/__init__.py`) lets a new rule land without touching the existing ones.
 - **Chunked processing for very large captures** — deliberately deferred, because getting the window overlap or deduplication wrong produces *silent false negatives*, the worst failure mode a forensic tool can have. See [Known Limitation](#memory-on-very-large-captures); analysis is never refused, only warned about.
 
 ---
@@ -339,7 +341,7 @@ pip-audit                                           # dependency vulnerability s
 
 Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency vulnerability scan (`pip-audit`, covering transitive dependencies) and the test suite on every push.
 
-**Current status:** 631 / 631 tests passing · **97%** total coverage (branch coverage enabled)
+**Current status:** 700 / 700 tests passing · **97%** total coverage (branch coverage enabled)
 
 | Module | Coverage |
 | --- | --- |
@@ -386,11 +388,24 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
   | --- | --- |
   | DNS tunnels | 12 of 12 reported as tunneling |
   | Botnet captures | infected host reported in 9 of 10 |
-  | Normal traffic | no finding above LOW in 9 of 9 |
+  | Normal traffic | no finding above LOW in 8 of 9; the other really contains an attack: 70 RDP logins from one outside host, all with the user name `a` |
   | Benign DNS | no finding above LOW in 5 of 6; a crawler resolving a million sites is reported as tunneling |
 
-  The miss is a bot whose only traffic was 40 ordinary HTTP connections. The UDP flood rule and two false-alarm fixes were tuned on this same data, so these figures are not from unseen captures.
+  The miss is a bot whose only traffic was 40 ordinary HTTP connections. The UDP flood, login burst and beacon rules and two false-alarm fixes were tuned on this same data, so these figures are not from unseen captures.
+- **Measured on captures not used for tuning** (thresholds were fixed first and not changed afterwards):
+
+  | Capture | Result |
+  | --- | --- |
+  | 3 CTU-Normal captures | no finding above LOW; one LOW beacon, Firefox's connectivity check |
+  | CTU-13 scenario 12 (NSIS, peer-to-peer) | **missed**: no finding at all. Its hosts contact hundreds of UDP peers a minute, much like BitTorrent, and no rule covers that |
+  | Public SSH guessing, 128 connections | reported |
+  | Public SSH guessing, 8 connections | login rule silent; the port scan in the same capture is reported |
+  | Public SSH compromise, one login with a valid password | no finding; a single successful login looks ordinary |
+  | Hydra against local FTP, Telnet and MySQL servers | reported in 3 of 3 |
+  | Hydra against a local SSH server, 60 passwords | **missed**: SSH allows several guesses per connection, so this took only 14 |
 - **UDP flood detection relies on missing replies.** One-way streams (IP cameras, log collectors) and captures that see only one direction can look the same, hence MEDIUM; a flood whose target answers is not reported.
+- **Regular connections are not proof of malware.** `SEC-BEACON-001` also matches updaters and analytics; only those listed in `BEACON_KNOWN_SERVICES` drop to INFO. It misses malware that randomises its timing, keeps one connection open, uses UDP or DNS, or connects fewer than 10 times during the capture.
+- **Login bursts show attempts, not outcomes.** The rule counts connections, not passwords; whether one was tried or accepted is not visible. Short password lists over SSH and guessing spread over many sources stay below the threshold. MSSQL and VNC are untested.
 - **Encrypted traffic is not decrypted**; rules work on metadata, timing and volume.
 - **Tunnels (GRE, IP-in-IP)** are reported by their outer addresses; inner connections are not analysed separately.
 - **IPv6 direction is inferred.** Without NAT, "inside" cannot be read from the address, so IPv6 exfiltration is reported as HIGH rather than CRITICAL.

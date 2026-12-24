@@ -104,9 +104,8 @@ class ExportPayload:
             statistics=statistics,
             findings=tuple(findings),
             threat_intel=threat_intel,
-            # Risk skoru DAİMA ham, gruplanmamış bulgu listesinden hesaplanır --
-            # aksi halde tekrarlayan tespitler tek olay gibi sayılıp skor düşer
-            # (Reporter.generate() ile aynı kural).
+            # Ham liste verilir; aynı olayın tekrarlarını skordan
+            # compute_risk_summary ayıklar (Reporter.generate() ile aynı kural).
             risk_summary=compute_risk_summary(findings),
             analysis_duration_seconds=analysis_duration,
             sha256=sha256 if sha256 is not None else compute_sha256(source_file),

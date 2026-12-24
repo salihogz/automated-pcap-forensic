@@ -380,12 +380,27 @@ def test_risk_bar_position_follows_the_level_bands(score: int, position: int):
     assert risk._compute_risk_bar_position(score) == position
 
 
-def test_risk_summary_counts_every_finding():
-    finding = ThreatFinding("SEC-X", "t", ThreatSeverity.HIGH, "d", {}, "10.0.0.1")
+def test_long_attack_does_not_inflate_the_risk_score():
+    """Skor saldırının süresini değil ağırlığını ölçmeli; bulgu sayısı ise ham kalır."""
+    finding = ThreatFinding("SEC-X", "t", ThreatSeverity.MEDIUM, "d", {"target_port": 22}, "10.0.0.1", "10.0.0.2")
 
-    summary = risk.compute_risk_summary([finding] * 3)
+    summary = risk.compute_risk_summary([replace(finding, timestamp=float(i)) for i in range(78)])
 
-    assert (summary.total_findings, summary.severity_counts["HIGH"], summary.risk_score) == (3, 3, 45)
+    assert (summary.total_findings, summary.severity_counts["MEDIUM"], summary.risk_score) == (78, 78, 5)
+    assert summary.risk_level == "ORTA"
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"rule_id": "SEC-Y"}, {"source": "10.0.0.9"}, {"destination": "10.0.0.9"},
+        {"severity": ThreatSeverity.HIGH}, {"evidence": {"target_port": 23}}, {"evidence": {"base_domain": "a.com"}},
+    ],
+)
+def test_different_events_all_count_towards_the_score(other):
+    finding = ThreatFinding("SEC-X", "t", ThreatSeverity.MEDIUM, "d", {"target_port": 22}, "10.0.0.1", "10.0.0.2")
+
+    assert risk.compute_risk_summary([finding, finding, replace(finding, **other)]).risk_score in (10, 20)
 
 
 def test_smallest_nonzero_score_is_suspicious_not_clean():

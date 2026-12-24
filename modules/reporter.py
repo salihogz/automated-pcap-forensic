@@ -176,9 +176,8 @@ class Reporter:
         )
         self._validate_inputs(statistics, metadata, output_path)
 
-        # Risk skoru DAİMA ham, gruplanmamış bulgu listesinden hesaplanır;
-        # aksi halde tekrarlayan tespitler tek bir olay gibi sayılıp skor
-        # yanlışlıkla düşer.
+        # Ham liste verilir: bulgu sayıları gruplanmamış kalmalı. Aynı olayın
+        # tekrarlarını skordan `compute_risk_summary` kendisi ayıklar.
         risk_summary = compute_risk_summary(findings)
 
         # Rapor GÖRÜNÜMÜ için: aynı (rule_id, source, destination) için

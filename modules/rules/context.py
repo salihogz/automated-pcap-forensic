@@ -6,6 +6,7 @@ Birden çok kuralın ihtiyaç duyduğu haritalar burada BİR KEZ hesaplanır. He
 kural kendi haritasını kursaydı kural sayısı arttıkça paket listesi yeniden ve
 yeniden dolaşılır, aynı içerik bellekte birkaç kopya tutulurdu.
 """
+from collections import defaultdict
 from functools import cached_property
 
 from modules.models import PacketInfo
@@ -17,6 +18,7 @@ from modules.rules.connections import (
     collect_flow_initiators,
 )
 from modules.rules.dns_names import collect_unique_query_domains
+from modules.rules.flows import Flow, build_flows
 
 
 class DetectionContext:
@@ -34,6 +36,20 @@ class DetectionContext:
     def initiators(self) -> dict[ConnectionKey, Endpoint]:
         """Bağlantı anahtarı -> akışı başlatan uç nokta."""
         return collect_flow_initiators(self.packets)
+
+    @cached_property
+    def flows(self) -> list[Flow]:
+        """TCP bağlantıları ve UDP konuşmaları, başlangıç zamanına göre sıralı."""
+        return build_flows(self.packets)
+
+    @cached_property
+    def resolved_names(self) -> dict[str, set[str]]:
+        """IP -> DNS yanıtlarında o IP'ye çözülen bütün adlar (küçük harf)."""
+        names: dict[str, set[str]] = defaultdict(set)
+        for packet in self.packets:
+            for ip, hostname in packet.dns_answers:
+                names[ip].add(hostname.lower().rstrip("."))
+        return dict(names)
 
     @cached_property
     def failed_syns(self) -> list[PacketInfo]:

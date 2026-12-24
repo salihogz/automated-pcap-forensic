@@ -107,6 +107,47 @@ UDP_FLOOD_PACKET_THRESHOLD: int = 1000
 # belirgin biçimde altında tutulur ki hızlı bir indirme flood sayılmasın.
 UDP_FLOOD_MAX_REPLY_RATIO: float = 0.02
 
+# --------------------------------------------------------------------
+# Akışlar (rules/flows.py)
+# --------------------------------------------------------------------
+# Bu süre sessiz kalan uç nokta çiftinde yeni bir akış başlayabilir. TCP'de
+# ayrıca yeni bir SYN gerekir (gerekçe: flows._starts_new_flow).
+FLOW_TCP_IDLE_SECONDS: int = 300
+FLOW_UDP_IDLE_SECONDS: int = 60
+
+# --------------------------------------------------------------------
+# Threat Detection: Yoğun oturum denemesi
+# --------------------------------------------------------------------
+# CTU-13'te dışarıdan RDP'ye yüklenen sekiz kaynak 300 saniyede 27-69 bağlantı
+# kurdu. IMAP ve SMB listede YOKTUR: sıradan istemciler bunlara art arda bağlanır.
+LOGIN_BURST_TIME_WINDOW_SECONDS: int = 300
+LOGIN_BURST_CONNECTION_THRESHOLD: int = 20
+# FTP, SSH, Telnet, MSSQL, MySQL, RDP, VNC
+LOGIN_BURST_PORTS: tuple[int, ...] = (21, 22, 23, 1433, 3306, 3389, 5900)
+
+# --------------------------------------------------------------------
+# Threat Detection: Düzenli aralıklı bağlantı (beaconing)
+# --------------------------------------------------------------------
+# Aralıkların en az bu kadarı ortanca aralığa toleransla uymalıdır. Ölçülen
+# botnetlerde oran 0.73-0.91; sınırın altındaki 0.50-0.69 bandında hem zararlı
+# hem temiz kayıtlar vardı, bu yüzden daha gevşetilmedi.
+BEACON_MIN_CONNECTIONS: int = 10
+BEACON_MIN_INTERVAL_SECONDS: int = 10
+BEACON_INTERVAL_TOLERANCE: float = 0.10
+BEACON_MIN_REGULAR_RATIO: float = 0.70
+# Bu süre içinde açılan bağlantılar aynı bağlanma anının parçası sayılır.
+BEACON_PARALLEL_SECONDS: int = 1
+# Zamanlayıcıyla bağlandığı bilinen güncelleme, ölçüm ve bağlantı denetimi
+# servisleri. Bulgu SİLİNMEZ, INFO'ya iner (risk skoruna girmez). Herkesin
+# içerik koyabildiği adlar (bulut depolama, google-analytics.com, github.com)
+# bilerek yoktur: zararlı yazılımlar onları yönetim kanalı olarak kullanır.
+BEACON_KNOWN_SERVICES: tuple[str, ...] = (
+    "windowsupdate.com", "update.microsoft.com", "events.data.microsoft.com",
+    "msftconnecttest.com", "msftncsi.com", "go-mpulse.net", "telemetry.mozilla.org",
+    "detectportal.firefox.com", "connectivitycheck.gstatic.com", "captive.apple.com",
+    "connectivity-check.ubuntu.com",
+)
+
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
 DNS_TUNNEL_QUERY_COUNT_THRESHOLD: int = 30
 # Alt alan adı bu uzunluktaysa veri taşıyor olabilir. Olağan alt alanlar
@@ -372,6 +413,17 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "UDP_FLOOD_TIME_WINDOW_SECONDS": "UDP flood: zaman penceresi (sn)",
     "UDP_FLOOD_MAX_REPLY_RATIO": "UDP flood: en yüksek yanıt oranı",
     "ICMP_FLOOD_TIME_WINDOW_SECONDS": "ICMP flood: zaman penceresi (sn)",
+    "FLOW_TCP_IDLE_SECONDS": "Akış: TCP sessizlik süresi (sn)",
+    "FLOW_UDP_IDLE_SECONDS": "Akış: UDP sessizlik süresi (sn)",
+    "LOGIN_BURST_CONNECTION_THRESHOLD": "Oturum denemesi: bağlantı sayısı",
+    "LOGIN_BURST_TIME_WINDOW_SECONDS": "Oturum denemesi: zaman penceresi (sn)",
+    "LOGIN_BURST_PORTS": "Oturum denemesi: izlenen portlar",
+    "BEACON_MIN_CONNECTIONS": "Düzenli bağlantı: en az bağlantı sayısı",
+    "BEACON_MIN_INTERVAL_SECONDS": "Düzenli bağlantı: en kısa ortanca aralık (sn)",
+    "BEACON_INTERVAL_TOLERANCE": "Düzenli bağlantı: aralık toleransı",
+    "BEACON_MIN_REGULAR_RATIO": "Düzenli bağlantı: en az düzenli aralık oranı",
+    "BEACON_PARALLEL_SECONDS": "Düzenli bağlantı: paralel sayılma süresi (sn)",
+    "BEACON_KNOWN_SERVICES": "Düzenli bağlantı: bilinen servisler (INFO)",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",

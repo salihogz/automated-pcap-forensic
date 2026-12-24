@@ -11,11 +11,13 @@ from collections.abc import Callable
 from typing import Final
 
 from modules.models import ThreatFinding
+from modules.rules.beaconing import detect_beaconing
 from modules.rules.context import DetectionContext
 from modules.rules.dns import detect_dga_domains, detect_dns_tunneling, detect_long_domains
 from modules.rules.exfiltration import detect_exfiltration
 from modules.rules.failed_connections import detect_failed_tcp_connections, detect_host_sweep
 from modules.rules.floods import detect_icmp_flood, detect_syn_flood, detect_udp_flood
+from modules.rules.logins import detect_login_bursts
 from modules.rules.port_scans import detect_port_scan, detect_syn_scan
 
 type Rule = Callable[[DetectionContext], list[ThreatFinding]]
@@ -34,4 +36,6 @@ RULES: Final[tuple[Rule, ...]] = (
     detect_dga_domains,
     detect_exfiltration,
     detect_udp_flood,
+    detect_login_bursts,
+    detect_beaconing,
 )
