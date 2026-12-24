@@ -259,7 +259,7 @@ SUPPORTED_EXTENSIONS = (".pcap", ".pcapng")
 # --------------------------------------------------------------------
 # Büyük capture uyarı eşiği
 # --------------------------------------------------------------------
-# Ayrıştırma akış halinde (PcapReader) yapılır, ancak üretilen PacketInfo
+# Ayrıştırma akış halinde (RawPcapReader) yapılır, ancak üretilen PacketInfo
 # nesnelerinin TAMAMI bellekte tutulur; tespit kuralları capture'ın bütününe
 # bakabilmek zorunda olduğu için. Ölçüm (300 bin paket, gerçekçi IP
 # çeşitliliği): paket başına ~291 bayt, tespit sırasında zirve ~480 bayt.
@@ -320,7 +320,7 @@ DNS_QTYPE_MAP = {
 }
 
 # Bir paketin inanılabilir azami boyutu. TSO/BIG TCP çerçeveleri 64 KB'ı aşabilir;
-# bunun üstündeki `wirelen` bozuk kayıt sayılır (bkz. parser._wire_length).
+# bunun üstündeki `wirelen` bozuk kayıt sayılır (bkz. parser._plausible_wire_length).
 MAX_PLAUSIBLE_WIRE_LENGTH: int = 1024 * 1024
 
 UNKNOWN_PROTOCOL = "OTHER"

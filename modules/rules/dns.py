@@ -12,6 +12,7 @@ from modules.rules.dns_names import (
     earliest_packet,
     first_valid_time,
     is_infrastructure_name,
+    is_registrable_name,
     looks_generated,
     shannon_entropy,
 )
@@ -177,6 +178,8 @@ def detect_dga_domains(ctx: DetectionContext) -> list[ThreatFinding]:
     for domain, domain_pkts in ctx.query_domains.items():
         base_label, *_ = compute_base_domain(domain).split(".")
         sub_labels = domain.removesuffix(compute_base_domain(domain)).split(".")
+        if not is_registrable_name(compute_base_domain(domain)):
+            continue
         if looks_generated(base_label):
             label, target = base_label, generated
         else:

@@ -249,7 +249,7 @@ All thresholds and time windows are defined in `config.py`, which is the single 
 
 ```
 Automated-PCAP-Forensic/
-├── modules/                 # analysis, parser, statistics, threat_detector, threat_intel, models, fast_headers
+├── modules/                 # analysis, parser, statistics, threat_detector, threat_intel, models, fast_headers, fast_dns
 │   │                        # risk, integrity, intel_consensus, intel_findings, presentation, charts, reporter
 │   ├── rules/               # detection rules by family + shared helpers (RULES list)
 │   └── exporters/           # JSON / CSV / PDF export formats (shared ExportPayload)
@@ -338,7 +338,7 @@ pip-audit                                           # dependency vulnerability s
 
 Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency vulnerability scan (`pip-audit`, covering transitive dependencies) and the test suite on every push.
 
-**Current status:** 605 / 605 tests passing · **96%** total coverage (branch coverage enabled)
+**Current status:** 611 / 611 tests passing · **97%** total coverage (branch coverage enabled)
 
 | Module | Coverage |
 | --- | --- |
@@ -347,6 +347,7 @@ Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency v
 | `modules/output_paths.py` | 100% |
 | `modules/integrity.py` | 100% |
 | `modules/fast_headers.py` | 100% |
+| `modules/fast_dns.py` | 100% |
 | `modules/intel_consensus.py` | 100% |
 | `modules/analysis.py` | 99% |
 | `modules/charts.py` | 99% |
@@ -378,6 +379,16 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
 ## Known limitations
 
 - **Detection is heuristic.** DGA scoring was measured at 0.9% false positives on 20,000 word pairs, catching about 97% of random letter+digit names but only about half of random letters-only names. Some security products encode data in DNS lookups and look like tunnels.
+- **Measured on public labelled captures** (38 files, 4.0M packets; CTU-13 botnets, CTU-Normal, a DNS-tunnel set covering 8 tools):
+
+  | Set | Result |
+  | --- | --- |
+  | DNS tunnels | 12 of 12 reported as tunneling |
+  | Botnet captures | infected host reported in 8 of 10 |
+  | Normal traffic | no finding above LOW in 9 of 9 |
+  | Benign DNS | no finding above LOW in 5 of 6; a crawler resolving a million sites is reported as tunneling |
+
+  The two misses are a **UDP flood** (there is no rule for it) and a bot whose only traffic was a few ordinary HTTP connections. Two rules were narrowed because of false alarms found in this same data, so the clean-traffic figures are not from unseen captures.
 - **Encrypted traffic is not decrypted**; rules work on metadata, timing and volume.
 - **Tunnels (GRE, IP-in-IP)** are reported by their outer addresses; inner connections are not analysed separately.
 - **IPv6 direction is inferred.** Without NAT, "inside" cannot be read from the address, so IPv6 exfiltration is reported as HIGH rather than CRITICAL.
@@ -394,7 +405,7 @@ Measured on a 300k-packet capture with realistic IP diversity: roughly **310 byt
 | 1M packets | ~310 MB |
 | 10M packets | ~3.1 GB |
 
-Memory scales with *packet count*, not file size — a capture of small packets holds far more packets per MB. The spread is wide enough that a single number would mislead: a 1.3 GB capture of 5.7 KB packets measured **269 MB** peak RSS with all four output formats (0.21× the file size, 59 seconds), while the same 1.3 GB made of minimum-size 64-byte packets would need roughly 5× the file size. Captures above 500 MB therefore log a warning giving that *range*, not one figure. The analysis is **not** refused, since refusing to process a large piece of evidence would be unacceptable in a forensic tool.
+Memory scales with *packet count*, not file size — a capture of small packets holds far more packets per MB. The spread is wide enough that a single number would mislead: a 1.3 GB capture of 5.7 KB packets measured **269 MB** peak RSS with all four output formats (0.21× the file size, 7 seconds), while the same 1.3 GB made of minimum-size 64-byte packets would need roughly 5× the file size. Captures above 500 MB therefore log a warning giving that *range*, not one figure. The analysis is **not** refused, since refusing to process a large piece of evidence would be unacceptable in a forensic tool.
 
 The planned fix is chunked processing: every detection rule has a bounded time window (the largest is exfiltration's 300s), so the capture can be split into time slices with an overlap of at least that window, with findings deduplicated across the overlap. This is deferred rather than rushed — getting the overlap or deduplication wrong would produce *silent false negatives*, which is the worst possible failure mode for a forensic tool.
 

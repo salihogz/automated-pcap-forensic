@@ -113,6 +113,15 @@ def _collect_syn_ack_times(
     return syn_ack_times
 
 
+def collect_answered_services(packets: list[PacketInfo]) -> set[tuple[str | None, str | None, int | None]]:
+    """En az bir SYN-ACK ile yanıt vermiş (istemci, sunucu, port) üçlüleri."""
+    return {
+        (packet.dst_ip, packet.src_ip, packet.src_port)
+        for packet in packets
+        if packet.transport_protocol == "TCP" and {"S", "A"} <= set(packet.tcp_flags or "")
+    }
+
+
 def _is_answered_within_timeout(
     syn_time: float, syn_ack_times: list[float], timeout: int
 ) -> bool:

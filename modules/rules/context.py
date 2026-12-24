@@ -12,6 +12,7 @@ from modules.models import PacketInfo
 from modules.rules.connections import (
     ConnectionKey,
     Endpoint,
+    collect_answered_services,
     collect_failed_syns,
     collect_flow_initiators,
 )
@@ -38,6 +39,11 @@ class DetectionContext:
     def failed_syns(self) -> list[PacketInfo]:
         """Yanıtsız kalan her bağlantı denemesinin en erken SYN'i."""
         return collect_failed_syns(self.packets)
+
+    @cached_property
+    def answered_services(self) -> set[tuple[str | None, str | None, int | None]]:
+        """Kayıt boyunca en az bir kez yanıt vermiş (istemci, sunucu, port) üçlüleri."""
+        return collect_answered_services(self.packets)
 
     @cached_property
     def query_domains(self) -> dict[str, list[PacketInfo]]:

@@ -403,6 +403,7 @@ class PCAPParser:
         fields: HeaderFields, raw: bytes, metadata: Any, epoch_time: float, index: int
     ) -> PacketInfo:
         """Hızlı yolda okunan alanlardan PacketInfo kurar."""
+        dns = fields.dns
         return PacketInfo(
             id=index,
             epoch_time=epoch_time,
@@ -416,6 +417,11 @@ class PCAPParser:
             src_port=fields.src_port,
             dst_port=fields.dst_port,
             tcp_flags=fields.tcp_flags,
+            icmp_type=fields.icmp_type,
+            dns_answers=dns.answers if dns else (),
+            dns_query_name=sys.intern(dns.query_name) if dns else None,
+            dns_query_type=sys.intern(dns.query_type) if dns else None,
+            dns_is_response=dns.is_response if dns else False,
         )
 
     def _parse_single_packet(self, packet: Packet, index: int) -> PacketInfo:

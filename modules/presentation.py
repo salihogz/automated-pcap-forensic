@@ -60,8 +60,10 @@ _EVIDENCE_LABELS: Final[dict[str, str]] = {
     "total_dga_domains": "DGA Şüpheli Alan Adı Sayısı",
     "domains": "Alan Adları",
     "tekrar_sayisi": "Tekrar Sayısı",
-    "ilk_gorulme": "İlk Görülme",
-    "son_gorulme": "Son Görülme",
+    # "İlk/Son Görülme" (yukarıda) son pencerenin kendi sınırlarıdır; aynı ad
+    # verilince gruplanmış satırda iki farklı "İlk Görülme" yan yana çıkıyordu.
+    "ilk_gorulme": "İlk Tekrar",
+    "son_gorulme": "Son Tekrar",
     # `domains` listesindeki kayıtların içindeki alanlar (bkz.
     # _format_evidence_record).
     "domain": "Alan Adı",

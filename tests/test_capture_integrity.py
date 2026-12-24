@@ -28,7 +28,7 @@ from modules.charts import ChartBuilder
 from modules.exporters import EXPORTERS, ExportError, ExportPayload
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
 from modules.parser import PCAPParser
-from modules.presentation import group_recurring_findings
+from modules.presentation import _EVIDENCE_LABELS, group_recurring_findings
 from modules.reporter import Reporter
 from modules.statistics import build_general_statistics
 
@@ -188,6 +188,14 @@ def test_grouping_keeps_distinct_incidents_apart():
     findings = [_finding(target_port=80), _finding(target_port=443), _finding(target_port=80, timestamp=1.7e9 + 60)]
     grouped = group_recurring_findings(findings)
     assert [(f.evidence["target_port"], f.evidence.get("tekrar_sayisi")) for f in grouped] == [(80, 2), (443, None)]
+
+
+def test_evidence_labels_are_unique():
+    """Gruplanmış satırda iki farklı değer aynı "İlk Görülme" adıyla çıkıyordu."""
+    labels = [_EVIDENCE_LABELS[k] for k in (
+        "first_seen_epoch", "last_seen_epoch", "ilk_gorulme", "son_gorulme", "tekrar_sayisi",
+    )]
+    assert len(set(labels)) == len(labels)
     mixed = [_finding(severity=ThreatSeverity.CRITICAL), _finding(timestamp=1.7e9 + 60)]
     assert len(group_recurring_findings(mixed)) == 2
 

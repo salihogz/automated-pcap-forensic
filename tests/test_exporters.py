@@ -491,6 +491,8 @@ def test_csv_statistics_uses_long_format_with_all_categories(
     assert {"summary", "protocol_distribution", "top_source_ips", "timeline"} <= categories
     summary = {row["key"]: row["value"] for row in rows if row["category"] == "summary"}
     assert summary["total_packets"] == "1500"
+    source = {row["key"]: row["value"] for row in rows if row["category"] == "source"}
+    assert source == {"file_name": payload.source_file.name, "sha256": payload.sha256}
 
 
 def test_csv_statistics_sorts_distributions_by_value_desc(payload: ExportPayload, tmp_path: Path):
