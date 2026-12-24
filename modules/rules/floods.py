@@ -3,7 +3,7 @@
 import ipaddress
 import logging
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import config
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 # (ICMP, ICMPv6) mesaj tipleri.
 _ECHO_REQUEST_TYPES = (8, 128)
 _ECHO_REPLY_TYPES = (0, 129)
+# ICMP: ulaşılamadı, kaynak yavaşlat, yönlendirme, süre doldu, bozuk başlık. ICMPv6: 1-4 ve 137.
+_ICMP_ERROR_TYPES = frozenset({3, 4, 5, 11, 12, 1, 2, 137})
 
 
 def detect_syn_flood(ctx: DetectionContext) -> list[ThreatFinding]:
@@ -107,6 +109,11 @@ def detect_icmp_flood(ctx: DetectionContext) -> list[ThreatFinding]:
     Kurbanın echo YANITLARI sayılmaz: 100 ping'e 100 yanıt dönen hedef de
     saldırgan olarak raporlanıyordu. Karşılığında istek bulunmayan yanıtlar
     (yansıtmalı/smurf saldırısı) sayılmaya devam eder.
+
+    Hata mesajlarında (ulaşılamadı, süre doldu) aynı ölçü geçerlidir: ağ geçidi,
+    durmadan ölü adres arayan bir makineye yüzlerce "ulaşılamadı" döner ve saldırgan
+    sanılırdı. Hedef onları doğuracak kadar paket göndermediyse sayılırlar; hata
+    mesajıyla yapılan flood (BlackNurse) böyle görünür.
     """
     logger.info("ICMP Flood kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []
@@ -115,6 +122,8 @@ def detect_icmp_flood(ctx: DetectionContext) -> list[ThreatFinding]:
     threshold = config.ICMP_FLOOD_PACKET_THRESHOLD
 
     pair_buckets: dict[tuple[str, str], list[PacketInfo]] = defaultdict(list)
+    # Kaynak -> gönderdiği, hata mesajı doğurabilecek paket sayısı; yalnız gerekirse bir kez hesaplanır.
+    sent_counts: Counter[str | None] | None = None
 
     for pkt in ctx.packets:
         if (
@@ -139,6 +148,15 @@ def detect_icmp_flood(ctx: DetectionContext) -> list[ThreatFinding]:
         )
         if len(icmp_pkts) < threshold:
             continue
+        errors = sum(p.icmp_type in _ICMP_ERROR_TYPES for p in icmp_pkts)
+        if errors:
+            if sent_counts is None:
+                sent_counts = Counter(
+                    p.src_ip for p in ctx.packets
+                    if p.icmp_type not in _ICMP_ERROR_TYPES and p.icmp_type not in _ECHO_REPLY_TYPES
+                )
+            if sent_counts[dst_ip] >= errors:
+                icmp_pkts = [p for p in icmp_pkts if p.icmp_type not in _ICMP_ERROR_TYPES]
 
         sorted_pkts = sorted(icmp_pkts, key=lambda p: p.epoch_time)
 

@@ -3,9 +3,11 @@
 Automated PCAP Forensic Analysis Tool - Data Models
 Proje genelinde kullanılan veri yapılarını (Dataclass) barındırır.
 """
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields, make_dataclass
 from enum import Enum
 from typing import Any
+
+from modules.app_layer.reader import AppMessage
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,9 +53,33 @@ class PacketInfo:
     # ICMP/ICMPv6 mesaj tipi (8/128 = echo request, 0/129 = echo reply).
     icmp_type: int | None = None
 
+    # DNS mesajının yanıt kodu (3 = ad bulunamadı) ve işlem numarası. Numara, bir
+    # yanıtı sorgusuyla eşler; aynı sorguya gelen ikinci, farklı yanıt sahte olabilir.
+    dns_rcode: int | None = None
+    dns_transaction_id: int | None = None
+
+    # HTTP, TLS, ARP, DHCP, LLMNR... bilgisi (modules/app_layer). Paketlerin
+    # çoğunda None'dır; tek alan olması her pakete onlarca boş alan eklemez.
+    app: AppMessage | None = None
+
     def to_dict(self) -> dict:
         """Nesneyi dictionary yapısına dönüştürür (Raporlama ve Jinja2 için)."""
         return asdict(self)
+
+
+# Dondurulmuş sınıfın kurucusu her alanı `object.__setattr__` ile yazar; milyonlarca
+# pakette ayrıştırma süresinin altıda biri buydu. Taslağın alanları PacketInfo'dan
+# türetilir, böylece ikisi ayrışamaz.
+_PacketDraft = make_dataclass(
+    "_PacketDraft", [(f.name, f.type, field(default=f.default)) for f in fields(PacketInfo)], slots=True
+)
+
+
+def build_packet(*values: Any) -> PacketInfo:
+    """`PacketInfo(*values)` ile aynı, dondurulmuş nesneyi yaklaşık üçte bir sürede kurar."""
+    packet = _PacketDraft(*values)
+    packet.__class__ = PacketInfo
+    return packet
 
 
 class ThreatSeverity(str, Enum):

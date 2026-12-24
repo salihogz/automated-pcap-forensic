@@ -13,6 +13,7 @@ import pytest
 from scapy.all import TCP, UDP
 
 from modules import fast_headers
+from modules.app_layer.reader import AppReader
 from modules.fast_headers import HeaderReader
 from modules.parser import PCAPParser
 
@@ -80,7 +81,7 @@ def _frame(rng: random.Random) -> bytes:
 
 def _parse(frame: bytes, headers) -> object:
     metadata = SimpleNamespace(sec=1_700_000_000, usec=123_456, wirelen=len(frame), caplen=len(frame))
-    return PCAPParser("x.pcap")._parse_record(frame, metadata, SimpleNamespace(linktype=1), headers, 1)
+    return PCAPParser("x.pcap")._parse_record(frame, metadata, SimpleNamespace(linktype=1), headers, 1, AppReader())
 
 
 def _tcp_frame(sport: int, dport: int) -> bytes:

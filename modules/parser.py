@@ -33,8 +33,9 @@ except (ImportError, ModuleNotFoundError):
     HTTPResponse = None
 
 import config
+from modules.app_layer.reader import AppMessage, AppReader
 from modules.fast_headers import HeaderFields, HeaderReader, application_from_ports
-from modules.models import PacketInfo
+from modules.models import PacketInfo, build_packet
 
 logger = logging.getLogger(__name__)
 
@@ -372,7 +373,8 @@ class PCAPParser:
         return (metadata.sec * resolution + metadata.usec) / resolution
 
     def _parse_record(
-        self, raw: bytes, metadata: Any, reader: Any, headers: HeaderReader, index: int
+        self, raw: bytes, metadata: Any, reader: Any, headers: HeaderReader, index: int,
+        apps: AppReader,
     ) -> PacketInfo:
         """Okuyucudan gelen tek bir ham kaydı PacketInfo'ya dönüştürür.
 
@@ -391,40 +393,86 @@ class PCAPParser:
                 logger.debug("Paket #%d hızlı yolda okunamadı, Scapy'ye bırakılıyor: %s", index, err)
                 fields = None
             if fields is not None:
-                return self._from_headers(fields, raw, metadata, epoch_time, index)
+                return self._from_headers(fields, raw, metadata, epoch_time, index, apps)
 
         packet = self._dissect(raw, metadata, linktype)
         if epoch_time is not None:
             packet.time = epoch_time
-        return self._parse_single_packet(packet, index)
+        return self._parse_single_packet(packet, index, apps)
 
     @staticmethod
     def _from_headers(
-        fields: HeaderFields, raw: bytes, metadata: Any, epoch_time: float, index: int
+        fields: HeaderFields, raw: bytes, metadata: Any, epoch_time: float, index: int,
+        apps: AppReader,
     ) -> PacketInfo:
         """Hızlı yolda okunan alanlardan PacketInfo kurar."""
-        dns = fields.dns
-        return PacketInfo(
-            id=index,
-            epoch_time=epoch_time,
-            src_ip=fields.src_ip,
-            dst_ip=fields.dst_ip,
-            is_ipv6=fields.is_ipv6,
-            network_protocol="IPv6" if fields.is_ipv6 else "IPv4",
-            transport_protocol=fields.transport_protocol,
-            application_protocol=fields.application_protocol,
-            length=_plausible_wire_length(len(raw), metadata.wirelen),
-            src_port=fields.src_port,
-            dst_port=fields.dst_port,
-            tcp_flags=fields.tcp_flags,
-            icmp_type=fields.icmp_type,
-            dns_answers=dns.answers if dns else (),
-            dns_query_name=sys.intern(dns.query_name) if dns else None,
-            dns_query_type=sys.intern(dns.query_type) if dns else None,
-            dns_is_response=dns.is_response if dns else False,
+        # Her pakette çalışır: alanlar tek seferde açılır, yük ancak bir okuyucu
+        # gerçekten istiyorsa kopyalanır.
+        (
+            src_ip, dst_ip, is_ipv6, transport, application, src_port, dst_port, flags,
+            dns, icmp_type, start, end, transport_start,
+        ) = fields
+        app: AppMessage | None = None
+        if end > start and apps.wants(transport, src_ip, src_port, dst_ip, dst_port, raw[start]):
+            sequence = int.from_bytes(raw[transport_start + 4 : transport_start + 8])
+            app = PCAPParser._read_app(apps, transport, src_ip, src_port, dst_ip, dst_port, sequence, raw[start:end])
+        # Sıra PacketInfo'nun alan sırasıdır.
+        header = (
+            index, epoch_time, src_ip, dst_ip, is_ipv6, "IPv6" if is_ipv6 else "IPv4", transport, application,
+            _plausible_wire_length(len(raw), metadata.wirelen), src_port, dst_port, flags,
+        )
+        if dns is None:
+            return build_packet(*header, (), None, None, False, icmp_type, None, None, app)
+        return build_packet(
+            *header, dns.answers, sys.intern(dns.query_name), sys.intern(dns.query_type), dns.is_response,
+            icmp_type, dns.rcode, dns.transaction_id, app,
         )
 
-    def _parse_single_packet(self, packet: Packet, index: int) -> PacketInfo:
+    @staticmethod
+    def _read_app(
+        apps: AppReader, transport: str | None, src_ip: str | None, src_port: int | None,
+        dst_ip: str | None, dst_port: int | None, sequence: int, payload: bytes,
+    ) -> AppMessage | None:
+        """Uygulama bilgisi ek kanıttır: okunamaması paketi düşürmemeli."""
+        try:
+            if transport == "TCP":
+                return apps.read_tcp(src_ip, src_port, dst_ip, dst_port, sequence, payload) if payload else None
+            if transport == "UDP":
+                return apps.read_udp(src_port, dst_port, payload)
+        except Exception as err:
+            logger.warning("Uygulama katmanı okunamadı, paket başlık bilgisiyle tutuluyor: %s", err)
+        return None
+
+    @staticmethod
+    def _read_scapy_app(
+        apps: AppReader, packet: Packet, transport_layer: Packet | None, src_ip: str | None, dst_ip: str | None
+    ) -> AppMessage | None:
+        """Scapy yolundaki paketin uygulama bilgisi.
+
+        `original` ağdan gelen baytlardır. `bytes(layer)` paketi yeniden kurar;
+        bozuk alanları düzeltip kanıtı değiştirebilirdi.
+        """
+        try:
+            if transport_layer is None:
+                arp = packet.getlayer(ARP)
+                return apps.read_arp(arp.original) if arp is not None else None
+            original = transport_layer.original
+            if isinstance(transport_layer, TCP):
+                header_length = (original[12] >> 4) * 4 if len(original) > 12 else len(original)
+                return PCAPParser._read_app(
+                    apps, "TCP", src_ip, transport_layer.sport, dst_ip, transport_layer.dport,
+                    transport_layer.seq, original[max(header_length, 20) :],
+                )
+            if isinstance(transport_layer, UDP):
+                return PCAPParser._read_app(
+                    apps, "UDP", src_ip, transport_layer.sport, dst_ip, transport_layer.dport, 0, original[8:]
+                )
+            return apps.read_icmpv6(original) if isinstance(transport_layer, _ICMPv6) else None
+        except Exception as err:
+            logger.warning("Uygulama katmanı okunamadı, paket başlık bilgisiyle tutuluyor: %s", err)
+            return None
+
+    def _parse_single_packet(self, packet: Packet, index: int, apps: AppReader | None = None) -> PacketInfo:
         """Tek bir Scapy paketini PacketInfo dataclass modeline dönüştürür."""
         try:
             epoch_time = float(packet.time)
@@ -457,12 +505,15 @@ class PCAPParser:
         dns_query_name = None
         dns_query_type = None
         dns_is_response = False
+        dns_rcode = dns_transaction_id = None
 
         if application_protocol == "DNS":
             dns_answers = self._extract_dns_answers(packet)
             dns_query_name, dns_query_type = self._extract_dns_query_info(packet)
             dns_layer = packet.getlayer(DNS)
             dns_is_response = dns_layer is not None and dns_layer.qr == 1
+            if dns_layer is not None:
+                dns_rcode, dns_transaction_id = int(dns_layer.rcode), int(dns_layer.id)
 
         return PacketInfo(
             id=index,
@@ -491,6 +542,9 @@ class PCAPParser:
             dns_query_type=_intern(dns_query_type),
             dns_is_response=dns_is_response,
             icmp_type=icmp_type,
+            dns_rcode=dns_rcode,
+            dns_transaction_id=dns_transaction_id,
+            app=self._read_scapy_app(apps or AppReader(), packet, transport_layer, src_ip, dst_ip),
         )
 
     def parse(self) -> list[PacketInfo]:
@@ -511,11 +565,12 @@ class PCAPParser:
         try:
             stream = _CaptureStream(self.file_path)
             headers = HeaderReader()
+            apps = AppReader()
             with RawPcapReader(stream) as reader:
                 for raw, metadata in reader:
                     packet_count += 1
                     try:
-                        parsed_packets.append(self._parse_record(raw, metadata, reader, headers, packet_count))
+                        parsed_packets.append(self._parse_record(raw, metadata, reader, headers, packet_count, apps))
                     except Exception as pkt_err:
                         logger.warning("Paket #%d işlenirken hata oluştu, atlanıyor: %s", packet_count, pkt_err)
                 incomplete = stream.truncated or stream.has_unread_data()

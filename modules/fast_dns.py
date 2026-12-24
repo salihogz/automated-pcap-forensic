@@ -44,6 +44,8 @@ class DnsFields(NamedTuple):
     query_type: str
     is_response: bool
     answers: tuple[tuple[str, str], ...]
+    rcode: int
+    transaction_id: int
 
 
 class _UnusualError(Exception):
@@ -106,7 +108,7 @@ def _check_data(message: bytes, record_type: int, start: int, end: int) -> None:
 def read_dns(message: bytes) -> DnsFields | None:
     """DNS mesajını okur (TCP'deki uzunluk öneki çıkarılmış olmalı); sıradan değilse None (Scapy çözmeli)."""
     try:
-        _id, flags, questions, *counts = _HEADER.unpack_from(message)
+        transaction_id, flags, questions, *counts = _HEADER.unpack_from(message)
         if questions != 1 or sum(counts) > _MAX_RECORDS:
             return None
         raw_name, offset = _read_name(message, _HEADER_LENGTH)
@@ -136,4 +138,6 @@ def read_dns(message: bytes) -> DnsFields | None:
         config.DNS_QTYPE_MAP.get(type_number, str(type_number)),
         is_response,
         tuple(answers),
+        flags & 0x000F,
+        transaction_id,
     )

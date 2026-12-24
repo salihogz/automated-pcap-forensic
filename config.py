@@ -57,7 +57,9 @@ HOST_SWEEP_TIME_WINDOW_SECONDS: int = 60
 HOST_SWEEP_HOST_THRESHOLD: int = 20
 
 ICMP_FLOOD_TIME_WINDOW_SECONDS: int = 10
-ICMP_FLOOD_PACKET_THRESHOLD: int = 100
+# Gerçek flood (CTU-13 Rbot) 10 saniyede 933 paket gönderdi. Yol izleme aracı `mtr`
+# durak başına saniyede bir ping atar: ölçülen değer 153, 30 durakta en çok 300.
+ICMP_FLOOD_PACKET_THRESHOLD: int = 400
 
 FAILED_TCP_TIME_WINDOW_SECONDS: int = 60
 FAILED_TCP_ATTEMPT_THRESHOLD: int = 20
@@ -204,6 +206,101 @@ ICMP_TUNNEL_REPLY_THRESHOLD: int = 20
 # tünelde her boy er geç bir istekte de görülür ve tünel gizlenirdi.
 ICMP_TUNNEL_REPLY_TIMEOUT_SECONDS: int = 5
 
+# --------------------------------------------------------------------
+# Threat Detection: Dışarıya açık servisler
+# --------------------------------------------------------------------
+# Sayı eşiği yoktur: dış adresten özel adresli makineye kurulup veriyle yanıtlanan
+# TEK bağlantı alarmdır. İki laboratuvar saldırısında birer adres çifti çıktı, normal
+# kayıtların hiçbirinde çıkmadı; ama o kayıtlarda dışarıdan özel adrese kurulan bağlantı
+# neredeyse hiç yok, yani yanlış alarm oranı gerçek bir ağda ölçülmüş değildir.
+# HTTP gibi dışarıya açılması olağan portlar ve bilerek açılan SSH burada yoktur.
+EXPOSED_DATABASE_PORTS: tuple[int, ...] = (1433, 1521, 3306, 5432, 5984, 6379, 9042, 9200, 11211, 27017)
+# SMB, RDP, VNC ve WinRM.
+EXPOSED_REMOTE_PORTS: tuple[int, ...] = (139, 445, 3389, 5900, 5901, 5985, 5986)
+
+# --------------------------------------------------------------------
+# Threat Detection: İç ağda yayılma
+# --------------------------------------------------------------------
+# Laboratuvar kaydında tek makine 40 iç hedefe SMB bağlantısı kurdu. Normal
+# kayıtlarda en yüksek değer 1, CTU-13'te bulaşmış bir makinede 7'dir. Eşik, birkaç
+# dosya, yazıcı ve etki alanı sunucusuna birden bağlanan istemciye pay bırakır.
+LATERAL_TIME_WINDOW_SECONDS: int = 300
+LATERAL_HOST_THRESHOLD: int = 10
+# NetBIOS, SMB, RDP, WinRM
+LATERAL_PORTS: tuple[int, ...] = (139, 445, 3389, 5985, 5986)
+
+# --------------------------------------------------------------------
+# Threat Detection: Kısa ve dağıtık oturum denemesi
+# --------------------------------------------------------------------
+# Ölçülen parola denemelerinde SSH bağlantısı en çok 19, Telnet 15 saniye sürdü;
+# kalabalık bir SSH sunucusunun olağan oturumları 23-58 saniyeydi.
+LOGIN_ATTEMPT_MAX_DURATION_SECONDS: int = 20
+# Kısa SSH parola listesi: iki kayıtta bir saniyede 7 ve 14 bağlantı, her biri
+# 1947-2729 bayt gönderdi (uzun listede en çok 2911). `ssh host true` gibi en kısa
+# başarılı oturum yaklaşık 3400 bayttır; portu yoklayan izleme aracı birkaç yüz.
+# Kuantum sonrası anahtar değişimi yapan bir deneme aracı üst sınırı aşar ve kaçar;
+# sınır yükseltilseydi sık bağlanan bir yönetim betiği alarm verirdi.
+SSH_BURST_TIME_WINDOW_SECONDS: int = 60
+SSH_BURST_CONNECTION_THRESHOLD: int = 5
+SSH_ATTEMPT_MIN_SENT_BYTES: int = 1500
+SSH_ATTEMPT_MAX_SENT_BYTES: int = 3200
+# Dağıtık deneme: laboratuvar kaydında 40 kaynak üçer kez denedi. Öbür kayıtlarda
+# kısa bağlantı kuran en çok 1 kaynak, olağan kalabalık sunucuda 12 istemci vardı.
+LOGIN_SPRAY_SOURCE_THRESHOLD: int = 15
+# RDP denemeleri 5963 bayta kadar gönderdi. SSH'ta sınır daha düşüktür: güncel bir
+# istemcinin başarılı kısa oturumu (ör. git) yaklaşık 4900 bayttan başlar.
+LOGIN_SPRAY_MAX_SENT_BYTES: int = 6000
+LOGIN_SPRAY_SSH_MAX_SENT_BYTES: int = 4500
+
+# --------------------------------------------------------------------
+# Threat Detection: Uzun süreye yayılmış veri sızdırma
+# --------------------------------------------------------------------
+# Hacim SEC-EXFIL-001 ile aynıdır, süre 5 dakika yerine 6 saattir. Laboratuvar
+# kaydı 120 MB gönderdi, oran 825'ti; normal kayıtlarda tek dış adrese bu oranla
+# giden en yüksek hacim 0.8 MB. Hiç veri dönmese de TCP onayları gidenin %2-4'ü
+# kadar yer tutar, bu yüzden oran 10'dan çok yükseltilemez.
+SLOW_EXFIL_TIME_WINDOW_SECONDS: int = 21600
+SLOW_EXFIL_THRESHOLD_BYTES: int = 50 * 1024 * 1024
+SLOW_EXFIL_MIN_SENT_RATIO: int = 10
+
+# --------------------------------------------------------------------
+# Threat Detection: Yansıtma (amplification) saldırısı
+# --------------------------------------------------------------------
+# İstenmemiş yanıt gönderen farklı sunucu sayısı: iki gerçek saldırıda 69 (DNS) ve
+# 4028 (SNMP), ikisi de 1 MB üstü; 51 kayıtta tekil bir hedefe en çok 3 sunucu, 4 KB.
+AMPLIFICATION_TIME_WINDOW_SECONDS: int = 10
+AMPLIFICATION_SERVER_THRESHOLD: int = 10
+AMPLIFICATION_MIN_BYTES: int = 50_000
+# Servis portundan servis portuna giden küçük paket istek olabilir (NTP isteği 90 bayt).
+AMPLIFICATION_SAME_PORT_MIN_BYTES: int = 200
+# QOTD, CHARGEN, DNS, Portmap, NTP, NetBIOS, SNMP, CLDAP, MSSQL, SSDP, ARMS,
+# WS-Discovery, mDNS, Memcached
+AMPLIFICATION_PORTS: tuple[int, ...] = (
+    17, 19, 53, 111, 123, 137, 161, 389, 1434, 1900, 3283, 3702, 5353, 11211,
+)
+
+# --------------------------------------------------------------------
+# Threat Detection: TCP flood (ACK, RST, SYN-ACK)
+# --------------------------------------------------------------------
+# Bağlantısız paket: ACK flood'unda 10 saniyede 4980, gerçek SYN-ACK yansıtmasında
+# 7678; 51 kayıtta en çok 3. Eşik SYN flood ile aynı tutuldu.
+TCP_FLOOD_TIME_WINDOW_SECONDS: int = 10
+TCP_FLOOD_PACKET_THRESHOLD: int = 500
+
+# --------------------------------------------------------------------
+# Threat Detection: Slowloris (yavaş HTTP)
+# --------------------------------------------------------------------
+# Aynı anda açık, veri taşımayan bağlantı: 51 kayıtta sıradan bir tarayıcı bir
+# sunucuya en çok 10, bir bot 24 tuttu. Saldırı araçları 50 ile 250 arasında açar.
+SLOWLORIS_CONNECTION_THRESHOLD: int = 50
+# Sunucular yarım kalan isteği çoğunlukla 20-60 saniyede keser.
+SLOWLORIS_MIN_DURATION_SECONDS: int = 15
+# Yalnız veri sayılır, başlıklar düşülür. TLS el sıkışması sertifika yüzünden bunu
+# aşar: HTTPS üzerinden saldırı kaçar, karşılığında boşta bekleyen istemciler elenir.
+SLOWLORIS_MAX_REPLY_BYTES: int = 1000
+# Yavaş saldırı 10-15 saniyede bir satır gönderir; dosya yükleyen istemci çok daha hızlıdır.
+SLOWLORIS_MAX_SENT_BYTES_PER_SECOND: int = 50
+SLOWLORIS_PORTS: tuple[int, ...] = (80, 443, 8000, 8080, 8443, 8888)
 # --------------------------------------------------------------------
 # Threat Detection: DNS tüneli
 # --------------------------------------------------------------------
@@ -498,6 +595,34 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "ICMP_TUNNEL_REPLY_THRESHOLD": "ICMP tüneli: uyumsuz yanıt sayısı",
     "ICMP_TUNNEL_TIME_WINDOW_SECONDS": "ICMP tüneli: zaman penceresi (sn)",
     "ICMP_TUNNEL_REPLY_TIMEOUT_SECONDS": "ICMP tüneli: yanıt bekleme süresi (sn)",
+    "EXPOSED_DATABASE_PORTS": "Dışarıya açık veritabanı: izlenen portlar",
+    "EXPOSED_REMOTE_PORTS": "Dışarıya açık uzak erişim: izlenen portlar",
+    "LATERAL_HOST_THRESHOLD": "İç ağda yayılma: farklı iç makine sayısı",
+    "LATERAL_TIME_WINDOW_SECONDS": "İç ağda yayılma: zaman penceresi (sn)",
+    "LATERAL_PORTS": "İç ağda yayılma: izlenen portlar",
+    "LOGIN_ATTEMPT_MAX_DURATION_SECONDS": "Oturum denemesi: kısa sayılan en uzun bağlantı (sn)",
+    "SSH_BURST_CONNECTION_THRESHOLD": "Kısa SSH denemesi: bağlantı sayısı",
+    "SSH_BURST_TIME_WINDOW_SECONDS": "Kısa SSH denemesi: zaman penceresi (sn)",
+    "SSH_ATTEMPT_MIN_SENT_BYTES": "Kısa SSH denemesi: en az giden bayt",
+    "SSH_ATTEMPT_MAX_SENT_BYTES": "Kısa SSH denemesi: en çok giden bayt",
+    "LOGIN_SPRAY_SOURCE_THRESHOLD": "Dağıtık oturum denemesi: farklı kaynak sayısı",
+    "LOGIN_SPRAY_MAX_SENT_BYTES": "Dağıtık oturum denemesi: en çok giden bayt",
+    "LOGIN_SPRAY_SSH_MAX_SENT_BYTES": "Dağıtık oturum denemesi: SSH'ta en çok giden bayt",
+    "SLOW_EXFIL_THRESHOLD_BYTES": "Yavaş veri sızdırma: gönderilen bayt",
+    "SLOW_EXFIL_TIME_WINDOW_SECONDS": "Yavaş veri sızdırma: zaman penceresi (sn)",
+    "SLOW_EXFIL_MIN_SENT_RATIO": "Yavaş veri sızdırma: en az giden/gelen oranı",
+    "AMPLIFICATION_SERVER_THRESHOLD": "Yansıtma: farklı sunucu sayısı",
+    "AMPLIFICATION_MIN_BYTES": "Yansıtma: en az toplam bayt",
+    "AMPLIFICATION_TIME_WINDOW_SECONDS": "Yansıtma: zaman penceresi (sn)",
+    "AMPLIFICATION_SAME_PORT_MIN_BYTES": "Yansıtma: aynı porttan gelen en küçük yanıt (bayt)",
+    "AMPLIFICATION_PORTS": "Yansıtma: izlenen kaynak portlar",
+    "TCP_FLOOD_PACKET_THRESHOLD": "TCP flood: bağlantısız paket sayısı",
+    "TCP_FLOOD_TIME_WINDOW_SECONDS": "TCP flood: zaman penceresi (sn)",
+    "SLOWLORIS_CONNECTION_THRESHOLD": "Slowloris: eşzamanlı bağlantı sayısı",
+    "SLOWLORIS_MIN_DURATION_SECONDS": "Slowloris: en kısa bağlantı süresi (sn)",
+    "SLOWLORIS_MAX_REPLY_BYTES": "Slowloris: en çok yanıt verisi (bayt)",
+    "SLOWLORIS_MAX_SENT_BYTES_PER_SECOND": "Slowloris: en yüksek gönderim hızı (bayt/sn)",
+    "SLOWLORIS_PORTS": "Slowloris: izlenen web portları",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",

@@ -559,7 +559,7 @@ def test_icmp_flood_detection():
     packets = [
         PacketInfo(
             id=i,
-            epoch_time=1000.0 + i * 0.05,
+            epoch_time=1000.0 + i * 0.01,
             src_ip="10.0.0.5",
             dst_ip="10.0.0.10",
             is_ipv6=False,
@@ -571,14 +571,14 @@ def test_icmp_flood_detection():
             dst_port=None,
             tcp_flags=None,
         )
-        for i in range(105)
+        for i in range(405)
     ]
     detector = ThreatDetector()
     findings = detector.detect(packets)
 
     icmp_findings = [f for f in findings if f.rule_id == "SEC-ICMP-FLOOD-001"]
     assert len(icmp_findings) == 1
-    assert icmp_findings[0].evidence["packet_count"] >= 100
+    assert icmp_findings[0].evidence["packet_count"] >= 400
 
 
 def test_dns_tunneling_detection():

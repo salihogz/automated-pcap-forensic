@@ -70,6 +70,10 @@ class HeaderFields(NamedTuple):
     tcp_flags: str | None
     dns: DnsFields | None = None
     icmp_type: int | None = None
+    # Taşıma yükünün pakette başladığı ve bittiği yer; dolgu baytları dışarıda kalır.
+    payload_start: int = 0
+    payload_end: int = 0
+    transport_start: int = 0
 
 
 @lru_cache(maxsize=65536)
@@ -212,9 +216,15 @@ class HeaderReader:
             dst_port,
             flags,
             dns,
+            None,
+            transport + (header_length if protocol == _TCP_NUMBER else _UDP_HEADER),
+            transport + available,
+            transport,
         )
 
 
+# Bir bağlantının bütün paketleri aynı port çiftini taşır.
+@lru_cache(maxsize=65536)
 def application_from_ports(
     src_port: int | None, dst_port: int | None, transport_protocol: str | None
 ) -> str | None:

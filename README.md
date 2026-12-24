@@ -225,9 +225,16 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 | `SEC-HOST-SWEEP-001` | Horizontal scanning: one source trying the same port on many hosts that never answer (worm spread, network discovery) |
 | `SEC-SYN-FLOOD-001` | Volumetric TCP SYN flood against a single service (grouped by target, since flood sources are usually spoofed) |
 | `SEC-UDP-FLOOD-001` | UDP flooding: heavy traffic to one host that goes *unanswered* (under 2% replies), whatever the port or source — MEDIUM |
-| `SEC-ICMP-FLOOD-001` | ICMP / ICMPv6 flooding (solicited echo replies are not blamed on the victim) |
+| `SEC-ICMP-FLOOD-001` | ICMP / ICMPv6 flooding, from 400 packets in 10 seconds (echo replies and error messages the target caused itself are not counted) |
 | `SEC-FAILED-TCP-001` | Bursts of TCP SYNs that were never answered by a SYN-ACK (RST-refused connections count as failed) |
-| `SEC-LOGIN-BURST-001` | Many *accepted* connections from one host to a login service (FTP, SSH, Telnet, MSSQL, MySQL, RDP, VNC) in 5 minutes: possible password guessing — MEDIUM |
+| `SEC-LOGIN-BURST-001` | Many *accepted* connections from one host to a login service (FTP, SSH, Telnet, MSSQL, MySQL, RDP, VNC) in 5 minutes, or 5 short SSH attempts within a minute: possible password guessing — MEDIUM |
+| `SEC-LOGIN-SPRAY-001` | Short logins to one service from 15 or more different sources: a password list split over many addresses — MEDIUM |
+| `SEC-LATERAL-001` | One internal host *connecting* to 10 or more internal hosts over SMB, RDP or WinRM within 5 minutes — MEDIUM |
+| `SEC-EXPOSED-DB-001` | An internal database answering a connection from the internet — HIGH |
+| `SEC-EXPOSED-REMOTE-001` | Two-way RDP, SMB, VNC or WinRM traffic with an address on the internet — MEDIUM |
+| `SEC-AMPLIFICATION-001` | Large UDP replies nobody asked for, from 10 or more servers (DNS, NTP, SNMP, memcached...) — HIGH |
+| `SEC-TCP-FLOOD-001` | ACK, RST or SYN-ACK packets that belong to no connection, piled on one host — HIGH |
+| `SEC-SLOWLORIS-001` | One source holding 50 or more nearly idle connections to a web server — MEDIUM |
 | `SEC-BEACON-001` | Connections to the same public service at regular intervals, as malware does to reach its controller — LOW, because updaters and analytics do it too (INFO for a short list of known ones) |
 | `SEC-SPAM-001` | One host trying many different outside mail servers on port 25 within 5 minutes, connected or not — MEDIUM, because a real mail server does the same |
 | `SEC-STEALTH-SCAN-001` | FIN, NULL or XMAS packets to many ports of one host — HIGH, and the finding names the method |
@@ -239,6 +246,7 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 | `SEC-DGA-001` | Algorithmically generated (DGA) registrable domains — MEDIUM, HIGH from 3 distinct names |
 | `SEC-DGA-002` | Random-looking *sub*domains (INFO, no effect on the risk score; normal for CDNs and cloud services) |
 | `SEC-EXFIL-001` | Large outbound data transfers to public IPs (for IPv6 the direction is inferred from who opened the flow, reported as HIGH) |
+| `SEC-SLOW-EXFIL-001` | The same volume spread over up to 6 hours, almost entirely one-way — MEDIUM |
 | `SEC-INTEL-001` | Traffic with an IP that threat-intel providers call malicious |
 
 All thresholds and time windows are defined in `config.py`, which is the single source of truth for tunable values. Every report lists the values it was produced with.
@@ -259,6 +267,7 @@ All thresholds and time windows are defined in `config.py`, which is the single 
 Automated-PCAP-Forensic/
 ├── modules/                 # analysis, parser, statistics, threat_detector, threat_intel, models, fast_headers, fast_dns
 │   │                        # risk, integrity, intel_consensus, intel_findings, presentation, charts, reporter
+│   ├── app_layer/           # HTTP, TLS, ARP, DHCP, LLMNR/NBNS readers (metadata only, secrets masked)
 │   ├── rules/               # detection rules by family + shared helpers (RULES list)
 │   └── exporters/           # JSON / CSV / PDF export formats (shared ExportPayload)
 ├── templates/               # report.html.j2 (Jinja2 view layer)
@@ -322,13 +331,13 @@ Every capability the project set out to build is implemented, tested and running
 - CSV Export
 - PDF Export
 - Docker Support
-- Test suite (809 tests, 97% coverage)
+- Test suite (1494 tests, 98% coverage)
 - Environment-based Configuration
 - Comprehensive Error Handling
 
 ### Remaining
 
-- **Additional detection rules** — open-ended by nature; a rule set is never "finished". The 20 shipped rules are a baseline, and the architecture (a threshold pair in `config.py` + a `detect_*` function listed in `modules/rules/__init__.py`) lets a new rule land without touching the existing ones.
+- **Additional detection rules** — open-ended by nature; a rule set is never "finished". The 28 shipped rules are a baseline, and the architecture (a threshold pair in `config.py` + a `detect_*` function listed in `modules/rules/__init__.py`) lets a new rule land without touching the existing ones.
 - **Chunked processing for very large captures** — deliberately deferred, because getting the window overlap or deduplication wrong produces *silent false negatives*, the worst failure mode a forensic tool can have. See [Known Limitation](#memory-on-very-large-captures); analysis is never refused, only warned about.
 
 ---
@@ -346,7 +355,7 @@ pip-audit                                           # dependency vulnerability s
 
 Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency vulnerability scan (`pip-audit`, covering transitive dependencies) and the test suite on every push.
 
-**Current status:** 809 / 809 tests passing · **97%** total coverage (branch coverage enabled)
+**Current status:** 1490 / 1494 tests passing · **98%** total coverage (branch coverage enabled)
 
 | Module | Coverage |
 | --- | --- |
@@ -404,25 +413,31 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
   | 3 CTU-Normal captures | no finding above LOW; one LOW beacon, Firefox's connectivity check |
   | CTU-13 scenario 12 (NSIS, peer-to-peer) | missed when first measured. `SEC-P2P-001` was then written using this capture and reports all three infected hosts, so it no longer counts as independent evidence |
   | Public SSH guessing, 128 connections | reported |
-  | Public SSH guessing, 8 connections | login rule silent; the port scan in the same capture is reported |
+  | Public SSH guessing, 8 connections | missed when first measured; the SSH part of the rule was then adjusted on this capture and reports it |
   | Public SSH compromise, one login with a valid password | no finding; a single successful login looks ordinary |
   | Hydra against local FTP, Telnet and MySQL servers | reported in 3 of 3 |
-  | Hydra against a local SSH server, 60 passwords | **missed**: SSH allows several guesses per connection, so this took only 14 |
-- **The five newest rules were measured on few captures.** None of them fired on the 13 normal captures. These captures were not used for tuning:
+  | Hydra against a local SSH server, 60 passwords | missed when first measured (only 14 connections); reported since the same adjustment |
+- **The 13 newest rules were measured on few captures.** The 13 normal captures trigger none of them. These captures were kept aside, and no threshold was changed after measuring them (the `mtr` false alarm below was fixed later, in an older rule):
 
   | Capture | Result |
   | --- | --- |
-  | nmap FIN, FIN over IPv6, NULL and XMAS scans (lab, target answers) | reported in 4 of 4, method named correctly |
-  | nmap SYN scan (lab) | stealth rule silent, as intended; the ordinary scan rules report it |
-  | nmap ping sweep of 256 hosts | reported |
-  | nmap ping sweep of 16 hosts | **missed**: below the threshold of 20 hosts |
-  | Short Zoom and BitTorrent captures | no finding |
+  | Sality and Kelihos botnets (CTU, public) | P2P rule and spam rule report them |
+  | DNS RRSIG, memcached, NTP and CLDAP reflection (real attacks, public) | reported in 2 of 2 captures |
+  | IKE/NAT-T reflection on port 4500 (real attack, public) | reflection rule **missed** it, the port is not on its list; the UDP flood rule reports it |
+  | nmap FIN, FIN over IPv6, NULL and XMAS scans (lab) | reported in 4 of 4, method named correctly |
+  | nmap ping sweep of 256 hosts / 16 hosts (lab) | reported / **missed**, below the threshold of 20 |
+  | ptunnel ICMP tunnel, slowhttptest (lab) | reported |
+  | SMB and RDP spread to 25 hosts, SSH guessing from 50 sources, outside access to MongoDB and SMB (lab) | reported |
+  | 160 MB upload stretched to 52 minutes (lab, timestamps edited) | reported |
+  | RST flood over a single connection to a silent target (lab) | **missed**, by design: a one-way capture of a download looks the same. The TCP flood rule therefore has no independent success yet; it reports the two captures it was tuned on |
+  | Two public slow-HTTP samples with 1 and 4 connections | **no finding**, far below the threshold of 50 concurrent connections |
+  | Two normal BitTorrent captures, short Zoom and uTP captures | no finding |
 
-  Spam, P2P and ICMP tunnelling have no independent *attack* capture yet; the tunnel threshold rests on a single capture.
-- **What the newest rules miss or confuse.** A legitimate mail server or monitoring host triggers the spam or ping rule; the normal captures contain neither, so that error rate is unknown. The P2P rule misses botnets that use TCP or one fixed port. The ICMP rule misses tunnels whose replies copy the request size or keep a constant size, and captures showing only one direction. The spam rule stayed silent on one slow CTU-13 bot (6 servers in 5 minutes).
+- **What the newest rules confuse or miss.** A busy mail server (60 servers in 4 minutes) triggers the spam rule, and a monitoring host that pings 40 machines triggers the ping rule. Management and backup servers look like lateral movement, and backups look like slow exfiltration; the findings say so. The normal captures contain no inbound connection from the internet to a private address, so the false alarm rate of the two exposed-service rules is unknown. Networks that use public addresses internally are not covered by those two. Slowloris over HTTPS or from many sources, reflection from fewer than 10 servers, P2P botnets on TCP or one fixed port, and ICMP tunnels with constant-size replies are missed.
+- **Reflection can also be blamed on the reflectors.** In one DNS reflection capture `SEC-PORT-SCAN-001` reports the abused DNS servers as port scanners, next to the correct reflection finding.
 - **UDP flood detection relies on missing replies.** One-way streams (IP cameras, log collectors) and captures that see only one direction can look the same, hence MEDIUM; a flood whose target answers is not reported.
 - **Regular connections are not proof of malware.** `SEC-BEACON-001` also matches updaters and analytics; only those listed in `BEACON_KNOWN_SERVICES` drop to INFO. It misses malware that randomises its timing, keeps one connection open, uses UDP or DNS, or connects fewer than 10 times during the capture.
-- **Login bursts show attempts, not outcomes.** The rule counts connections, not passwords; whether one was tried or accepted is not visible. Short password lists over SSH and guessing spread over many sources stay below the threshold. MSSQL and VNC are untested.
+- **Login bursts show attempts, not outcomes.** The rule counts connections, not passwords; whether one was tried or accepted is not visible. The SSH limit for short lists (1,500 to 3,200 bytes sent per connection) is narrow, so a tool with post-quantum key exchange can slip past it. MSSQL and VNC are untested.
 - **Encrypted traffic is not decrypted**; rules work on metadata, timing and volume.
 - **Tunnels (GRE, IP-in-IP)** are reported by their outer addresses; inner connections are not analysed separately.
 - **IPv6 direction is inferred.** Without NAT, "inside" cannot be read from the address, so IPv6 exfiltration is reported as HIGH rather than CRITICAL.

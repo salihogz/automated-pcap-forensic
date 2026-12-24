@@ -37,7 +37,7 @@ def test_analyze_returns_everything_without_printing_or_writing(tmp_path, monkey
 
     result = analysis.analyze(DEMO_CAPTURE)
 
-    assert len(result.packets) == result.statistics.total_packets == 400
+    assert len(result.packets) == result.statistics.total_packets == 850
     assert {"SEC-PORT-SCAN-001", "SEC-DNS-TUNNEL-001"} <= {f.rule_id for f in result.findings}
     assert set(result.threat_intel) == {str(call.args[0]) for call in provider.query.call_args_list}
     assert result.duration_seconds > 0
