@@ -22,6 +22,7 @@ import pytest
 
 import config
 import main as main_module
+from modules import analysis
 from modules.exporters import ExportError, ExportPayload
 from modules.models import GeneralStatistics, ThreatFinding, ThreatSeverity
 
@@ -40,7 +41,7 @@ from modules.models import GeneralStatistics, ThreatFinding, ThreatSeverity
     ],
 )
 def test_is_public_ip_accepts_globally_routable_addresses(ip: str):
-    assert main_module._is_public_ip(ip) is True
+    assert analysis._is_public_ip(ip) is True
 
 
 @pytest.mark.parametrize(
@@ -67,13 +68,13 @@ def test_is_public_ip_rejects_private_and_reserved_addresses(ip: str):
     adresleri HTTP 400 ile reddediyor, bazıları ise "veri yok" durumunu
     raporda "temiz" gibi okunabilecek bir sonuca çeviriyor.
     """
-    assert main_module._is_public_ip(ip) is False
+    assert analysis._is_public_ip(ip) is False
 
 
 @pytest.mark.parametrize("value", ["", "not-an-ip", "999.999.999.999", "10.0.0", "::gg"])
 def test_is_public_ip_returns_false_for_unparseable_values(value: str):
     """Bozuk bir IP metni istisna fırlatmamalı, sadece sorgu dışı kalmalı."""
-    assert main_module._is_public_ip(value) is False
+    assert analysis._is_public_ip(value) is False
 
 
 # ======================================================================
@@ -218,13 +219,13 @@ class _PipelinePatches:
         detector.detect.return_value = self.findings
 
         patches = [
-            patch.object(main_module, "PCAPParser", return_value=parser),
-            patch.object(main_module, "build_general_statistics", return_value=_empty_stats()),
-            patch.object(main_module, "ThreatDetector", return_value=detector),
+            patch.object(analysis, "PCAPParser", return_value=parser),
+            patch.object(analysis, "build_general_statistics", return_value=_empty_stats()),
+            patch.object(analysis, "ThreatDetector", return_value=detector),
             patch.object(main_module, "Reporter", return_value=self.reporter),
-            patch.object(main_module, "build_default_session", return_value=MagicMock()),
-            patch.object(main_module, "build_default_providers", return_value=[]),
-            patch.object(main_module, "ThreatIntelService", return_value=self.service),
+            patch.object(analysis, "build_default_session", return_value=MagicMock()),
+            patch.object(analysis, "build_default_providers", return_value=[]),
+            patch.object(analysis, "ThreatIntelService", return_value=self.service),
         ]
         for p in patches:
             p.start()
@@ -324,7 +325,7 @@ def test_main_returns_one_on_expected_pipeline_errors(tmp_path: Path, monkeypatc
         failing = MagicMock()
         failing.parse.side_effect = exc
         with (
-            patch.object(main_module, "PCAPParser", return_value=failing),
+            patch.object(analysis, "PCAPParser", return_value=failing),
             patch.object(main_module, "logger") as mock_logger,
         ):
             exit_code = main_module.main()
@@ -348,7 +349,7 @@ def test_main_returns_one_and_logs_traceback_on_unexpected_error(tmp_path: Path,
         broken = MagicMock()
         broken.parse.side_effect = TypeError("beklenmeyen")
         with (
-            patch.object(main_module, "PCAPParser", return_value=broken),
+            patch.object(analysis, "PCAPParser", return_value=broken),
             patch.object(main_module, "logger") as mock_logger,
         ):
             exit_code = main_module.main()
@@ -554,7 +555,7 @@ def test_main_end_to_end_on_demo_capture(tmp_path: Path, monkeypatch):
     unconfigured_provider = MagicMock()
     unconfigured_provider.name = "FakeProvider"
     unconfigured_provider.is_configured.return_value = False
-    monkeypatch.setattr(main_module, "build_default_providers", lambda _session: [unconfigured_provider])
+    monkeypatch.setattr(analysis, "build_default_providers", lambda _session: [unconfigured_provider])
 
     exit_code = main_module.main()
 
@@ -678,7 +679,7 @@ def test_hostile_capture_produces_all_outputs_without_active_payloads(tmp_path: 
     unconfigured = MagicMock()
     unconfigured.name = "FakeProvider"
     unconfigured.is_configured.return_value = False
-    monkeypatch.setattr(main_module, "build_default_providers", lambda _s: [unconfigured])
+    monkeypatch.setattr(analysis, "build_default_providers", lambda _s: [unconfigured])
 
     exit_code = main_module.main()
     assert exit_code == 0, "düşmanca girdi aracı çökertmemeli"
@@ -726,7 +727,7 @@ def test_no_intel_flag_sends_nothing_to_providers(tmp_path: Path, monkeypatch):
     provider.name = "FakeProvider"
     provider.is_configured.return_value = True
     provider.query.return_value = None
-    monkeypatch.setattr(main_module, "build_default_providers", lambda _s: [provider])
+    monkeypatch.setattr(analysis, "build_default_providers", lambda _s: [provider])
     monkeypatch.setattr(config, "LOGS_DIR", tmp_path)
     monkeypatch.setattr(config, "REPORTS_DIR", tmp_path / "reports")
 

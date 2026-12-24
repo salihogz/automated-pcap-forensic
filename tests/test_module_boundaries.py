@@ -45,6 +45,13 @@ def test_calculation_modules_do_not_load_rendering_libraries(name: str):
     assert "modules.charts" not in _imports(MODULES_DIR / f"{name}.py")
 
 
+def test_analysis_is_usable_without_cli_or_output_layers():
+    """Arayüz ve canlı analiz akışı `main` ya da rapor katmanı olmadan çağırabilmeli."""
+    imported = _imports(MODULES_DIR / "analysis.py")
+
+    assert not imported & {"main", "argparse", "modules.reporter", "modules.exporters", "modules.charts"}
+
+
 RULE_FILES = sorted(
     path for path in (MODULES_DIR / "rules").glob("*.py")
     if any(
