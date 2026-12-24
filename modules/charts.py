@@ -321,6 +321,9 @@ class ChartBuilder:
         ax.barh(labels, values, color="#2563eb")
         ax.set_title(title)
         ax.set_xlabel(xlabel)
+        if value_formatter:
+            # Biçimlenmezse büyük baytlar "1e7" çarpanıyla yazılır.
+            ax.xaxis.set_major_formatter(lambda value, _position: value_formatter(value))
         fig.tight_layout()
 
         fmt = value_formatter or (lambda v: f"{v:,}")

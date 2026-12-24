@@ -250,3 +250,45 @@ def test_every_rule_evidence_key_has_a_report_label():
     assert len({f.rule_id for f in findings}) == 11
     missing = {key for f in findings for key in f.evidence} - set(presentation._EVIDENCE_LABELS)
     assert missing == set()
+
+
+# --- Etiketli gerçek kayıtlarda (CTU, DNS tünel seti) görülen yanlış alarmlar ---
+
+
+def test_binary_data_on_port_53_is_not_a_generated_domain():
+    garbage = [
+        "\x02vsg\x1aj;\\x87\\x92\\x9e",
+        "9_\x17\\xda5\\xdb\\xcdx'\x18\x7f\\xac.\\x9b\x07\\x9f<",
+        "\\xc3qz.\\xe7cl6lp\\xe3d",
+        "grsm-57f376241d",  # noktasız yerel bilgisayar adı
+    ]
+    real = ["qoxggzj07tn8xhvemlzhncezfo0.stream", "lxtn0tttihy7lfixo1u12pi.bid", "bard8dg33cesoadoup3p.download"]
+
+    assert _findings([_dns(i, n) for i, n in enumerate(garbage)], "SEC-DGA-001") == []
+
+    [finding] = _findings([_dns(i, n) for i, n in enumerate(garbage + real)], "SEC-DGA-001")
+    assert [entry["domain"] for entry in finding.evidence["domains"]] == real
+    assert finding.severity is ThreatSeverity.HIGH
+
+
+def _syn(offset, host, answered_at=None):
+    sport = 50000 + int(offset * 10)
+    packets = [_packet(offset, dst=host, sport=sport, dport=443, tcp_flags="S")]
+    if answered_at is not None:
+        packets.append(_packet(answered_at, src=host, dst=CLIENT, sport=443, dport=sport, tcp_flags="SA"))
+    return packets
+
+
+def test_short_internet_outage_is_not_a_host_sweep():
+    """Kesinti sırasında yanıtsız kalan, sonra yanıt veren sunucular tarama değildir."""
+    hosts = [f"203.0.113.{i}" for i in range(34)]
+    outage = [p for i, host in enumerate(hosts) for p in _syn(i * 0.1, host, answered_at=i * 0.1 + 15)]
+    assert _findings(outage, "SEC-HOST-SWEEP-001") == []
+
+
+def test_sweep_that_finds_a_few_live_hosts_is_still_reported():
+    dead = [p for i in range(20) for p in _syn(i, f"203.0.113.{i}")]
+    live = [p for i in range(20, 25) for p in _syn(i, f"203.0.113.{i}", answered_at=i + 0.1)]
+
+    [finding] = _findings(dead + live, "SEC-HOST-SWEEP-001")
+    assert finding.evidence["distinct_host_count"] == 20

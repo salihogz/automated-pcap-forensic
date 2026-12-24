@@ -20,6 +20,9 @@ _RARE_CONSONANTS = frozenset("jqxzvw")
 # kötüye kullanıldığını gösterebilir ve muaf TUTULMAZ.
 _REVERSE_LABEL = re.compile(r"^(?:\d{1,3}(?:[-/]\d{1,3})?|[0-9a-f]|_[a-z-]{1,15}|[a-z]{1,2})$")
 
+# Uluslararası adlar DNS'te punycode (xn--) ile, yani yine bu karakterlerle taşınır.
+_REGISTRABLE_NAME = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
+
 
 def shannon_entropy(text: str) -> float:
     """Verilen metnin Shannon entropisini hesaplar."""
@@ -83,6 +86,17 @@ def is_infrastructure_name(name: str) -> bool:
 def dns_client(packet: PacketInfo) -> str | None:
     """Sorguyu yapan istemci: yanıt paketinde kaynak değil HEDEF adrestir."""
     return packet.dst_ip if packet.dns_is_response else packet.src_ip
+
+
+def is_registrable_name(name: str) -> bool:
+    """Ad, bir kayıt kuruluşundan alınabilecek biçimde mi (harf, rakam, tire)?
+
+    53. porttan DNS olmayan veri geçtiğinde ikili çöp alan adı gibi okunur.
+    Gerçek bir DNS kaydında 149 böyle "ad" yüzünden HIGH önemde DGA bulgusu
+    çıkıyordu. Noktasız adlar (yerel bilgisayar adı: "grsm-57f376241d") da elenir.
+    Zararlı yazılım yalnızca kaydedilebilir adları kullanabilir.
+    """
+    return _REGISTRABLE_NAME.fullmatch(name) is not None
 
 
 def looks_generated(label: str) -> bool:

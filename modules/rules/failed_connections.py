@@ -94,6 +94,9 @@ def detect_host_sweep(ctx: DetectionContext) -> list[ThreatFinding]:
 
     Yalnızca YANITSIZ denemeler sayılır: bir tarayıcı da bir dakikada
     onlarca hosta :443 açar, ama onların neredeyse tamamı yanıt verir.
+    Aynı istemciye kaydın başka bir anında yanıt vermiş host da sayılmaz:
+    interneti 15 sn kesilen bir tarayıcının 34 yanıtsız sunucusu (CTU-Normal-28)
+    tarama görünüyordu; tarayıcının denediği adreslerin çoğu ise hiç yanıt vermez.
     """
     logger.info("Host Sweep kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []
@@ -102,7 +105,8 @@ def detect_host_sweep(ctx: DetectionContext) -> list[ThreatFinding]:
 
     buckets: dict[tuple[str, int], list[PacketInfo]] = defaultdict(list)
     for pkt in ctx.failed_syns:
-        buckets[(pkt.src_ip, pkt.dst_port)].append(pkt)  # type: ignore[index]
+        if (pkt.src_ip, pkt.dst_ip, pkt.dst_port) not in ctx.answered_services:
+            buckets[(pkt.src_ip, pkt.dst_port)].append(pkt)  # type: ignore[index]
 
     for (src_ip, dst_port), syns in buckets.items():
         sorted_pkts = sorted(syns, key=lambda p: p.epoch_time)

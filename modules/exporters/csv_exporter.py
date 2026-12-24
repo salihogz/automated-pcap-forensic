@@ -183,7 +183,14 @@ class CSVExporter(Exporter):
             self._write_csv(
                 self._target_path(payload, output_dir, "_statistics.csv"),
                 _STATISTICS_HEADER,
-                self._detail_rows(payload.details) + self._statistics_rows(payload.statistics),
+                # Dosya adındaki kısa özet yeniden adlandırınca kaybolur; delilin
+                # tam özeti tablonun içinde de bulunmalı.
+                [
+                    ("source", "file_name", payload.source_file.name),
+                    ("source", "sha256", payload.sha256 or ""),
+                    *self._detail_rows(payload.details),
+                    *self._statistics_rows(payload.statistics),
+                ],
             ),
         ]
 
