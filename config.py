@@ -216,7 +216,7 @@ LATERAL_HOST_THRESHOLD: int = 10
 LATERAL_PORTS: tuple[int, ...] = (139, 445, 3389, 5985, 5986)
 
 # --------------------------------------------------------------------
-# Threat Detection: Kısa oturum denemesi
+# Threat Detection: Kısa ve dağıtık oturum denemesi
 # --------------------------------------------------------------------
 # Ölçülen parola denemelerinde SSH bağlantısı en çok 19, Telnet 15 saniye sürdü;
 # kalabalık bir SSH sunucusunun olağan oturumları 23-58 saniyeydi.
@@ -230,6 +230,13 @@ SSH_BURST_TIME_WINDOW_SECONDS: int = 60
 SSH_BURST_CONNECTION_THRESHOLD: int = 5
 SSH_ATTEMPT_MIN_SENT_BYTES: int = 1500
 SSH_ATTEMPT_MAX_SENT_BYTES: int = 3200
+# Dağıtık deneme: laboratuvar kaydında 40 kaynak üçer kez denedi. Öbür kayıtlarda
+# kısa bağlantı kuran en çok 1 kaynak, olağan kalabalık sunucuda 12 istemci vardı.
+LOGIN_SPRAY_SOURCE_THRESHOLD: int = 15
+# RDP denemeleri 5963 bayta kadar gönderdi. SSH'ta sınır daha düşüktür: güncel bir
+# istemcinin başarılı kısa oturumu (ör. git) yaklaşık 4900 bayttan başlar.
+LOGIN_SPRAY_MAX_SENT_BYTES: int = 6000
+LOGIN_SPRAY_SSH_MAX_SENT_BYTES: int = 4500
 
 # --------------------------------------------------------------------
 # Threat Detection: DNS tüneli
@@ -533,6 +540,9 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "SSH_BURST_TIME_WINDOW_SECONDS": "Kısa SSH denemesi: zaman penceresi (sn)",
     "SSH_ATTEMPT_MIN_SENT_BYTES": "Kısa SSH denemesi: en az giden bayt",
     "SSH_ATTEMPT_MAX_SENT_BYTES": "Kısa SSH denemesi: en çok giden bayt",
+    "LOGIN_SPRAY_SOURCE_THRESHOLD": "Dağıtık oturum denemesi: farklı kaynak sayısı",
+    "LOGIN_SPRAY_MAX_SENT_BYTES": "Dağıtık oturum denemesi: en çok giden bayt",
+    "LOGIN_SPRAY_SSH_MAX_SENT_BYTES": "Dağıtık oturum denemesi: SSH'ta en çok giden bayt",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",

@@ -1,5 +1,5 @@
 # modules/rules/logins.py
-"""Yoğun oturum denemesi kuralı: SEC-LOGIN-BURST-001."""
+"""Oturum denemesi kuralları: SEC-LOGIN-BURST-001 ve SEC-LOGIN-SPRAY-001."""
 import logging
 from collections import defaultdict
 from collections.abc import Iterator
@@ -10,7 +10,7 @@ import config
 from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.flows import Flow
-from modules.rules.windows import slide_count_windows
+from modules.rules.windows import slide_count_windows, slide_distinct_windows
 
 logger = logging.getLogger(__name__)
 
@@ -110,4 +110,65 @@ def detect_login_bursts(ctx: DetectionContext) -> list[ThreatFinding]:
             )
 
     logger.info("Yoğun oturum denemesi kuralı tamamlandı. %d bulgu üretildi.", len(findings))
+    return findings
+
+
+def detect_distributed_logins(ctx: DetectionContext) -> list[ThreatFinding]:
+    """Tek servise çok sayıda farklı kaynaktan gelen kısa oturum denemelerini tespit eder.
+
+    SEC-LOGIN-BURST-001'den FARKI: o kural kaynak başına sayar; parola listesini
+    onlarca adrese bölen saldırgan her birinde eşiğin altında kalır.
+
+    Kalabalık bir sunucuyu ayıran, oturumların uzun ya da veri taşıyor olmasıdır.
+    Çok istemcili bir veritabanı ya da FTP sunucusu yine de aynı izi bırakabilir;
+    bu yüzden önem MEDIUM'dur ve metin kesin konuşmaz.
+    """
+    logger.info("Dağıtık oturum denemesi kuralı çalıştırılıyor...")
+    findings: list[ThreatFinding] = []
+    time_window = config.LOGIN_BURST_TIME_WINDOW_SECONDS
+
+    services: dict[tuple[str, int], list[Flow]] = defaultdict(list)
+    for (_, dst_ip, dst_port), flows in _collect_login_flows(ctx).items():
+        # Tek başına yoğun deneyen kaynak SEC-LOGIN-BURST-001'de zaten yazıyor.
+        if any(_find_bursts(dst_port, flows)):
+            continue
+        limit = config.LOGIN_SPRAY_SSH_MAX_SENT_BYTES if dst_port == _SSH_PORT else config.LOGIN_SPRAY_MAX_SENT_BYTES
+        services[dst_ip, dst_port].extend(flow for flow in flows if _is_brief(flow, limit))
+
+    for (dst_ip, dst_port), attempts in services.items():
+        attempts.sort(key=lambda flow: flow.first_seen)
+        for left, right, sources in slide_distinct_windows(
+            attempts, time_window, config.LOGIN_SPRAY_SOURCE_THRESHOLD, lambda flow: flow.src_ip
+        ):
+            window = attempts[left:right]
+            service = _SERVICE_NAMES.get(dst_port, "oturum")
+            findings.append(
+                ThreatFinding(
+                    rule_id="SEC-LOGIN-SPRAY-001",
+                    title="Dağıtık Oturum Açma Denemesi Tespiti",
+                    severity=ThreatSeverity.MEDIUM,
+                    description=(
+                        f"{dst_ip} adresindeki {service} servisine (port {dst_port}) {time_window} saniye içinde "
+                        f"{len(sources)} farklı kaynaktan {len(window)} kısa bağlantı kuruldu. Birçok adrese bölünmüş "
+                        "bir parola denemesi olabilir; çok istemcili bir sunucuda kısa oturumlar da aynı izi bırakır."
+                    ),
+                    evidence={
+                        "distinct_source_count": len(sources),
+                        "connection_count": len(window),
+                        "target_port": dst_port,
+                        "time_window_seconds": time_window,
+                        "median_duration_seconds": round(median(flow.duration for flow in window), 1),
+                        "median_sent_bytes": round(median(flow.sent_bytes for flow in window)),
+                        "median_received_bytes": round(median(flow.received_bytes for flow in window)),
+                        "first_seen_epoch": window[0].first_seen,
+                        "last_seen_epoch": window[-1].first_seen,
+                        "sampled_sources": sorted(str(ip) for ip in sources)[:10],
+                    },
+                    source="VARIOUS",
+                    destination=dst_ip,
+                    timestamp=window[0].first_seen,
+                )
+            )
+
+    logger.info("Dağıtık oturum denemesi kuralı tamamlandı. %d bulgu üretildi.", len(findings))
     return findings

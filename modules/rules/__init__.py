@@ -19,7 +19,7 @@ from modules.rules.failed_connections import detect_failed_tcp_connections, dete
 from modules.rules.floods import detect_icmp_flood, detect_syn_flood, detect_udp_flood
 from modules.rules.icmp_tunnel import detect_icmp_tunnel
 from modules.rules.lateral import detect_lateral_movement
-from modules.rules.logins import detect_login_bursts
+from modules.rules.logins import detect_distributed_logins, detect_login_bursts
 from modules.rules.peer_to_peer import detect_peer_to_peer
 from modules.rules.port_scans import detect_port_scan, detect_syn_scan
 from modules.rules.recon import detect_ping_sweep, detect_stealth_scan
@@ -49,4 +49,5 @@ RULES: Final[tuple[Rule, ...]] = (
     detect_peer_to_peer,
     detect_icmp_tunnel,
     detect_lateral_movement,
+    detect_distributed_logins,
 )
