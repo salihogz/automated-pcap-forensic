@@ -67,6 +67,7 @@ _EVIDENCE_LABELS: Final[dict[str, str]] = {
     "threshold_bytes": "Eşik (Byte)",
     "total_long_domains": "Uzun Alan Adı Sayısı",
     "total_dga_domains": "DGA Şüpheli Alan Adı Sayısı",
+    "unanswered_host_count": "Yanıtsız Host Sayısı",
     "domains": "Alan Adları",
     "tekrar_sayisi": "Tekrar Sayısı",
     # "İlk/Son Görülme" (yukarıda) son pencerenin kendi sınırlarıdır; aynı ad

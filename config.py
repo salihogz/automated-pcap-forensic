@@ -148,6 +148,21 @@ BEACON_KNOWN_SERVICES: tuple[str, ...] = (
     "connectivity-check.ubuntu.com",
 )
 
+# --------------------------------------------------------------------
+# Threat Detection: Eşler arası (P2P) trafik
+# --------------------------------------------------------------------
+# CTU-13 senaryo 12'deki (NSIS) üç bulaşmış makine 60 saniyede en çok 224-335
+# farklı dış adres aradı: 157-276 farklı port, adreslerin %35-56'sı yanıtsız.
+# Normal 13 kayıtta en yüksek değer 1, bütün diğer kayıtlarda 14 adresti.
+P2P_TIME_WINDOW_SECONDS: int = 60
+P2P_HOST_THRESHOLD: int = 100
+# Hep aynı portu kullanan botnet'ler bu yüzden kaçar; onları UDP taramasından
+# ve oyun sunucusu listesinden ayıran bir iz başlıklarda yoktur.
+P2P_PORT_THRESHOLD: int = 20
+P2P_MIN_UNANSWERED_RATIO: float = 0.10
+# DNS, NTP, QUIC: sıradan istemci de bunlarla çok sayıda adres arar.
+P2P_IGNORED_PORTS: tuple[int, ...] = (53, 123, 443)
+
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
 DNS_TUNNEL_QUERY_COUNT_THRESHOLD: int = 30
 # Alt alan adı bu uzunluktaysa veri taşıyor olabilir. Olağan alt alanlar
@@ -424,6 +439,11 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "BEACON_MIN_REGULAR_RATIO": "Düzenli bağlantı: en az düzenli aralık oranı",
     "BEACON_PARALLEL_SECONDS": "Düzenli bağlantı: paralel sayılma süresi (sn)",
     "BEACON_KNOWN_SERVICES": "Düzenli bağlantı: bilinen servisler (INFO)",
+    "P2P_HOST_THRESHOLD": "P2P: farklı dış adres sayısı",
+    "P2P_PORT_THRESHOLD": "P2P: farklı hedef port sayısı",
+    "P2P_MIN_UNANSWERED_RATIO": "P2P: en az yanıtsız adres oranı",
+    "P2P_TIME_WINDOW_SECONDS": "P2P: zaman penceresi (sn)",
+    "P2P_IGNORED_PORTS": "P2P: sayılmayan portlar",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",
