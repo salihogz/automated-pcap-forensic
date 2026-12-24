@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import ClassVar
@@ -263,11 +264,14 @@ class TestRiskSummaryAndChartBuilderUnits:
         def make_finding(severity: ThreatSeverity) -> ThreatFinding:
             return ThreatFinding("ID", "Title", severity, "", {}, "src", "dst", FIXED_TEST_NOW)
 
+        def make_findings(severity: ThreatSeverity, count: int) -> list[ThreatFinding]:
+            return [replace(make_finding(severity), source=f"src-{i}") for i in range(count)]
+
         # Score 0 -> TEMİZ
         assert risk.compute_risk_summary([]).risk_level == "TEMİZ"
 
         # Score 4 (4 x LOW = 4 pts) -> DÜŞÜK (Score >= 4)
-        summary_score_4 = risk.compute_risk_summary([make_finding(ThreatSeverity.LOW)] * 4)
+        summary_score_4 = risk.compute_risk_summary(make_findings(ThreatSeverity.LOW, 4))
         assert summary_score_4.risk_level == "DÜŞÜK"
 
         # Score 5 (1 x MEDIUM = 5 pts) -> ORTA (Score >= 5)
@@ -276,7 +280,7 @@ class TestRiskSummaryAndChartBuilderUnits:
 
         # Score 14 (2 x MEDIUM + 4 x LOW = 14 pts) -> ORTA (Score < 15)
         summary_score_14 = risk.compute_risk_summary(
-            [make_finding(ThreatSeverity.MEDIUM)] * 2 + [make_finding(ThreatSeverity.LOW)] * 4
+            make_findings(ThreatSeverity.MEDIUM, 2) + make_findings(ThreatSeverity.LOW, 4)
         )
         assert summary_score_14.risk_level == "ORTA"
 
@@ -286,9 +290,9 @@ class TestRiskSummaryAndChartBuilderUnits:
 
         # Score 29 (1 x HIGH + 2 x MEDIUM + 4 x LOW = 29 pts) -> YÜKSEK (Score < 30)
         summary_score_29 = risk.compute_risk_summary(
-            [make_finding(ThreatSeverity.HIGH)]
-            + [make_finding(ThreatSeverity.MEDIUM)] * 2
-            + [make_finding(ThreatSeverity.LOW)] * 4
+            make_findings(ThreatSeverity.HIGH, 1)
+            + make_findings(ThreatSeverity.MEDIUM, 2)
+            + make_findings(ThreatSeverity.LOW, 4)
         )
         assert summary_score_29.risk_level == "YÜKSEK"
 
@@ -298,15 +302,15 @@ class TestRiskSummaryAndChartBuilderUnits:
 
         # Score 59 -> KRİTİK
         summary_score_59 = risk.compute_risk_summary(
-            [make_finding(ThreatSeverity.CRITICAL)]
-            + [make_finding(ThreatSeverity.HIGH)]
-            + [make_finding(ThreatSeverity.MEDIUM)] * 2
-            + [make_finding(ThreatSeverity.LOW)] * 4
+            make_findings(ThreatSeverity.CRITICAL, 1)
+            + make_findings(ThreatSeverity.HIGH, 1)
+            + make_findings(ThreatSeverity.MEDIUM, 2)
+            + make_findings(ThreatSeverity.LOW, 4)
         )
         assert summary_score_59.risk_level == "KRİTİK"
 
         # Score 60+ -> KRİTİK
-        summary_score_60 = risk.compute_risk_summary([make_finding(ThreatSeverity.CRITICAL)] * 2)
+        summary_score_60 = risk.compute_risk_summary(make_findings(ThreatSeverity.CRITICAL, 2))
         assert summary_score_60.risk_level == "KRİTİK"
 
     def test_risk_score_is_unbounded_but_display_value_stays_in_range(self):
@@ -326,7 +330,10 @@ class TestRiskSummaryAndChartBuilderUnits:
         def make_finding(severity: ThreatSeverity) -> ThreatFinding:
             return ThreatFinding("ID", "Title", severity, "", {}, "src", "dst", FIXED_TEST_NOW)
 
-        summary = risk.compute_risk_summary([make_finding(ThreatSeverity.HIGH)] * 20)
+        def make_findings(severity: ThreatSeverity, count: int) -> list[ThreatFinding]:
+            return [replace(make_finding(severity), source=f"src-{i}") for i in range(count)]
+
+        summary = risk.compute_risk_summary(make_findings(ThreatSeverity.HIGH, 20))
         assert summary.risk_score == 300, "ham skor kırpılmamalı (eşik tablosu buna bağlı)"
         assert summary.risk_score_normalized == 100, "çubuk kapsayıcısını taşımamalı"
         assert summary.risk_level == "KRİTİK"

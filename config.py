@@ -137,6 +137,16 @@ BEACON_INTERVAL_TOLERANCE: float = 0.10
 BEACON_MIN_REGULAR_RATIO: float = 0.70
 # Bu süre içinde açılan bağlantılar aynı bağlanma anının parçası sayılır.
 BEACON_PARALLEL_SECONDS: int = 1
+# Zamanlayıcıyla bağlandığı bilinen güncelleme, ölçüm ve bağlantı denetimi
+# servisleri. Bulgu SİLİNMEZ, INFO'ya iner (risk skoruna girmez). Herkesin
+# içerik koyabildiği adlar (bulut depolama, google-analytics.com, github.com)
+# bilerek yoktur: zararlı yazılımlar onları yönetim kanalı olarak kullanır.
+BEACON_KNOWN_SERVICES: tuple[str, ...] = (
+    "windowsupdate.com", "update.microsoft.com", "events.data.microsoft.com",
+    "msftconnecttest.com", "msftncsi.com", "go-mpulse.net", "telemetry.mozilla.org",
+    "detectportal.firefox.com", "connectivitycheck.gstatic.com", "captive.apple.com",
+    "connectivity-check.ubuntu.com",
+)
 
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
 DNS_TUNNEL_QUERY_COUNT_THRESHOLD: int = 30
@@ -413,6 +423,7 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "BEACON_INTERVAL_TOLERANCE": "Düzenli bağlantı: aralık toleransı",
     "BEACON_MIN_REGULAR_RATIO": "Düzenli bağlantı: en az düzenli aralık oranı",
     "BEACON_PARALLEL_SECONDS": "Düzenli bağlantı: paralel sayılma süresi (sn)",
+    "BEACON_KNOWN_SERVICES": "Düzenli bağlantı: bilinen servisler (INFO)",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",

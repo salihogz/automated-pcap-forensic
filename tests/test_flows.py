@@ -251,7 +251,7 @@ def test_beacon_fires_exactly_at_the_threshold():
     assert (finding.source, finding.destination, finding.timestamp) == (CLIENT, OUTSIDE, T0)
     assert finding.severity is ThreatSeverity.LOW
     assert finding.evidence == {
-        "connection_count": BEACON_LIMIT, "target_port": 443, "median_interval_seconds": 60.0,
+        "connection_count": BEACON_LIMIT, "target_port": 443, "destination_names": [], "median_interval_seconds": 60.0,
         "regular_interval_ratio": 1.0, "median_duration_seconds": 0.4, "median_sent_bytes": 300,
         "median_received_bytes": 700, "first_seen_epoch": T0, "last_seen_epoch": T0 + (BEACON_LIMIT - 1) * 60,
     }
@@ -316,3 +316,51 @@ def test_other_services_do_not_mix_into_or_hide_a_beacon():
     findings = _findings(few + fast + irregular + _beacon(), "SEC-BEACON-001")
 
     assert [(f.destination, f.evidence["target_port"]) for f in findings] == [(OUTSIDE, 443)]
+
+
+def _answer(name: str, ip: str = OUTSIDE) -> PacketInfo:
+    return _udp(-1, "192.168.1.1", CLIENT, 53, 40000, application_protocol="DNS", dns_answers=((ip, name),))
+
+
+@pytest.mark.parametrize(
+    ("names", "severity"),
+    [
+        (["c.go-mpulse.net"], ThreatSeverity.INFO),
+        (["C.GO-MPULSE.NET.", "c.go-mpulse.net.cdn.cloudflare.net"], ThreatSeverity.INFO),
+        (["windowsupdate.com"], ThreatSeverity.INFO),
+        ([], ThreatSeverity.LOW),
+        (["finalcortex.com"], ThreatSeverity.LOW),
+        (["c.go-mpulse.net", "finalcortex.com"], ThreatSeverity.LOW),
+        (["fakewindowsupdate.com"], ThreatSeverity.LOW),
+        (["windowsupdate.com.evil.net"], ThreatSeverity.LOW),
+        (["evil.net.cdn.cloudflare.net"], ThreatSeverity.LOW),
+    ],
+)
+def test_known_service_is_informational_only_when_every_name_is_known(names, severity):
+    """Bulgu asla silinmez; benzer yazılan ya da aynı IP'yi paylaşan ad indirim almaz."""
+    [finding] = _findings([_answer(name) for name in names] + _beacon(), "SEC-BEACON-001")
+
+    assert finding.severity is severity
+    assert finding.evidence["destination_names"] == sorted({n.lower().rstrip(".") for n in names})
+    assert ("bilinen bir güncelleme" in finding.description) is (severity is ThreatSeverity.INFO)
+
+
+def test_name_of_another_address_does_not_excuse_a_beacon():
+    [finding] = _findings([_answer("windowsupdate.com", "8.8.8.8"), *_beacon()], "SEC-BEACON-001")
+
+    assert finding.severity is ThreatSeverity.LOW
+
+
+@pytest.mark.parametrize(
+    ("src", "dst", "reported"),
+    [
+        ("147.32.84.165", "147.32.84.171", False),
+        ("147.32.84.165", "147.32.85.171", True),
+        ("2a00:1450::1", "2a00:1450::2", False),
+        ("2a00:1450::1", "2a00:1450:0:1::2", True),
+        ("192.168.1.5", "2a00:1450::2", True),
+    ],
+)
+def test_target_in_the_same_network_is_not_a_beacon(src, dst, reported):
+    """Kampüs ağı içeride de genel adres kullanır; dosya sunucusu dış hedef değildir."""
+    assert bool(_findings(_beacon(src=src, dst=dst), "SEC-BEACON-001")) is reported

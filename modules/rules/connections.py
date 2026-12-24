@@ -30,6 +30,19 @@ def is_external_host(ip: str) -> bool:
     return address.is_global and not address.is_multicast
 
 
+def share_network(first_ip: str, second_ip: str) -> bool:
+    """İki adres aynı yerel ağda mı? (IPv4 /24, IPv6 /64)
+
+    Üniversite ve veri merkezi ağları içeride de genel adres kullanır; orada
+    `is_global` "dışarıda" demek değildir.
+    """
+    first, second = ipaddress.ip_address(first_ip), ipaddress.ip_address(second_ip)
+    if first.version != second.version:
+        return False
+    host_bits = 8 if first.version == 4 else 64
+    return int(first) >> host_bits == int(second) >> host_bits
+
+
 def is_valid_transport_packet(packet: PacketInfo) -> bool:
     """Taşıma katmanı tespiti (Port Scan vb.) için paketin uygunluğunu kontrol eder."""
     if packet.src_ip is None or packet.dst_ip is None:

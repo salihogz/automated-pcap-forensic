@@ -9,7 +9,7 @@ kusurdur.
 """
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 from modules.models import ThreatFinding, ThreatSeverity
 
@@ -149,11 +149,36 @@ class RiskSummary:
     risk_score_normalized: int
 
 
+# Aynı kural/kaynak/hedef altında AYRI olayları birbirinden ayıran kanıt alanları.
+_EVENT_EVIDENCE_KEYS: Final[tuple[str, ...]] = ("base_domain", "target_port")
+
+
+def event_key(finding: ThreatFinding) -> tuple[Any, ...]:
+    """Aynı olayın tekrarı sayılacak bulguların ortak anahtarı.
+
+    Yalnızca (kural, kaynak, hedef) kullanılırsa farklı olaylar birleşir ve
+    satır sadece sonuncunun kanıtını gösterir: aynı hostun :80 ve :443'üne
+    yapılan iki flood ya da iki ayrı alan adına kurulan DNS tünelinin biri
+    rapordan kayboluyordu. Önem de anahtardadır; aksi halde HIGH bir tekrar
+    CRITICAL olanın yerine geçebilirdi.
+    """
+    return (
+        finding.rule_id,
+        finding.source,
+        finding.destination,
+        finding.severity,
+        *(finding.evidence.get(key) for key in _EVENT_EVIDENCE_KEYS),
+    )
+
+
 def compute_risk_summary(findings: Sequence[ThreatFinding]) -> RiskSummary:
     """Ağırlıklı risk skorunu ve severity dağılımını hesaplar.
 
-    Algoritma: Tek geçişli toplama.
-        risk_score = sum(_SEVERITY_WEIGHT[f.severity] for f in findings)
+    AYNI OLAY SKORA BİR KEZ GİRER (bkz. `event_key`). Pencereli kurallar süren
+    bir saldırıda her pencere için ayrı bulgu üretir; hepsi toplanınca skor
+    saldırının ağırlığını değil SÜRESİNİ ölçüyordu: tek kaynaktan gelen, saatler
+    süren bir RDP denemesi 78 MEDIUM bulguyla 390 puan ederken tek pencerelik
+    bir CRITICAL veri sızdırma 30 puandı. Bulgu sayıları ham kalır.
 
     Karmaşıklık: O(M) zaman, O(1) ek alan (M = bulgu sayısı; severity
     anahtar sayısı sabittir). Neden bu yaklaşım doğru: bulgu sayısı
@@ -165,11 +190,10 @@ def compute_risk_summary(findings: Sequence[ThreatFinding]) -> RiskSummary:
     sözlüğüne bir satır eklemeyi gerektirir; OCP'ye uygundur).
     """
     severity_counts: dict[str, int] = {s.value: 0 for s in ThreatSeverity}
-    risk_score = 0
-
     for finding in findings:
         severity_counts[finding.severity.value] += 1
-        risk_score += _SEVERITY_WEIGHT[finding.severity]
+    distinct_events = {event_key(finding): finding.severity for finding in findings}
+    risk_score = sum(_SEVERITY_WEIGHT[severity] for severity in distinct_events.values())
 
     risk_level = _RISK_THRESHOLDS[0][1]
     risk_class = _RISK_THRESHOLDS[0][2]

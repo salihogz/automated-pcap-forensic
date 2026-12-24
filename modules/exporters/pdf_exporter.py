@@ -352,7 +352,7 @@ class PDFExporter(Exporter):
                     # Skor sınırsız bir ağırlıklı toplamdır (CRITICAL 30, HIGH 15,
                     # MEDIUM 5, LOW 1); 100'lük bir ölçek DEĞİLDİR. Belgede bu
                     # açıkça yazılmazsa "95" değeri yüzde sanılır.
-                    ("Risk Skoru", f"{summary.risk_score} (ağırlıklı toplam, üst sınırı yoktur)"),
+                    ("Risk Skoru", f"{summary.risk_score} (ağırlıklı toplam; tekrar sayılmaz, üst sınırı yoktur)"),
                     ("Toplam Bulgu", str(summary.total_findings)),
                 ],
                 styles,

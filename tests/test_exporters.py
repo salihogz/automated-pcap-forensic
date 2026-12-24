@@ -264,10 +264,10 @@ def test_payload_sha256_is_none_when_file_is_unreadable(
     assert built.sha256 is None
 
 
-def test_payload_risk_summary_uses_raw_ungrouped_findings(payload: ExportPayload):
-    """Tekrar eden bulgular gruplanıp skor DÜŞMEMELİ: 2 HIGH + 1 CRITICAL = 60."""
+def test_payload_counts_every_finding_but_scores_each_event_once(payload: ExportPayload):
+    """Aynı port taramasının iki penceresi iki bulgudur ama skora bir kez girer: 15 + 30."""
     assert payload.risk_summary.total_findings == 3
-    assert payload.risk_summary.risk_score == 15 + 15 + 30
+    assert payload.risk_summary.risk_score == 15 + 30
 
 
 def test_payload_findings_are_immutable_tuple(payload: ExportPayload):

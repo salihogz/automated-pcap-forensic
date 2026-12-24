@@ -15,6 +15,7 @@ from typing import Any, Final
 
 import config
 from modules.models import AnalysisDetails, GeneralStatistics, IntelSkipReason, ThreatFinding
+from modules.risk import event_key
 
 # Bulgu (evidence) sözlüklerinde epoch/unix zaman damgası taşıdığı bilinen
 # anahtarlar. Bu anahtarların değerleri, rapora yazılmadan önce insan
@@ -40,6 +41,7 @@ _EVIDENCE_LABELS: Final[dict[str, str]] = {
     "target_port": "Hedef Port",
     "reply_count": "Hedefin Yanıt Sayısı",
     "connection_count": "Bağlantı Sayısı",
+    "destination_names": "Hedefin Alan Adları",
     "median_interval_seconds": "Ortanca Aralık (sn)",
     "regular_interval_ratio": "Düzenli Aralık Oranı",
     "median_duration_seconds": "Ortanca Bağlantı Süresi (sn)",
@@ -197,28 +199,6 @@ def format_bytes(num_bytes: float) -> str:
     raise AssertionError("ulaşılamaz: döngü 'TB' biriminde her zaman döner")
 
 
-# Aynı kural/kaynak/hedef altında AYRI olayları birbirinden ayıran kanıt alanları.
-_GROUPING_EVIDENCE_KEYS: Final[tuple[str, ...]] = ("base_domain", "target_port")
-
-
-def _finding_group_key(finding: ThreatFinding) -> tuple[Any, ...]:
-    """Tekrar sayılacak bulguların ortak anahtarı.
-
-    Yalnızca (kural, kaynak, hedef) kullanılırsa farklı olaylar birleşir ve
-    satır sadece sonuncunun kanıtını gösterir: aynı hostun :80 ve :443'üne
-    yapılan iki flood ya da iki ayrı alan adına kurulan DNS tünelinin biri
-    rapordan kayboluyordu. Önem de anahtardadır; aksi halde HIGH bir tekrar
-    CRITICAL olanın yerine geçebilirdi.
-    """
-    return (
-        finding.rule_id,
-        finding.source,
-        finding.destination,
-        finding.severity,
-        *(finding.evidence.get(key) for key in _GROUPING_EVIDENCE_KEYS),
-    )
-
-
 def describe_failed_rules(details: AnalysisDetails) -> list[str]:
     """Çöken her kural için, raporu okuyana yönelik bir uyarı satırı üretir."""
     return [
@@ -276,7 +256,7 @@ def format_risk_level(risk_level: str, details: AnalysisDetails) -> str:
 
 
 def group_recurring_findings(findings: Sequence[ThreatFinding]) -> list[ThreatFinding]:
-    """Aynı olaya ait (bkz. `_finding_group_key`) tekrar eden bulguları
+    """Aynı olaya ait (bkz. `risk.event_key`) tekrar eden bulguları
     rapor GÖRÜNÜMÜNDE tek satıra indirger.
 
     Neden gerekli: Kayan pencere tabanlı kurallar (Port Scan ve benzerleri),
@@ -291,16 +271,14 @@ def group_recurring_findings(findings: Sequence[ThreatFinding]) -> list[ThreatFi
     alan icat edilmez veya silinmez (chain of custody korunur).
 
     ÖNEMLİ: Bu fonksiyonun çıktısı SADECE raporun "Tehdit Bulguları" tablosu
-    için kullanılmalıdır. Risk skoru (`compute_risk_summary`) her zaman
-    orijinal, gruplanmamış bulgu listesiyle hesaplanmalıdır; aksi halde 8
-    ayrı tespit tek bir CRITICAL bulgu gibi görünüp risk skorunu yanlışlıkla
-    düşürür.
+    içindir. Makine çıktıları (JSON/CSV) her pencereyi ayrı yazar; risk skoru
+    da ham listeden hesaplanır ve tekrarları kendisi ayıklar.
     """
     groups: dict[tuple[Any, ...], list[ThreatFinding]] = defaultdict(list)
     order: list[tuple[Any, ...]] = []
 
     for finding in findings:
-        key = _finding_group_key(finding)
+        key = event_key(finding)
         if key not in groups:
             order.append(key)
         groups[key].append(finding)
