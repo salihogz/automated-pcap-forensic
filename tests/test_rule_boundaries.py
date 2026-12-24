@@ -112,12 +112,21 @@ ATTACKS = [
         lambda g, _i: _packet(_attacker(g), "93.184.216.34", 50000, 443, tcp_flags="A", length=MB),
         _attacker, lambda _g: "93.184.216.34", "total_megabytes",
     ),
+    Attack(
+        "SEC-UDP-FLOOD-001", config.UDP_FLOOD_PACKET_THRESHOLD, config.UDP_FLOOD_TIME_WINDOW_SECONDS,
+        lambda g, i: _packet(
+            "192.168.5.5", f"192.168.9.{g}", 1043, 161 + i % 3, transport_protocol="UDP", tcp_flags=None,
+        ),
+        lambda _g: "192.168.5.5", lambda g: f"192.168.9.{g}", "packet_count",
+        "sampled_target_ports", (161, 162, 163),
+    ),
 ]
 
 SEVERITIES = {
     "SEC-DNS-TUNNEL-001": ThreatSeverity.CRITICAL,
     "SEC-EXFIL-001": ThreatSeverity.CRITICAL,
     "SEC-FAILED-TCP-001": ThreatSeverity.MEDIUM,
+    "SEC-UDP-FLOOD-001": ThreatSeverity.MEDIUM,
 }
 
 every_rule = pytest.mark.parametrize("attack", ATTACKS, ids=lambda a: a.rule_id)

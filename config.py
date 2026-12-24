@@ -94,6 +94,19 @@ FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS: int = 10
 SYN_FLOOD_TIME_WINDOW_SECONDS: int = 10
 SYN_FLOOD_PACKET_THRESHOLD: int = 500
 
+# --------------------------------------------------------------------
+# Threat Detection: UDP Flood (hacimsel)
+# --------------------------------------------------------------------
+# Tek bir hedefe yönelen, YANITSIZ kalan UDP yoğunluğu. Hacim tek başına ayırt
+# etmez: ölçülen 38 kayıtta sıradan bir DNS akışı 10 saniyede 6014 pakete
+# çıkıyor ama neredeyse her paketi yanıtlanıyor. Gerçek flood (CTU-13 senaryo 4)
+# 2504 paket ve sıfır yanıt; yanıtsız zararsız trafiğin en yükseği 473 paketti.
+UDP_FLOOD_TIME_WINDOW_SECONDS: int = 10
+UDP_FLOOD_PACKET_THRESHOLD: int = 1000
+# QUIC indirmesinde onaylar seyrektir (kabaca 10 pakette 1); oran bunun
+# belirgin biçimde altında tutulur ki hızlı bir indirme flood sayılmasın.
+UDP_FLOOD_MAX_REPLY_RATIO: float = 0.02
+
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
 DNS_TUNNEL_QUERY_COUNT_THRESHOLD: int = 30
 # Alt alan adı bu uzunluktaysa veri taşıyor olabilir. Olağan alt alanlar
@@ -355,6 +368,9 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "SYN_FLOOD_PACKET_THRESHOLD": "SYN flood: paket sayısı",
     "SYN_FLOOD_TIME_WINDOW_SECONDS": "SYN flood: zaman penceresi (sn)",
     "ICMP_FLOOD_PACKET_THRESHOLD": "ICMP flood: paket sayısı",
+    "UDP_FLOOD_PACKET_THRESHOLD": "UDP flood: paket sayısı",
+    "UDP_FLOOD_TIME_WINDOW_SECONDS": "UDP flood: zaman penceresi (sn)",
+    "UDP_FLOOD_MAX_REPLY_RATIO": "UDP flood: en yüksek yanıt oranı",
     "ICMP_FLOOD_TIME_WINDOW_SECONDS": "ICMP flood: zaman penceresi (sn)",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
