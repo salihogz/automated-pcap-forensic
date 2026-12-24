@@ -107,6 +107,14 @@ UDP_FLOOD_PACKET_THRESHOLD: int = 1000
 # belirgin biçimde altında tutulur ki hızlı bir indirme flood sayılmasın.
 UDP_FLOOD_MAX_REPLY_RATIO: float = 0.02
 
+# --------------------------------------------------------------------
+# Akışlar (rules/flows.py)
+# --------------------------------------------------------------------
+# Bu süre sessiz kalan uç nokta çiftinde yeni bir akış başlayabilir. TCP'de
+# ayrıca yeni bir SYN gerekir (gerekçe: flows._starts_new_flow).
+FLOW_TCP_IDLE_SECONDS: int = 300
+FLOW_UDP_IDLE_SECONDS: int = 60
+
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
 DNS_TUNNEL_QUERY_COUNT_THRESHOLD: int = 30
 # Alt alan adı bu uzunluktaysa veri taşıyor olabilir. Olağan alt alanlar
@@ -372,6 +380,8 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "UDP_FLOOD_TIME_WINDOW_SECONDS": "UDP flood: zaman penceresi (sn)",
     "UDP_FLOOD_MAX_REPLY_RATIO": "UDP flood: en yüksek yanıt oranı",
     "ICMP_FLOOD_TIME_WINDOW_SECONDS": "ICMP flood: zaman penceresi (sn)",
+    "FLOW_TCP_IDLE_SECONDS": "Akış: TCP sessizlik süresi (sn)",
+    "FLOW_UDP_IDLE_SECONDS": "Akış: UDP sessizlik süresi (sn)",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",

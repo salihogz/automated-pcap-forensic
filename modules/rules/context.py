@@ -17,6 +17,7 @@ from modules.rules.connections import (
     collect_flow_initiators,
 )
 from modules.rules.dns_names import collect_unique_query_domains
+from modules.rules.flows import Flow, build_flows
 
 
 class DetectionContext:
@@ -34,6 +35,11 @@ class DetectionContext:
     def initiators(self) -> dict[ConnectionKey, Endpoint]:
         """Bağlantı anahtarı -> akışı başlatan uç nokta."""
         return collect_flow_initiators(self.packets)
+
+    @cached_property
+    def flows(self) -> list[Flow]:
+        """TCP bağlantıları ve UDP konuşmaları, başlangıç zamanına göre sıralı."""
+        return build_flows(self.packets)
 
     @cached_property
     def failed_syns(self) -> list[PacketInfo]:

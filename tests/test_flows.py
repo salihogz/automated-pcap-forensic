@@ -1,0 +1,166 @@
+# tests/test_flows.py
+"""
+Akış katmanı (`rules/flows.py`).
+"""
+import random
+from dataclasses import replace
+
+import pytest
+
+import config
+from modules.models import PacketInfo
+from modules.rules.flows import Flow, build_flows
+
+T0 = 1_700_000_000.0
+CLIENT, SERVER, OUTSIDE = "192.168.1.10", "192.168.1.20", "93.184.216.34"
+
+
+def _packet(offset=0.0, src=CLIENT, dst=SERVER, sport=50000, dport=443, flags="A", **overrides) -> PacketInfo:
+    fields = {
+        "id": 1, "epoch_time": T0 + offset, "src_ip": src, "dst_ip": dst, "is_ipv6": ":" in src,
+        "network_protocol": "IPv6" if ":" in src else "IPv4", "transport_protocol": "TCP",
+        "application_protocol": None, "length": 100, "src_port": sport, "dst_port": dport, "tcp_flags": flags,
+    }
+    return PacketInfo(**(fields | overrides))
+
+
+def _udp(offset=0.0, src=CLIENT, dst=SERVER, sport=50000, dport=53, **overrides) -> PacketInfo:
+    return _packet(offset, src, dst, sport, dport, flags=None, transport_protocol="UDP", **overrides)
+
+
+def _connection(offset, sport, src=CLIENT, dst=SERVER, dport=443, *, answered=True) -> list[PacketInfo]:
+    """El sıkışma, istemciden 300 ve sunucudan 700 bayt veri, kapanış: 0,4 saniye."""
+    there, back = (src, dst, sport, dport), (dst, src, dport, sport)
+    if not answered:
+        return [_packet(offset, *there, flags="S")]
+    return [
+        _packet(offset, *there, flags="S"),
+        _packet(offset + 0.1, *back, flags="SA"),
+        _packet(offset + 0.2, *there, flags="PA", length=200),
+        _packet(offset + 0.3, *back, flags="PA", length=600),
+        _packet(offset + 0.4, *back, flags="FA", length=0),
+    ]
+
+
+def _connections(offsets, **kwargs) -> list[PacketInfo]:
+    return [p for i, offset in enumerate(offsets) for p in _connection(offset, 40000 + i, **kwargs)]
+
+
+# --- Akış kurma ---
+
+
+@pytest.mark.parametrize(("src", "dst"), [(CLIENT, SERVER), (SERVER, CLIENT), ("2001:db8::1", "2001:db8::2")])
+def test_connection_becomes_one_flow_with_both_directions(src, dst):
+    [flow] = build_flows(_connection(0, 50000, src, dst))
+
+    assert flow == Flow(
+        "TCP", src, 50000, dst, 443, T0, T0 + 0.4, saw_start=True, established=True, closed=True,
+        sent_packets=2, received_packets=3, sent_bytes=300, received_bytes=700,
+    )
+    assert flow.duration == pytest.approx(0.4, abs=1e-6)
+
+
+def test_retransmitted_syn_is_one_attempt():
+    """Yanıtsız SYN'in 1, 3, 7... saniyedeki tekrarları ayrı bağlantı değildir."""
+    [flow] = build_flows([_packet(t, flags="S") for t in (0, 1, 3, 7, 15, 31, 63)])
+
+    assert (flow.sent_packets, flow.established, flow.closed) == (7, False, False)
+
+
+@pytest.mark.parametrize("close", ["FA", "R", "RA"])
+def test_reused_port_after_close_is_a_new_flow(close):
+    first = [_packet(0, flags="S"), _packet(0.1, SERVER, CLIENT, 443, 50000, "SA"), _packet(1, flags=close)]
+    straggler = _packet(1.5, SERVER, CLIENT, 443, 50000)
+
+    flows = build_flows([*first, straggler, _packet(2, flags="S")])
+
+    assert [(f.first_seen, f.established, f.received_packets) for f in flows] == [(T0, True, 2), (T0 + 2, False, 0)]
+
+
+def test_new_syn_after_long_silence_is_a_new_flow():
+    limit = config.FLOW_TCP_IDLE_SECONDS
+
+    assert len(build_flows([_packet(0, flags="S"), _packet(limit, flags="S")])) == 1
+    assert len(build_flows([_packet(0, flags="S"), _packet(limit + 1, flags="S")])) == 2
+
+
+def test_silent_tcp_connection_is_not_split():
+    """Yarım saatte bir paket gönderen tek bağlantı, düzenli bağlantılar gibi görünmemeli."""
+    keepalives = [_packet(i * 1800, dst=OUTSIDE) for i in range(20)]
+
+    [flow] = build_flows(keepalives)
+
+    assert flow.duration == 19 * 1800
+
+
+def test_udp_conversation_is_split_by_silence():
+    limit = config.FLOW_UDP_IDLE_SECONDS
+    reply = _udp(0.1, SERVER, CLIENT, 53, 50000, length=300)
+
+    flows = build_flows([_udp(0), reply, _udp(limit + 0.1), _udp(limit * 2 + 1)])
+
+    assert [(f.protocol, f.sent_packets, f.received_bytes) for f in flows] == [("UDP", 2, 300), ("UDP", 1, 0)]
+    assert not flows[0].saw_start
+
+
+def test_tcp_and_udp_on_the_same_ports_are_separate():
+    assert {f.protocol for f in build_flows([_packet(0), _udp(1, dport=443)])} == {"TCP", "UDP"}
+
+
+def test_capture_starting_mid_connection_is_marked():
+    [flow] = build_flows([_packet(0), _packet(1, SERVER, CLIENT, 443, 50000)])
+
+    assert (flow.src_ip, flow.saw_start, flow.established) == (CLIENT, False, False)
+
+
+def test_capture_starting_at_syn_ack_keeps_the_direction():
+    [flow] = build_flows([_packet(0, SERVER, CLIENT, 443, 50000, "SA"), _packet(0.1)])
+
+    assert (flow.src_ip, flow.dst_port, flow.received_packets) == (CLIENT, 443, 1)
+    assert (flow.saw_start, flow.established) == (False, False)
+
+
+def test_ecn_syn_starts_a_flow():
+    [flow] = build_flows([_packet(0, flags="SEC"), _packet(0.1, SERVER, CLIENT, 443, 50000, "SAE")])
+
+    assert flow.saw_start and flow.established
+
+
+def test_packet_order_in_the_file_does_not_matter():
+    packets = _connections(range(0, 100, 5))
+    shuffled = packets[:]
+    random.Random(7).shuffle(shuffled)
+
+    assert build_flows(shuffled) == build_flows(packets)
+    assert shuffled != packets  # girdi yerinde sıralanmamalı: paket listesi bütün kurallarla ortaktır
+
+
+def test_packets_that_belong_to_no_connection_are_left_out():
+    good = _packet(1)
+    bad = [
+        replace(good, src_port=None, dst_port=None), replace(good, epoch_time=0.0),
+        replace(good, src_ip=None), replace(good, dst_ip=None), replace(good, transport_protocol="ICMP"),
+        replace(good, dst_port=None),
+    ]
+
+    [flow] = build_flows([*bad, good])
+
+    assert flow.sent_packets == 1
+
+
+def test_every_packet_and_byte_is_counted_once():
+    rng = random.Random(11)
+    packets = [
+        _packet(
+            i * 0.7, *rng.choice([(CLIENT, SERVER, 1, 2), (SERVER, CLIENT, 2, 1), (CLIENT, OUTSIDE, 1, 2)]),
+            flags=rng.choice(["S", "SA", "A", "PA", "FA", "R", None]), length=rng.randrange(1500),
+            transport_protocol=rng.choice(["TCP", "UDP"]),
+        )
+        for i in range(3000)
+    ]
+
+    flows = build_flows(packets)
+
+    assert sum(f.sent_packets + f.received_packets for f in flows) == len(packets)
+    assert sum(f.sent_bytes + f.received_bytes for f in flows) == sum(p.length for p in packets)
+    assert [f.first_seen for f in flows] == sorted(f.first_seen for f in flows)
