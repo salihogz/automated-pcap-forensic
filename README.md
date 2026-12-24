@@ -429,7 +429,8 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
   | ptunnel ICMP tunnel, slowhttptest (lab) | reported |
   | SMB and RDP spread to 25 hosts, SSH guessing from 50 sources, outside access to MongoDB and SMB (lab) | reported |
   | 160 MB upload stretched to 52 minutes (lab, timestamps edited) | reported |
-  | RST flood over a single connection to a silent target (lab) | **missed**, by design: a one-way capture of a download looks the same |
+  | RST flood over a single connection to a silent target (lab) | **missed**, by design: a one-way capture of a download looks the same. The TCP flood rule therefore has no independent success yet; it reports the two captures it was tuned on |
+  | Two public slow-HTTP samples with 1 and 4 connections | **no finding**, far below the threshold of 50 concurrent connections |
   | Two normal BitTorrent captures, short Zoom and uTP captures | no finding |
 
 - **What the newest rules confuse or miss.** A busy mail server (60 servers in 4 minutes) triggers the spam rule, and a monitoring host that pings 40 machines triggers the ping rule. Management and backup servers look like lateral movement, and backups look like slow exfiltration; the findings say so. The normal captures contain no inbound connection from the internet to a private address, so the false alarm rate of the two exposed-service rules is unknown. Networks that use public addresses internally are not covered by those two. Slowloris over HTTPS or from many sources, reflection from fewer than 10 servers, P2P botnets on TCP or one fixed port, and ICMP tunnels with constant-size replies are missed.
