@@ -125,6 +125,19 @@ LOGIN_BURST_CONNECTION_THRESHOLD: int = 20
 # FTP, SSH, Telnet, MSSQL, MySQL, RDP, VNC
 LOGIN_BURST_PORTS: tuple[int, ...] = (21, 22, 23, 1433, 3306, 3389, 5900)
 
+# --------------------------------------------------------------------
+# Threat Detection: Düzenli aralıklı bağlantı (beaconing)
+# --------------------------------------------------------------------
+# Aralıkların en az bu kadarı ortanca aralığa toleransla uymalıdır. Ölçülen
+# botnetlerde oran 0.73-0.91; sınırın altındaki 0.50-0.69 bandında hem zararlı
+# hem temiz kayıtlar vardı, bu yüzden daha gevşetilmedi.
+BEACON_MIN_CONNECTIONS: int = 10
+BEACON_MIN_INTERVAL_SECONDS: int = 10
+BEACON_INTERVAL_TOLERANCE: float = 0.10
+BEACON_MIN_REGULAR_RATIO: float = 0.70
+# Bu süre içinde açılan bağlantılar aynı bağlanma anının parçası sayılır.
+BEACON_PARALLEL_SECONDS: int = 1
+
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
 DNS_TUNNEL_QUERY_COUNT_THRESHOLD: int = 30
 # Alt alan adı bu uzunluktaysa veri taşıyor olabilir. Olağan alt alanlar
@@ -395,6 +408,11 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "LOGIN_BURST_CONNECTION_THRESHOLD": "Oturum denemesi: bağlantı sayısı",
     "LOGIN_BURST_TIME_WINDOW_SECONDS": "Oturum denemesi: zaman penceresi (sn)",
     "LOGIN_BURST_PORTS": "Oturum denemesi: izlenen portlar",
+    "BEACON_MIN_CONNECTIONS": "Düzenli bağlantı: en az bağlantı sayısı",
+    "BEACON_MIN_INTERVAL_SECONDS": "Düzenli bağlantı: en kısa ortanca aralık (sn)",
+    "BEACON_INTERVAL_TOLERANCE": "Düzenli bağlantı: aralık toleransı",
+    "BEACON_MIN_REGULAR_RATIO": "Düzenli bağlantı: en az düzenli aralık oranı",
+    "BEACON_PARALLEL_SECONDS": "Düzenli bağlantı: paralel sayılma süresi (sn)",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",

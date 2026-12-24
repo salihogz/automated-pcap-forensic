@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Final
 
 from modules.models import ThreatFinding
+from modules.rules.beaconing import detect_beaconing
 from modules.rules.context import DetectionContext
 from modules.rules.dns import detect_dga_domains, detect_dns_tunneling, detect_long_domains
 from modules.rules.exfiltration import detect_exfiltration
@@ -36,4 +37,5 @@ RULES: Final[tuple[Rule, ...]] = (
     detect_exfiltration,
     detect_udp_flood,
     detect_login_bursts,
+    detect_beaconing,
 )

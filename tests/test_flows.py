@@ -1,6 +1,7 @@
 # tests/test_flows.py
 """
-Akış katmanı (`rules/flows.py`) ve onu kullanan SEC-LOGIN-BURST-001 kuralı.
+Akış katmanı (`rules/flows.py`) ve onu kullanan iki kural: SEC-LOGIN-BURST-001
+ve SEC-BEACON-001.
 """
 import random
 from dataclasses import replace
@@ -97,6 +98,7 @@ def test_silent_tcp_connection_is_not_split():
     [flow] = build_flows(keepalives)
 
     assert flow.duration == 19 * 1800
+    assert _findings(keepalives, "SEC-BEACON-001") == []
 
 
 def test_udp_conversation_is_split_by_silence():
@@ -230,3 +232,87 @@ def test_quiet_login_client_does_not_hide_the_next_attacker():
     packets = _logins(3, src=CLIENT) + _logins(LOGIN_LIMIT, 100)
 
     assert [f.source for f in _findings(packets, "SEC-LOGIN-BURST-001")] == [OUTSIDE]
+
+
+# --- SEC-BEACON-001 ---
+
+BEACON_LIMIT = config.BEACON_MIN_CONNECTIONS
+
+
+def _beacon(count=BEACON_LIMIT, interval=60.0, **kwargs):
+    return _connections([i * interval for i in range(count)], **({"dst": OUTSIDE} | kwargs))
+
+
+def test_beacon_fires_exactly_at_the_threshold():
+    assert _findings(_beacon(BEACON_LIMIT - 1), "SEC-BEACON-001") == []
+
+    [finding] = _findings(_beacon(), "SEC-BEACON-001")
+
+    assert (finding.source, finding.destination, finding.timestamp) == (CLIENT, OUTSIDE, T0)
+    assert finding.severity is ThreatSeverity.LOW
+    assert finding.evidence == {
+        "connection_count": BEACON_LIMIT, "target_port": 443, "median_interval_seconds": 60.0,
+        "regular_interval_ratio": 1.0, "median_duration_seconds": 0.4, "median_sent_bytes": 300,
+        "median_received_bytes": 700, "first_seen_epoch": T0, "last_seen_epoch": T0 + (BEACON_LIMIT - 1) * 60,
+    }
+    assert "60 saniyede bir" in finding.description
+
+
+@pytest.mark.parametrize(("interval", "reported"), [(9, False), (10, True), (3600, True)])
+def test_beacon_needs_a_minimum_interval(interval, reported):
+    """Saniyeler içinde art arda bağlanmak zamanlayıcı değil, yoğun kullanımdır."""
+    assert bool(_findings(_beacon(interval=interval), "SEC-BEACON-001")) is reported
+
+
+@pytest.mark.parametrize(("late", "reported"), [(3, True), (4, False)])
+def test_beacon_tolerates_some_irregular_intervals(late, reported):
+    """On aralıktan yedisi düzenliyse yeter: makine uyuyabilir, bağlantı gecikebilir."""
+    gaps = [60.0] * (10 - late) + [600.0] * late
+    offsets = [sum(gaps[:i]) for i in range(11)]
+
+    assert bool(_findings(_connections(offsets, dst=OUTSIDE), "SEC-BEACON-001")) is reported
+
+
+@pytest.mark.parametrize(("jitter", "reported"), [(6, True), (7, False)])
+def test_beacon_interval_tolerance(jitter, reported):
+    gaps = [60.0] * 5 + [60.0 - jitter, 60.0 + jitter] * 2 + [60.0]
+    if not reported:
+        gaps += [60.0 - jitter, 60.0 + jitter] * 2
+    offsets = [sum(gaps[:i]) for i in range(len(gaps) + 1)]
+
+    assert bool(_findings(_connections(offsets, dst=OUTSIDE), "SEC-BEACON-001")) is reported
+
+
+def test_human_browsing_is_not_a_beacon():
+    rng = random.Random(3)
+    offsets = [0.0]
+    for _ in range(60):
+        offsets.append(offsets[-1] + rng.expovariate(1 / 60) + 1)
+
+    assert _findings(_connections(offsets, dst=OUTSIDE), "SEC-BEACON-001") == []
+
+
+def test_parallel_connections_count_as_one_moment():
+    """Her seferinde iki bağlantı açan istemcinin düzeni de görünür; sayısı iki katına çıkmaz."""
+    offsets = [i * 60 + extra for i in range(BEACON_LIMIT) for extra in (0, 0.5)]
+
+    [finding] = _findings(_connections(offsets, dst=OUTSIDE), "SEC-BEACON-001")
+
+    assert finding.evidence["median_interval_seconds"] == 60.0
+    assert finding.evidence["connection_count"] == BEACON_LIMIT * 2
+    assert _findings(_connections(offsets[:-2], dst=OUTSIDE), "SEC-BEACON-001") == []
+
+
+@pytest.mark.parametrize("quiet", [{"dst": SERVER}, {"answered": False}, {"dst": "bozuk"}])
+def test_internal_unanswered_or_unparsable_targets_are_not_beacons(quiet):
+    assert _findings(_beacon(20, **quiet), "SEC-BEACON-001") == []
+
+
+def test_other_services_do_not_mix_into_or_hide_a_beacon():
+    few = _connections([-29, -17, -5], dst="9.9.9.9", dport=80)
+    fast = _connections([i * 2 for i in range(30)], dst="1.1.1.1", dport=80)
+    irregular = _connections([i * i * 7 for i in range(15)], dst="8.8.8.8", dport=80)
+
+    findings = _findings(few + fast + irregular + _beacon(), "SEC-BEACON-001")
+
+    assert [(f.destination, f.evidence["target_port"]) for f in findings] == [(OUTSIDE, 443)]
