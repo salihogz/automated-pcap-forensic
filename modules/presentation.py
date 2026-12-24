@@ -68,6 +68,10 @@ _EVIDENCE_LABELS: Final[dict[str, str]] = {
     "total_long_domains": "Uzun Alan Adı Sayısı",
     "total_dga_domains": "DGA Şüpheli Alan Adı Sayısı",
     "unanswered_host_count": "Yanıtsız Host Sayısı",
+    "mismatched_reply_count": "İstekle Uyuşmayan Yanıt Sayısı",
+    "distinct_reply_size_count": "Farklı Yanıt Boyu Sayısı",
+    "smallest_reply_bytes": "En Küçük Yanıt (Byte)",
+    "largest_reply_bytes": "En Büyük Yanıt (Byte)",
     "domains": "Alan Adları",
     "tekrar_sayisi": "Tekrar Sayısı",
     # "İlk/Son Görülme" (yukarıda) son pencerenin kendi sınırlarıdır; aynı ad
