@@ -433,6 +433,20 @@ def test_parse_arguments_rejects_unknown_format(monkeypatch):
         main_module.parse_arguments()
 
 
+def test_parse_arguments_reads_intel_limit(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["main.py"])
+    assert main_module.parse_arguments().intel_limit == config.THREAT_INTEL_MAX_IPS
+    monkeypatch.setattr("sys.argv", ["main.py", "--intel-limit", "7"])
+    assert main_module.parse_arguments().intel_limit == 7
+
+
+@pytest.mark.parametrize("value", ["0", "-3", "abc"])
+def test_parse_arguments_rejects_invalid_intel_limit(monkeypatch, value: str):
+    monkeypatch.setattr("sys.argv", ["main.py", "--intel-limit", value])
+    with pytest.raises(SystemExit):
+        main_module.parse_arguments()
+
+
 def test_resolve_export_formats_expands_all_keyword():
     assert main_module.resolve_export_formats(["all"]) == ["html", "json", "csv", "pdf"]
 
