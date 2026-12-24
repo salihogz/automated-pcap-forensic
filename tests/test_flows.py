@@ -1,6 +1,6 @@
 # tests/test_flows.py
 """
-Akış katmanı (`rules/flows.py`).
+Akış katmanı (`rules/flows.py`) ve onu kullanan SEC-LOGIN-BURST-001 kuralı.
 """
 import random
 from dataclasses import replace
@@ -8,8 +8,10 @@ from dataclasses import replace
 import pytest
 
 import config
-from modules.models import PacketInfo
+from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
+from modules.rules import logins
 from modules.rules.flows import Flow, build_flows
+from modules.threat_detector import ThreatDetector
 
 T0 = 1_700_000_000.0
 CLIENT, SERVER, OUTSIDE = "192.168.1.10", "192.168.1.20", "93.184.216.34"
@@ -44,6 +46,10 @@ def _connection(offset, sport, src=CLIENT, dst=SERVER, dport=443, *, answered=Tr
 
 def _connections(offsets, **kwargs) -> list[PacketInfo]:
     return [p for i, offset in enumerate(offsets) for p in _connection(offset, 40000 + i, **kwargs)]
+
+
+def _findings(packets, rule_id) -> list[ThreatFinding]:
+    return [f for f in ThreatDetector().detect(packets) if f.rule_id == rule_id]
 
 
 # --- Akış kurma ---
@@ -164,3 +170,63 @@ def test_every_packet_and_byte_is_counted_once():
     assert sum(f.sent_packets + f.received_packets for f in flows) == len(packets)
     assert sum(f.sent_bytes + f.received_bytes for f in flows) == sum(p.length for p in packets)
     assert [f.first_seen for f in flows] == sorted(f.first_seen for f in flows)
+
+
+# --- SEC-LOGIN-BURST-001 ---
+
+LOGIN_LIMIT = config.LOGIN_BURST_CONNECTION_THRESHOLD
+LOGIN_WINDOW = config.LOGIN_BURST_TIME_WINDOW_SECONDS
+
+
+def _logins(count, start=0.0, step=5.0, **kwargs):
+    return _connections([start + i * step for i in range(count)], **({"src": OUTSIDE, "dport": 3389} | kwargs))
+
+
+def test_login_burst_fires_exactly_at_the_threshold():
+    assert _findings(_logins(LOGIN_LIMIT - 1), "SEC-LOGIN-BURST-001") == []
+
+    [finding] = _findings(_logins(LOGIN_LIMIT), "SEC-LOGIN-BURST-001")
+
+    assert (finding.source, finding.destination, finding.timestamp) == (OUTSIDE, SERVER, T0)
+    assert finding.severity is ThreatSeverity.MEDIUM
+    assert finding.evidence == {
+        "connection_count": LOGIN_LIMIT, "target_port": 3389, "time_window_seconds": LOGIN_WINDOW,
+        "median_duration_seconds": 0.4, "median_sent_bytes": 300, "median_received_bytes": 700,
+        "first_seen_epoch": T0, "last_seen_epoch": T0 + (LOGIN_LIMIT - 1) * 5,
+    }
+    assert "RDP servisine (port 3389)" in finding.description
+
+
+def test_login_window_end_is_exclusive():
+    body = _logins(LOGIN_LIMIT - 1, step=1)
+
+    def last(offset):
+        return _connection(offset, 45000, OUTSIDE, SERVER, 3389)
+
+    assert _findings(body + last(LOGIN_WINDOW), "SEC-LOGIN-BURST-001") == []
+    assert len(_findings(body + last(LOGIN_WINDOW - 1), "SEC-LOGIN-BURST-001")) == 1
+
+
+@pytest.mark.parametrize("port", config.LOGIN_BURST_PORTS)
+def test_every_login_port_is_watched_and_named(port):
+    [finding] = _findings(_logins(LOGIN_LIMIT, dport=port), "SEC-LOGIN-BURST-001")
+
+    assert logins._SERVICE_NAMES[port] in finding.description
+
+
+def test_ordinary_or_unanswered_connections_are_not_login_attempts():
+    """Web trafiği oturum denemesi değildir; yanıtsızlar SEC-FAILED-TCP-001'in işidir."""
+    assert _findings(_logins(LOGIN_LIMIT * 2, dport=443), "SEC-LOGIN-BURST-001") == []
+    assert _findings(_logins(LOGIN_LIMIT * 2, answered=False), "SEC-LOGIN-BURST-001") == []
+
+
+def test_login_attempts_are_counted_per_source_target_and_port():
+    half = LOGIN_LIMIT // 2 + 1
+    for other in ({"src": "198.51.100.7"}, {"dst": "192.168.1.21"}, {"dport": 22}):
+        assert _findings(_logins(half) + _logins(half, 200, **other), "SEC-LOGIN-BURST-001") == []
+
+
+def test_quiet_login_client_does_not_hide_the_next_attacker():
+    packets = _logins(3, src=CLIENT) + _logins(LOGIN_LIMIT, 100)
+
+    assert [f.source for f in _findings(packets, "SEC-LOGIN-BURST-001")] == [OUTSIDE]

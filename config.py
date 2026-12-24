@@ -115,6 +115,16 @@ UDP_FLOOD_MAX_REPLY_RATIO: float = 0.02
 FLOW_TCP_IDLE_SECONDS: int = 300
 FLOW_UDP_IDLE_SECONDS: int = 60
 
+# --------------------------------------------------------------------
+# Threat Detection: Yoğun oturum denemesi
+# --------------------------------------------------------------------
+# CTU-13'te dışarıdan RDP'ye yüklenen sekiz kaynak 300 saniyede 27-69 bağlantı
+# kurdu. IMAP ve SMB listede YOKTUR: sıradan istemciler bunlara art arda bağlanır.
+LOGIN_BURST_TIME_WINDOW_SECONDS: int = 300
+LOGIN_BURST_CONNECTION_THRESHOLD: int = 20
+# FTP, SSH, Telnet, MSSQL, MySQL, RDP, VNC
+LOGIN_BURST_PORTS: tuple[int, ...] = (21, 22, 23, 1433, 3306, 3389, 5900)
+
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
 DNS_TUNNEL_QUERY_COUNT_THRESHOLD: int = 30
 # Alt alan adı bu uzunluktaysa veri taşıyor olabilir. Olağan alt alanlar
@@ -382,6 +392,9 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "ICMP_FLOOD_TIME_WINDOW_SECONDS": "ICMP flood: zaman penceresi (sn)",
     "FLOW_TCP_IDLE_SECONDS": "Akış: TCP sessizlik süresi (sn)",
     "FLOW_UDP_IDLE_SECONDS": "Akış: UDP sessizlik süresi (sn)",
+    "LOGIN_BURST_CONNECTION_THRESHOLD": "Oturum denemesi: bağlantı sayısı",
+    "LOGIN_BURST_TIME_WINDOW_SECONDS": "Oturum denemesi: zaman penceresi (sn)",
+    "LOGIN_BURST_PORTS": "Oturum denemesi: izlenen portlar",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",
