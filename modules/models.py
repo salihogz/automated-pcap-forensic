@@ -3,7 +3,7 @@
 Automated PCAP Forensic Analysis Tool - Data Models
 Proje genelinde kullanılan veri yapılarını (Dataclass) barındırır.
 """
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields, make_dataclass
 from enum import Enum
 from typing import Any
 
@@ -65,6 +65,21 @@ class PacketInfo:
     def to_dict(self) -> dict:
         """Nesneyi dictionary yapısına dönüştürür (Raporlama ve Jinja2 için)."""
         return asdict(self)
+
+
+# Dondurulmuş sınıfın kurucusu her alanı `object.__setattr__` ile yazar; milyonlarca
+# pakette ayrıştırma süresinin altıda biri buydu. Taslağın alanları PacketInfo'dan
+# türetilir, böylece ikisi ayrışamaz.
+_PacketDraft = make_dataclass(
+    "_PacketDraft", [(f.name, f.type, field(default=f.default)) for f in fields(PacketInfo)], slots=True
+)
+
+
+def build_packet(*values: Any) -> PacketInfo:
+    """`PacketInfo(*values)` ile aynı, dondurulmuş nesneyi yaklaşık üçte bir sürede kurar."""
+    packet = _PacketDraft(*values)
+    packet.__class__ = PacketInfo
+    return packet
 
 
 class ThreatSeverity(str, Enum):

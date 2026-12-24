@@ -331,7 +331,7 @@ Every capability the project set out to build is implemented, tested and running
 - CSV Export
 - PDF Export
 - Docker Support
-- Test suite (1490 tests, 98% coverage)
+- Test suite (1494 tests, 98% coverage)
 - Environment-based Configuration
 - Comprehensive Error Handling
 
@@ -355,7 +355,7 @@ pip-audit                                           # dependency vulnerability s
 
 Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency vulnerability scan (`pip-audit`, covering transitive dependencies) and the test suite on every push.
 
-**Current status:** 1490 / 1490 tests passing · **98%** total coverage (branch coverage enabled)
+**Current status:** 1490 / 1494 tests passing · **98%** total coverage (branch coverage enabled)
 
 | Module | Coverage |
 | --- | --- |

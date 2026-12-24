@@ -223,6 +223,8 @@ class HeaderReader:
         )
 
 
+# Bir bağlantının bütün paketleri aynı port çiftini taşır.
+@lru_cache(maxsize=65536)
 def application_from_ports(
     src_port: int | None, dst_port: int | None, transport_protocol: str | None
 ) -> str | None:

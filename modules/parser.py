@@ -35,7 +35,7 @@ except (ImportError, ModuleNotFoundError):
 import config
 from modules.app_layer.reader import AppMessage, AppReader
 from modules.fast_headers import HeaderFields, HeaderReader, application_from_ports
-from modules.models import PacketInfo
+from modules.models import PacketInfo, build_packet
 
 logger = logging.getLogger(__name__)
 
@@ -406,38 +406,26 @@ class PCAPParser:
         apps: AppReader,
     ) -> PacketInfo:
         """Hızlı yolda okunan alanlardan PacketInfo kurar."""
-        dns = fields.dns
+        # Her pakette çalışır: alanlar tek seferde açılır, yük ancak bir okuyucu
+        # gerçekten istiyorsa kopyalanır.
+        (
+            src_ip, dst_ip, is_ipv6, transport, application, src_port, dst_port, flags,
+            dns, icmp_type, start, end, transport_start,
+        ) = fields
         app: AppMessage | None = None
-        start, end = fields.payload_start, fields.payload_end
-        # Her pakette çalışır: yük ancak bir okuyucu gerçekten istiyorsa kopyalanır.
-        if end > start and apps.wants(
-            fields.transport_protocol, fields.src_ip, fields.src_port, fields.dst_ip, fields.dst_port, raw[start]
-        ):
-            app = PCAPParser._read_app(
-                apps, fields.transport_protocol, fields.src_ip, fields.src_port, fields.dst_ip, fields.dst_port,
-                int.from_bytes(raw[fields.transport_start + 4 : fields.transport_start + 8]), raw[start:end],
-            )
-        return PacketInfo(
-            id=index,
-            epoch_time=epoch_time,
-            src_ip=fields.src_ip,
-            dst_ip=fields.dst_ip,
-            is_ipv6=fields.is_ipv6,
-            network_protocol="IPv6" if fields.is_ipv6 else "IPv4",
-            transport_protocol=fields.transport_protocol,
-            application_protocol=fields.application_protocol,
-            length=_plausible_wire_length(len(raw), metadata.wirelen),
-            src_port=fields.src_port,
-            dst_port=fields.dst_port,
-            tcp_flags=fields.tcp_flags,
-            icmp_type=fields.icmp_type,
-            dns_answers=dns.answers if dns else (),
-            dns_query_name=sys.intern(dns.query_name) if dns else None,
-            dns_query_type=sys.intern(dns.query_type) if dns else None,
-            dns_is_response=dns.is_response if dns else False,
-            dns_rcode=dns.rcode if dns else None,
-            dns_transaction_id=dns.transaction_id if dns else None,
-            app=app,
+        if end > start and apps.wants(transport, src_ip, src_port, dst_ip, dst_port, raw[start]):
+            sequence = int.from_bytes(raw[transport_start + 4 : transport_start + 8])
+            app = PCAPParser._read_app(apps, transport, src_ip, src_port, dst_ip, dst_port, sequence, raw[start:end])
+        # Sıra PacketInfo'nun alan sırasıdır.
+        header = (
+            index, epoch_time, src_ip, dst_ip, is_ipv6, "IPv6" if is_ipv6 else "IPv4", transport, application,
+            _plausible_wire_length(len(raw), metadata.wirelen), src_port, dst_port, flags,
+        )
+        if dns is None:
+            return build_packet(*header, (), None, None, False, icmp_type, None, None, app)
+        return build_packet(
+            *header, dns.answers, sys.intern(dns.query_name), sys.intern(dns.query_type), dns.is_response,
+            icmp_type, dns.rcode, dns.transaction_id, app,
         )
 
     @staticmethod

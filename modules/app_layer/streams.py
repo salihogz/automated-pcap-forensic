@@ -176,10 +176,9 @@ class HandshakeAssembler:
         self._waiting: dict[Hashable, list[Segment]] = {}
         # Biten yön -> başlangıç sırası. Yeniden iletilen parça ikinci bir sonuç üretmesin.
         self._finished: dict[Hashable, int | None] = {}
-
-    def is_finished(self, key: Hashable) -> bool:
-        """Bu yönün el sıkışması bitti mi? Bittiyse yalnız yeni bir el sıkışma kaydı ilgilendirir."""
-        return key in self._finished
+        # El sıkışması biten yönler (canlı görünüm): bunlarda yalnız yeni bir el sıkışma
+        # kaydı ilgilendirir. Metot değil, çünkü her pakette sorulur.
+        self.finished = self._finished.keys()
 
     def feed(self, key: Hashable, seq: int, payload: bytes) -> bytes | None:
         """`key` yönü de içermelidir (kaynak ve hedef uç nokta sıralı)."""

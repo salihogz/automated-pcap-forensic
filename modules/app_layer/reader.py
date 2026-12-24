@@ -51,6 +51,7 @@ class AppReader:
 
     def __init__(self) -> None:
         self._handshakes = HandshakeAssembler()
+        self._finished = self._handshakes.finished
 
     def wants(
         self, transport: str | None, src_ip: str, src_port: int, dst_ip: str, dst_port: int, first_byte: int
@@ -64,7 +65,7 @@ class AppReader:
             return (
                 65 <= first_byte <= 90  # HTTP yöntemi ya da "HTTP/"
                 or first_byte == HANDSHAKE_RECORD
-                or not self._handshakes.is_finished((src_ip, src_port, dst_ip, dst_port))
+                or (src_ip, src_port, dst_ip, dst_port) not in self._finished
             )
         return src_port in _UDP_PORTS or dst_port in _UDP_PORTS
 
