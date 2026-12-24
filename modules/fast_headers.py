@@ -5,7 +5,8 @@ Automated PCAP Forensic Analysis Tool - Hızlı başlık okuma.
 Scapy her paketi en içteki katmana kadar çözer. Gerçek bir capture'da
 paketlerin %98'i TCP/443'tü ve sürenin büyük bölümü, raporda yalnızca "TLS" diye
 geçen şifreli içeriğin çözülmesine gidiyordu. Burada sıradan TCP/UDP paketlerinin
-başlığı doğrudan bayttan okunur.
+ve ping mesajlarının başlığı doğrudan bayttan okunur; 53. porttaki yükü
+`fast_dns` çözer.
 
 DEĞİŞMEZ KURAL: `HeaderReader.read` ya Scapy yoluyla BİREBİR aynı sonucu verir ya
 da None döndürüp paketi Scapy'ye bırakır. Emin olunmayan hiçbir durumda tahmin
@@ -21,13 +22,24 @@ from typing import NamedTuple
 from scapy.all import TCP, UDP
 
 import config
+from modules.fast_dns import DnsFields, read_dns
 
 _ETHERNET_HEADER = 14
+_VLAN_TAG = 4
+# 802.1Q ve 802.1ad; ikincisi sağlayıcı ağlarında dış etikettir (QinQ).
+_VLAN_TYPES = frozenset({b"\x81\x00", b"\x88\xa8"})
+_MAX_VLAN_TAGS = 2
+_DNS_PORT = 53
+# Scapy bundan kısa bir TCP/DNS mesajını reddeder.
+_MIN_TCP_DNS_LENGTH = 14
 _IPV4_HEADER = 20
 _IPV6_HEADER = 40
 _TCP_HEADER = 20
 _UDP_HEADER = 8
-_TCP_NUMBER, _UDP_NUMBER = 6, 17
+_ICMP_HEADER = 8
+# Yalnız echo isteği/yanıtı: diğer tiplerin başlık uzunluğu tipe göre değişir.
+_ICMP_ECHO_TYPES = frozenset({0, 8})
+_ICMP_NUMBER, _TCP_NUMBER, _UDP_NUMBER = 1, 6, 17
 # TCP-AO seçeneği bozuksa Scapy TCP katmanının tamamını düşürür.
 _TCP_OPTION_AO = 29
 # Hemen her TCP paketindeki dizilim: NOP, NOP, Timestamp. Zaman damgasının
@@ -53,9 +65,11 @@ class HeaderFields(NamedTuple):
     is_ipv6: bool
     transport_protocol: str
     application_protocol: str | None
-    src_port: int
-    dst_port: int
+    src_port: int | None
+    dst_port: int | None
     tcp_flags: str | None
+    dns: DnsFields | None = None
+    icmp_type: int | None = None
 
 
 @lru_cache(maxsize=65536)
@@ -100,25 +114,31 @@ class HeaderReader:
     def read(self, frame: bytes) -> HeaderFields | None:
         """Başlık alanlarını döndürür; paket sıradan değilse None (Scapy çözmeli)."""
         ether_type = frame[12:14]
-        if ether_type == b"\x08\x00":
-            transport = _ETHERNET_HEADER + _IPV4_HEADER
-            # 0x45: sürüm 4, seçeneksiz başlık.
-            if len(frame) < transport or frame[14] != 0x45:
+        network = _ETHERNET_HEADER
+        while ether_type in _VLAN_TYPES:
+            ether_type = frame[network + 2 : network + 4]
+            network += _VLAN_TAG
+            if network > _ETHERNET_HEADER + _MAX_VLAN_TAGS * _VLAN_TAG:
                 return None
-            total_length, fragment, protocol = _IPV4_FIELDS.unpack_from(frame, 16)
+        if ether_type == b"\x08\x00":
+            transport = network + _IPV4_HEADER
+            # 0x45: sürüm 4, seçeneksiz başlık.
+            if len(frame) < transport or frame[network] != 0x45:
+                return None
+            total_length, fragment, protocol = _IPV4_FIELDS.unpack_from(frame, network + 2)
             # 0x3FFF: "devamı var" biti ve parça konumu; DF biti önemsizdir.
             if fragment & 0x3FFF:
                 return None
             available = total_length - _IPV4_HEADER
-            source, destination = frame[26:30], frame[30:34]
+            source, destination = frame[network + 12 : network + 16], frame[network + 16 : transport]
             is_ipv6 = False
         elif ether_type == b"\x86\xdd":
-            transport = _ETHERNET_HEADER + _IPV6_HEADER
-            if len(frame) < transport or frame[14] >> 4 != 6:
+            transport = network + _IPV6_HEADER
+            if len(frame) < transport or frame[network] >> 4 != 6:
                 return None
-            available = _PORTS.unpack_from(frame, 18)[0]
-            protocol = frame[20]
-            source, destination = frame[22:38], frame[38:54]
+            available = _PORTS.unpack_from(frame, network + 4)[0]
+            protocol = frame[network + 6]
+            source, destination = frame[network + 8 : network + 24], frame[network + 24 : transport]
             is_ipv6 = True
         else:
             return None
@@ -144,13 +164,39 @@ class HeaderReader:
             if available < _UDP_HEADER:
                 return None
             name, dissected, harmless = "UDP", self._udp_ports, frozenset()
+        elif protocol == _ICMP_NUMBER and not is_ipv6:
+            if available < _ICMP_HEADER or frame[transport] not in _ICMP_ECHO_TYPES:
+                return None
+            return HeaderFields(
+                _address(source), _address(destination), False, "ICMP", None, None, None, None,
+                icmp_type=frame[transport],
+            )
         else:
             return None
 
         src_port, dst_port = _PORTS.unpack_from(frame, transport)
         if dissected is None:
             return None
-        if src_port in dissected:
+        dns: DnsFields | None = None
+        if _DNS_PORT in (src_port, dst_port):
+            other = dst_port if src_port == _DNS_PORT else src_port
+            if other in dissected and other != _DNS_PORT:
+                return None
+            # Uzunluk alanı yakalanan yükle uyuşmuyorsa (kırpılmış, bozuk ya da
+            # birden çok TCP parçasına bölünmüş mesaj) nerede bittiği belirsizdir.
+            if protocol == _UDP_NUMBER:
+                start = transport + _UDP_HEADER
+                complete = frame[transport + 4] << 8 | frame[transport + 5] == available
+            else:
+                start = transport + header_length + 2
+                size = available - header_length - 2
+                complete = size >= _MIN_TCP_DNS_LENGTH and frame[start - 2] << 8 | frame[start - 1] == size
+            # Yüksüz TCP paketi (SYN, ACK) DNS mesajı taşımaz, yalnız portu DNS'tir.
+            if protocol == _UDP_NUMBER or available > header_length:
+                dns = read_dns(frame[start : transport + available]) if complete else None
+                if dns is None:
+                    return None
+        elif src_port in dissected:
             if src_port not in harmless or dst_port in dissected:
                 return None
         elif dst_port in dissected and dst_port not in harmless:
@@ -165,6 +211,7 @@ class HeaderReader:
             src_port,
             dst_port,
             flags,
+            dns,
         )
 
 
