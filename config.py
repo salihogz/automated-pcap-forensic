@@ -334,7 +334,7 @@ LONG_DOMAIN_LENGTH = 50
 DGA_ENTROPY_THRESHOLD = 3.5
 
 # Rapor dosya adı reporter.py tarafından kaynak capture'ın adından türetilir
-# (`<stem>_report.html`), bu yüzden burada sabit bir rapor adı tutulmaz.
+# (`<stem>_<özet>_report.html`), bu yüzden burada sabit bir rapor adı tutulmaz.
 DEFAULT_LOG_NAME = "analysis.log"
 
 # --------------------------------------------------------------------

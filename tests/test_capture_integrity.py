@@ -153,10 +153,10 @@ def test_capture_notes_reach_every_output(tmp_path, monkeypatch):
     note = "Capture kesik <b>not</b>"
     payload = _payload(tmp_path, notes=[note])
     written = [p for exporter in EXPORTERS.values() for p in exporter().export(payload, tmp_path / "out")]
-    text = {p.name: p for p in written}
-    assert note in text["evidence_report.json"].read_text(encoding="utf-8")
-    assert note in text["evidence_statistics.csv"].read_text(encoding="utf-8-sig")
-    assert "Capture kesik" in PdfReader(text["evidence_report.pdf"]).pages[0].extract_text()
+    text = {p.name.split("_", 2)[2]: p for p in written}  # "evidence_<özet>_" atılır
+    assert note in text["report.json"].read_text(encoding="utf-8")
+    assert note in text["statistics.csv"].read_text(encoding="utf-8-sig")
+    assert "Capture kesik" in PdfReader(text["report.pdf"]).pages[0].extract_text()
     html = Reporter().generate(payload.statistics, [], {}, payload.source_file, 1.0).read_text(encoding="utf-8")
     assert "Capture kesik &lt;b&gt;not&lt;/b&gt;" in html
 

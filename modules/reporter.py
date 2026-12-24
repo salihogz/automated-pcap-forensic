@@ -49,7 +49,7 @@ from modules.charts import ChartBuilder, ChartSection, build_chart_sections
 from modules.integrity import compute_sha256
 from modules.intel_consensus import ThreatIntelSummary, summarize_threat_intel
 from modules.models import AnalysisDetails, GeneralStatistics, ThreatFinding
-from modules.output_paths import resolve_output_dir
+from modules.output_paths import resolve_output_dir, resolve_output_stem
 from modules.presentation import (
     describe_failed_rules,
     describe_intel_coverage,
@@ -166,7 +166,8 @@ class Reporter:
         # Çıktı klasörü (clean / malicious) capture'ın üst klasöründen türetilir.
         # Kural export katmanıyla PAYLAŞILIR (modules/output_paths.py): aynı
         # capture'ın HTML raporu ile JSON/CSV/PDF çıktıları aynı klasöre düşmeli.
-        output_path = resolve_output_dir(source_file) / f"{source_file.stem}_report.html"
+        output_stem = resolve_output_stem(source_file, metadata.sha256)
+        output_path = resolve_output_dir(source_file) / f"{output_stem}_report.html"
 
         logger.info(
             "Generating report for %s (%d packets)...",

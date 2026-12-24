@@ -503,7 +503,7 @@ def test_main_writes_requested_exports_next_to_html_report(tmp_path: Path, monke
         exit_code = main_module.main()
 
     assert exit_code == 0
-    assert (tmp_path / "reports" / "malicious" / "ok_report.json").exists()
+    assert len(list((tmp_path / "reports" / "malicious").glob("ok_*_report.json"))) == 1
 
 
 def test_main_passes_precomputed_sha256_to_reporter(tmp_path: Path, monkeypatch):
@@ -593,7 +593,8 @@ def test_main_end_to_end_on_demo_capture(tmp_path: Path, monkeypatch):
 
     assert exit_code == 0
 
-    report = tmp_path / "reports" / "malicious" / "demo_capture_report.html"
+    digest = hashlib.sha256(DEMO_CAPTURE.read_bytes()).hexdigest()[:8]
+    report = tmp_path / "reports" / "malicious" / f"demo_capture_{digest}_report.html"
     assert report.exists(), "rapor beklenen yola yazılmalı"
 
     html = report.read_text(encoding="utf-8")
@@ -716,13 +717,14 @@ def test_hostile_capture_produces_all_outputs_without_active_payloads(tmp_path: 
     exit_code = main_module.main()
     assert exit_code == 0, "düşmanca girdi aracı çökertmemeli"
 
+    digest = hashlib.sha256(capture.read_bytes()).hexdigest()[:8]
     out = tmp_path / "reports" / "clean"
-    html = (out / "hostile_report.html").read_text(encoding="utf-8")
-    pdf_bytes = (out / "hostile_report.pdf").read_bytes()
-    with (out / "hostile_findings.csv").open(encoding="utf-8-sig", newline="") as handle:
+    html = (out / f"hostile_{digest}_report.html").read_text(encoding="utf-8")
+    pdf_bytes = (out / f"hostile_{digest}_report.pdf").read_bytes()
+    with (out / f"hostile_{digest}_findings.csv").open(encoding="utf-8-sig", newline="") as handle:
         rows = list(csv_module.DictReader(handle))
 
-    assert (out / "hostile_report.json").exists()
+    assert (out / f"hostile_{digest}_report.json").exists()
     assert pdf_bytes.startswith(b"%PDF")
 
     # XSS: ham etiket gömülü olmamalı, kaçırılmış hâli bulunmalı.
@@ -741,6 +743,34 @@ def test_hostile_capture_produces_all_outputs_without_active_payloads(tmp_path: 
 
     # Kanıt GİZLENMEMELİ: yük metni raporda hâlâ okunabilir olmalı.
     assert any("HYPERLINK" in row["evidence_json"] for row in rows)
+
+    for handler in logging.getLogger().handlers[:]:
+        handler.close()
+        logging.getLogger().removeHandler(handler)
+
+
+def test_same_named_captures_do_not_overwrite_each_other(tmp_path: Path, monkeypatch):
+    """Regresyon: `olay1/dump.pcap` raporu, `olay2/dump.pcapng` analizinde siliniyordu."""
+    from scapy.all import IP, UDP, Ether, wrpcap
+
+    monkeypatch.setattr(config, "LOGS_DIR", tmp_path)
+    monkeypatch.setattr(config, "REPORTS_DIR", tmp_path / "reports")
+    captures = [tmp_path / "olay1" / "dump.pcap", tmp_path / "olay2" / "dump.pcapng"]
+    for index, capture in enumerate(captures):
+        capture.parent.mkdir()
+        wrpcap(str(capture), [Ether() / IP(src="10.0.0.1", dst="10.0.0.2") / UDP(sport=1000 + index)])
+
+    # İlk kayıt ikinci kez analiz edilir: kendi çıktılarının üzerine yazmalı.
+    for capture in [*captures, captures[0]]:
+        monkeypatch.setattr("sys.argv", ["main.py", "-f", str(capture), "--no-intel", "--format", "all"])
+        assert main_module.main() == 0
+
+    names = {path.name for path in (tmp_path / "reports" / "clean").iterdir()}
+    for capture in captures:
+        digest = hashlib.sha256(capture.read_bytes()).hexdigest()[:8]
+        suffixes = ("report.html", "report.json", "report.pdf", "findings.csv", "threat_intel.csv", "statistics.csv")
+        assert {f"dump_{digest}_{suffix}" for suffix in suffixes} <= names
+    assert len(names) == 12
 
     for handler in logging.getLogger().handlers[:]:
         handler.close()

@@ -12,6 +12,7 @@ sınıflarıdır.
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,9 +30,11 @@ from modules.exporters.csv_exporter import CSVExporter, _defuse_formula
 from modules.exporters.json_exporter import JSONExporter, _json_default
 from modules.exporters.pdf_exporter import PDFExporter
 from modules.models import GeneralStatistics, ThreatFinding, ThreatSeverity
-from modules.output_paths import resolve_output_dir
+from modules.output_paths import resolve_output_dir, resolve_output_stem
 from modules.threat_intel import NormalizedIOCResult, ProviderErrorCode
 
+# capture_file içeriğinin SHA-256 öneki; çıktı adlarında geçer.
+CAPTURE_DIGEST = hashlib.sha256(b"PCAP-TEST-BYTES").hexdigest()[:8]
 FIXED_QUERY_TIME = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
 
 
@@ -205,6 +208,20 @@ def test_resolve_output_dir_reads_reports_dir_at_call_time(
     assert first != second
 
 
+def test_output_stem_tells_same_named_captures_apart():
+    first = resolve_output_stem(Path("olay1/dump.pcap"), "a" * 64)
+    second = resolve_output_stem(Path("olay2/dump.pcapng"), "b" * 64)
+
+    assert (first, second) == ("dump_aaaaaaaa", "dump_bbbbbbbb")
+
+
+def test_output_stem_falls_back_to_the_path_when_hashing_failed():
+    first = resolve_output_stem(Path("olay1/dump.pcap"), None)
+
+    assert first != resolve_output_stem(Path("olay2/dump.pcap"), None)
+    assert first == resolve_output_stem(Path("olay1/dump.pcap"), None)
+
+
 # ======================================================================
 # ExportPayload
 # ======================================================================
@@ -212,7 +229,6 @@ def test_resolve_output_dir_reads_reports_dir_at_call_time(
 
 def test_payload_computes_sha256_of_source_file(payload: ExportPayload):
     # b"PCAP-TEST-BYTES" için sabit özet.
-    import hashlib
 
     assert payload.sha256 == hashlib.sha256(b"PCAP-TEST-BYTES").hexdigest()
 
@@ -290,7 +306,7 @@ def test_registry_classes_declare_matching_names():
 def test_json_export_writes_single_file_named_after_capture(payload: ExportPayload, tmp_path: Path):
     written = JSONExporter().export(payload, tmp_path / "out")
 
-    assert written == [tmp_path / "out" / "ornek_report.json"]
+    assert written == [tmp_path / "out" / f"ornek_{CAPTURE_DIGEST}_report.json"]
     assert written[0].exists()
 
 
@@ -398,9 +414,9 @@ def test_csv_export_writes_three_named_files(payload: ExportPayload, tmp_path: P
     written = CSVExporter().export(payload, tmp_path)
 
     assert [p.name for p in written] == [
-        "ornek_findings.csv",
-        "ornek_threat_intel.csv",
-        "ornek_statistics.csv",
+        f"ornek_{CAPTURE_DIGEST}_findings.csv",
+        f"ornek_{CAPTURE_DIGEST}_threat_intel.csv",
+        f"ornek_{CAPTURE_DIGEST}_statistics.csv",
     ]
     assert all(p.exists() for p in written)
 
@@ -600,7 +616,7 @@ def _pdf_text(path: Path) -> str:
 def test_pdf_export_writes_single_pdf_file(payload: ExportPayload, tmp_path: Path):
     written = PDFExporter().export(payload, tmp_path)
 
-    assert written == [tmp_path / "ornek_report.pdf"]
+    assert written == [tmp_path / f"ornek_{CAPTURE_DIGEST}_report.pdf"]
     assert written[0].read_bytes().startswith(b"%PDF")
 
 

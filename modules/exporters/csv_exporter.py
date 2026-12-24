@@ -8,9 +8,9 @@ NEDEN ÜÇ DOSYA: CSV tek bir düz tablodur; farklı şekilli üç veri kümesin
 ki bu, dosyayı hem CSV ayrıştırıcıları hem de Excel için bozar. Bu yüzden
 her tablo kendi dosyasına, TEK ve TUTARLI bir şema ile yazılır:
 
-    <capture>_findings.csv       bulgu başına bir satır
-    <capture>_threat_intel.csv   (IP x sağlayıcı) başına bir satır
-    <capture>_statistics.csv     metrik başına bir satır (uzun/tidy biçim)
+    <capture>_<özet>_findings.csv       bulgu başına bir satır
+    <capture>_<özet>_threat_intel.csv   (IP x sağlayıcı) başına bir satır
+    <capture>_<özet>_statistics.csv     metrik başına bir satır (uzun/tidy biçim)
 
 İstatistikler "uzun biçimde" (category, key, value) yazılır çünkü içerdiği
 alanların şekli birbirinden farklıdır: skaler toplamlar, protokol dağılımı,

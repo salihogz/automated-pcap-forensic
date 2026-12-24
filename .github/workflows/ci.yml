@@ -103,10 +103,10 @@ jobs:
             pcap-forensic:ci -f samples/malicious/demo_capture.pcapng --format all
           # Dört biçimin de host'a yazıldığını doğrula (HTML + JSON + PDF + 3 CSV).
           ls -1 ci-out/malicious
-          test -f ci-out/malicious/demo_capture_report.html
-          test -f ci-out/malicious/demo_capture_report.json
-          test -f ci-out/malicious/demo_capture_report.pdf
-          test -f ci-out/malicious/demo_capture_findings.csv
+          test -f ci-out/malicious/demo_capture_*_report.html
+          test -f ci-out/malicious/demo_capture_*_report.json
+          test -f ci-out/malicious/demo_capture_*_report.pdf
+          test -f ci-out/malicious/demo_capture_*_findings.csv
 
       # .dockerignore'da "*.pcapng" deseni alt klasörleri KAPSAMAZ; bu daha
       # önce geliştirme makinesindeki 1,3 GB'lık gerçek capture'ın imaja
