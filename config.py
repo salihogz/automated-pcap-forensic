@@ -160,11 +160,21 @@ SPAM_SERVER_THRESHOLD: int = 30
 # --------------------------------------------------------------------
 # Threat Detection: Gizli tarama (FIN, NULL, XMAS)
 # --------------------------------------------------------------------
-# Ölçülen 51 kaydın hiçbirinde bu paketler yok; eşik yine de birkaç bozuk
-# paketin alarm vermeyeceği kadar yüksektir. Pencere uzun tutuldu: portlar
+# nmap'in varsayılan taraması 100 saniyede 1000 port dener; ölçülen 51 kaydın
+# hiçbirinde bu paketler yok. Eşik yine de birkaç bozuk paketin alarm
+# vermeyeceği kadar yüksektir. Pencere uzun tutuldu: portlar
 # arasında 15 saniye bekleyen bir tarama (nmap -T1) 300 saniyede 20 port dener.
 STEALTH_SCAN_TIME_WINDOW_SECONDS: int = 300
 STEALTH_SCAN_PORT_THRESHOLD: int = 10
+
+# --------------------------------------------------------------------
+# Threat Detection: Ping ile ağ keşfi
+# --------------------------------------------------------------------
+# nmap bir /24 ağda 49 saniyede 248 hosta ping attı. Ölçülen 51 kayıtta tek
+# kaynak 60 saniyede en çok 6 farklı hosta ping attı (o da bir botnet kaydı);
+# normal kayıtlarda hiç ping yok.
+PING_SWEEP_TIME_WINDOW_SECONDS: int = 60
+PING_SWEEP_HOST_THRESHOLD: int = 20
 
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
 DNS_TUNNEL_QUERY_COUNT_THRESHOLD: int = 30
@@ -446,6 +456,8 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "SPAM_TIME_WINDOW_SECONDS": "Spam gönderimi: zaman penceresi (sn)",
     "STEALTH_SCAN_PORT_THRESHOLD": "Gizli tarama: farklı port sayısı",
     "STEALTH_SCAN_TIME_WINDOW_SECONDS": "Gizli tarama: zaman penceresi (sn)",
+    "PING_SWEEP_HOST_THRESHOLD": "Ping ile keşif: farklı host sayısı",
+    "PING_SWEEP_TIME_WINDOW_SECONDS": "Ping ile keşif: zaman penceresi (sn)",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",

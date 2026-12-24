@@ -1,12 +1,11 @@
 # modules/rules/recon.py
-"""Keşif kuralları: SEC-STEALTH-SCAN-001."""
+"""Keşif kuralları: SEC-STEALTH-SCAN-001 ve SEC-PING-SWEEP-001."""
 import logging
 from collections import defaultdict
 from functools import lru_cache
 from typing import Final
 
 import config
-# Ayar değil, ayrıştırıcının "bayrak yok" işaretidir: rapordaki eşikler arasında yer almaz.
 from config import DEFAULT_FLAGS
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
 from modules.rules.connections import is_valid_transport_packet
@@ -16,8 +15,13 @@ from modules.rules.windows import slide_distinct_windows
 logger = logging.getLogger(__name__)
 
 # Bayraklar -> tarama türü (harf sırası ayrıştırıcınınkiyle aynıdır)
+# DEFAULT_FLAGS bir ayar değil, ayrıştırıcının "bayrak yok" işaretidir; bu yüzden
+# adıyla alınır ve rapordaki eşikler arasında yer almaz.
 _SCAN_TYPES: Final[dict[str, str]] = {"F": "FIN", DEFAULT_FLAGS: "NULL", "FPU": "XMAS"}
 _ECN_BITS: Final[dict[int, None]] = str.maketrans("", "", "ECN")
+
+# ICMPv4 ve ICMPv6 echo isteği
+_ECHO_REQUEST_TYPES: Final[tuple[int, int]] = (8, 128)
 
 
 @lru_cache(maxsize=1024)
@@ -88,4 +92,55 @@ def detect_stealth_scan(ctx: DetectionContext) -> list[ThreatFinding]:
             )
 
     logger.info("Gizli tarama kuralı tamamlandı. %d bulgu üretildi.", len(findings))
+    return findings
+
+
+def detect_ping_sweep(ctx: DetectionContext) -> list[ThreatFinding]:
+    """Tek kaynağın kısa sürede çok sayıda farklı hosta ping atmasını bulur.
+
+    SEC-ICMP-FLOOD-001'den FARKI: o kural tek hedefe giden paketlerin
+    hacmini, bu kural hedeflerin çeşitliliğini ölçer. Yanıtlar sayılmaz; yoksa
+    herkesin ping attığı bir sunucu keşif yapıyor görünürdü.
+
+    Ağ izleme yazılımları da düzenli olarak aynısını yapar, bu yüzden LOW.
+    """
+    logger.info("Ping ile ağ keşfi kuralı çalıştırılıyor...")
+    findings: list[ThreatFinding] = []
+    time_window = config.PING_SWEEP_TIME_WINDOW_SECONDS
+
+    requests: dict[str, list[PacketInfo]] = defaultdict(list)
+    for pkt in ctx.packets:
+        if pkt.icmp_type in _ECHO_REQUEST_TYPES and pkt.src_ip and pkt.dst_ip and pkt.epoch_time > 0:
+            requests[pkt.src_ip].append(pkt)
+
+    for src_ip, packets in requests.items():
+        packets.sort(key=lambda p: p.epoch_time)
+        for left, right, hosts in slide_distinct_windows(
+            packets, time_window, config.PING_SWEEP_HOST_THRESHOLD, lambda p: p.dst_ip
+        ):
+            window = packets[left:right]
+            findings.append(
+                ThreatFinding(
+                    rule_id="SEC-PING-SWEEP-001",
+                    title="Ping ile Ağ Keşfi",
+                    severity=ThreatSeverity.LOW,
+                    description=(
+                        f"{src_ip} adresi {time_window} saniye içinde {len(hosts)} farklı hosta ping attı. Ağdaki "
+                        "açık makineleri arıyor olabilir; ağ izleme yazılımları da aynısını yapar."
+                    ),
+                    evidence={
+                        "distinct_host_count": len(hosts),
+                        "packet_count": len(window),
+                        "time_window_seconds": time_window,
+                        "first_seen_epoch": window[0].epoch_time,
+                        "last_seen_epoch": window[-1].epoch_time,
+                        "sampled_hosts": sorted(str(ip) for ip in hosts)[:10],
+                    },
+                    source=src_ip,
+                    destination=None,
+                    timestamp=window[0].epoch_time,
+                )
+            )
+
+    logger.info("Ping ile ağ keşfi kuralı tamamlandı. %d bulgu üretildi.", len(findings))
     return findings
