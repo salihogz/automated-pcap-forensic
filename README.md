@@ -224,6 +224,7 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 | `SEC-SYN-SCAN-001` | TCP SYN scanning at the flag level (one source → many ports) |
 | `SEC-HOST-SWEEP-001` | Horizontal scanning: one source trying the same port on many hosts that never answer (worm spread, network discovery) |
 | `SEC-SYN-FLOOD-001` | Volumetric TCP SYN flood against a single service (grouped by target, since flood sources are usually spoofed) |
+| `SEC-UDP-FLOOD-001` | UDP flooding: heavy traffic to one host that goes *unanswered* (under 2% replies), whatever the port or source — MEDIUM |
 | `SEC-ICMP-FLOOD-001` | ICMP / ICMPv6 flooding (solicited echo replies are not blamed on the victim) |
 | `SEC-FAILED-TCP-001` | Bursts of TCP SYNs that were never answered by a SYN-ACK (RST-refused connections count as failed) |
 | `SEC-DNS-TUNNEL-001` | DNS tunneling: many *distinct* data-carrying names (CRITICAL) or heavy TXT/NULL/CNAME polling (HIGH) per client and base domain |
@@ -307,7 +308,7 @@ Every capability the project set out to build is implemented, tested and running
 
 - Parser
 - Statistics Engine
-- Threat Detection (12 rules)
+- Threat Detection (13 rules)
 - Threat Intelligence (3 providers)
 - HTML Reporter
 - JSON Export
@@ -320,7 +321,7 @@ Every capability the project set out to build is implemented, tested and running
 
 ### Remaining
 
-- **Additional detection rules** — open-ended by nature; a rule set is never "finished". The 12 shipped rules are a baseline, and the architecture (a threshold pair in `config.py` + a `detect_*` function listed in `modules/rules/__init__.py`) lets a new rule land without touching the existing ones.
+- **Additional detection rules** — open-ended by nature; a rule set is never "finished". The 13 shipped rules are a baseline, and the architecture (a threshold pair in `config.py` + a `detect_*` function listed in `modules/rules/__init__.py`) lets a new rule land without touching the existing ones.
 - **Chunked processing for very large captures** — deliberately deferred, because getting the window overlap or deduplication wrong produces *silent false negatives*, the worst failure mode a forensic tool can have. See [Known Limitation](#memory-on-very-large-captures); analysis is never refused, only warned about.
 
 ---
@@ -338,7 +339,7 @@ pip-audit                                           # dependency vulnerability s
 
 Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency vulnerability scan (`pip-audit`, covering transitive dependencies) and the test suite on every push.
 
-**Current status:** 611 / 611 tests passing · **97%** total coverage (branch coverage enabled)
+**Current status:** 631 / 631 tests passing · **97%** total coverage (branch coverage enabled)
 
 | Module | Coverage |
 | --- | --- |
@@ -384,11 +385,12 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
   | Set | Result |
   | --- | --- |
   | DNS tunnels | 12 of 12 reported as tunneling |
-  | Botnet captures | infected host reported in 8 of 10 |
+  | Botnet captures | infected host reported in 9 of 10 |
   | Normal traffic | no finding above LOW in 9 of 9 |
   | Benign DNS | no finding above LOW in 5 of 6; a crawler resolving a million sites is reported as tunneling |
 
-  The two misses are a **UDP flood** (there is no rule for it) and a bot whose only traffic was a few ordinary HTTP connections. Two rules were narrowed because of false alarms found in this same data, so the clean-traffic figures are not from unseen captures.
+  The miss is a bot whose only traffic was 40 ordinary HTTP connections. The UDP flood rule and two false-alarm fixes were tuned on this same data, so these figures are not from unseen captures.
+- **UDP flood detection relies on missing replies.** One-way streams (IP cameras, log collectors) and captures that see only one direction can look the same, hence MEDIUM; a flood whose target answers is not reported.
 - **Encrypted traffic is not decrypted**; rules work on metadata, timing and volume.
 - **Tunnels (GRE, IP-in-IP)** are reported by their outer addresses; inner connections are not analysed separately.
 - **IPv6 direction is inferred.** Without NAT, "inside" cannot be read from the address, so IPv6 exfiltration is reported as HIGH rather than CRITICAL.

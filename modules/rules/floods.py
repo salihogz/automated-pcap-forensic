@@ -1,6 +1,8 @@
 # modules/rules/floods.py
-"""Hacimsel saldırı kuralları: SEC-SYN-FLOOD-001 ve SEC-ICMP-FLOOD-001."""
+"""Hacimsel saldırı kuralları: SEC-SYN-FLOOD-001, SEC-ICMP-FLOOD-001 ve SEC-UDP-FLOOD-001."""
+import ipaddress
 import logging
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 
 import config
@@ -167,4 +169,97 @@ def detect_icmp_flood(ctx: DetectionContext) -> list[ThreatFinding]:
             findings.append(finding)
 
     logger.info("ICMP Flood kuralı tamamlandı. %d bulgu üretildi.", len(findings))
+    return findings
+
+
+def _is_group_address(ip: str) -> bool:
+    """Multicast ya da genel yayın adresi mi? Bunlar tasarım gereği yanıtsızdır (IPTV, mDNS)."""
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return address.is_multicast or ip == "255.255.255.255"
+
+
+def detect_udp_flood(ctx: DetectionContext) -> list[ThreatFinding]:
+    """Tek bir hedefe yönelen, yanıtsız kalan yoğun UDP trafiğini tespit eder.
+
+    CTU-13 senaryo 4'te bir bot, hedefini dakikalarca UDP'ye boğdu ve hiçbir
+    kural bunu görmedi: diğer flood kuralları SYN ve ICMP'ye bakar.
+
+    HEDEFE göre gruplanır, porta göre değil: kaynak IP'ler sahte olabilir,
+    saldırgan portu her pakette değiştirebilir ve büyük paketlerin ilk olmayan
+    IP parçalarında port hiç yoktur (o kayıtta paketlerin yarısı).
+
+    MEDIUM önem bilinçlidir: tek yönlü medya akışı (IP kamera), log toplama ya
+    da trafiğin yalnızca bir yönünü gören bir kayıt da aynı izi bırakabilir.
+    """
+    logger.info("UDP Flood kuralı çalıştırılıyor...")
+    findings: list[ThreatFinding] = []
+
+    time_window = config.UDP_FLOOD_TIME_WINDOW_SECONDS
+    threshold = config.UDP_FLOOD_PACKET_THRESHOLD
+
+    received: dict[str, list[PacketInfo]] = defaultdict(list)
+    for pkt in ctx.packets:
+        if pkt.transport_protocol == "UDP" and pkt.src_ip and pkt.dst_ip and pkt.epoch_time > 0:
+            received[pkt.dst_ip].append(pkt)
+
+    targets = {
+        ip: sorted(pkts, key=lambda p: p.epoch_time)
+        for ip, pkts in received.items()
+        if len(pkts) >= threshold and not _is_group_address(ip)
+    }
+    # Hedefin gönderdikleri: (zaman, alıcı), zamana göre sıralı.
+    sent: dict[str, list[tuple[float, str]]] = defaultdict(list)
+    if targets:
+        for ip, pkts in received.items():
+            for pkt in pkts:
+                if pkt.src_ip in targets:
+                    sent[pkt.src_ip].append((pkt.epoch_time, ip))
+        for entries in sent.values():
+            entries.sort()
+
+    for dst_ip, sorted_pkts in targets.items():
+        for left, right in slide_count_windows(sorted_pkts, time_window, threshold):
+            window_pkts = sorted_pkts[left:right]
+            count = len(window_pkts)
+            sources = {p.src_ip for p in window_pkts if p.src_ip}
+            first_seen = window_pkts[0].epoch_time
+            last_seen = window_pkts[-1].epoch_time
+
+            replies = sent.get(dst_ip, [])
+            start = bisect_left(replies, first_seen, key=lambda reply: reply[0])
+            end = bisect_right(replies, last_seen, key=lambda reply: reply[0])
+            reply_count = sum(receiver in sources for _time, receiver in replies[start:end])
+            if reply_count > count * config.UDP_FLOOD_MAX_REPLY_RATIO:
+                continue
+
+            findings.append(
+                ThreatFinding(
+                    rule_id="SEC-UDP-FLOOD-001",
+                    title="UDP Flood Saldırısı Tespiti",
+                    severity=ThreatSeverity.MEDIUM,
+                    description=(
+                        f"{dst_ip} adresine {time_window} saniye içinde {count} adet UDP paketi "
+                        f"gönderildi ({len(sources)} farklı kaynak IP), hedef {reply_count} yanıt verdi."
+                    ),
+                    evidence={
+                        "packet_count": count,
+                        "total_bytes": sum(p.length for p in window_pkts),
+                        "reply_count": reply_count,
+                        "distinct_source_count": len(sources),
+                        "time_window_seconds": time_window,
+                        "first_seen_epoch": first_seen,
+                        "last_seen_epoch": last_seen,
+                        "sampled_target_ports": sorted({p.dst_port for p in window_pkts if p.dst_port})[:10],
+                        "sampled_sources": sorted(sources)[:10],
+                    },
+                    source=next(iter(sources)) if len(sources) == 1 else "VARIOUS",
+                    destination=dst_ip,
+                    timestamp=first_seen,
+                )
+            )
+
+    logger.info("UDP Flood kuralı tamamlandı. %d bulgu üretildi.", len(findings))
     return findings

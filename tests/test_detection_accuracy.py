@@ -292,3 +292,84 @@ def test_sweep_that_finds_a_few_live_hosts_is_still_reported():
 
     [finding] = _findings(dead + live, "SEC-HOST-SWEEP-001")
     assert finding.evidence["distinct_host_count"] == 20
+
+
+# --- UDP flood: hacim değil, YANITSIZ hacim ---
+
+
+def _udp(offset, src, dst, sport=40000, dport=9000, **overrides):
+    return _packet(offset, src, dst, sport, dport, transport_protocol="UDP", **overrides)
+
+
+def _udp_flood(count=1200, reply_every=0, **overrides):
+    """`CLIENT` hedefine `count` paket; her `reply_every` pakette bir yanıt."""
+    packets = [_udp(i * 0.005, "203.0.113.7", CLIENT, **overrides) for i in range(count)]
+    if reply_every:
+        packets += [_udp(i * 0.005, CLIENT, "203.0.113.7", 9000, 40000) for i in range(0, count, reply_every)]
+    return packets
+
+
+def test_udp_flood_with_portless_fragments_is_reported():
+    """Büyük UDP paketlerinin ilk olmayan parçalarında port yoktur ama flood'a dahildirler."""
+    whole = [_udp(i * 0.01, "203.0.113.7", CLIENT, dport=161) for i in range(600)]
+    fragments = [_udp(i * 0.01, "203.0.113.7", CLIENT, sport=None, dport=None) for i in range(600)]
+
+    [finding] = _findings(whole + fragments, "SEC-UDP-FLOOD-001")
+
+    assert (finding.source, finding.destination) == ("203.0.113.7", CLIENT)
+    assert finding.evidence["packet_count"] == 1200
+    assert finding.evidence["total_bytes"] == 1200 * 100
+    assert finding.evidence["sampled_target_ports"] == [161]
+    assert finding.evidence["reply_count"] == 0
+
+
+def test_spoofed_udp_flood_is_grouped_by_target():
+    packets = [_udp(i * 0.005, f"203.0.{i // 250}.{i % 250}", CLIENT) for i in range(1200)]
+
+    [finding] = _findings(packets, "SEC-UDP-FLOOD-001")
+
+    assert finding.source == "VARIOUS"
+    assert finding.evidence["distinct_source_count"] == 1200
+
+
+@pytest.mark.parametrize(("reply_every", "reported"), [(1, False), (10, False), (49, False), (60, True)])
+def test_answered_udp_volume_is_not_a_flood(reply_every, reported):
+    """DNS (1:1) ve QUIC indirmesi (~10:1) yanıtlıdır; tek tük yanıt flood'u gizlemez."""
+    assert bool(_findings(_udp_flood(reply_every=reply_every), "SEC-UDP-FLOOD-001")) is reported
+
+
+def test_replies_to_someone_else_do_not_hide_a_udp_flood():
+    """Hedefin başka biriyle konuşması saldırgana verilmiş yanıt değildir."""
+    other = [_udp(i * 0.05, CLIENT, "198.51.100.9") for i in range(120)]
+    late = [_udp(60 + i * 0.05, CLIENT, "203.0.113.7") for i in range(120)]
+    early = [_udp(-60 + i * 0.05, CLIENT, "203.0.113.7") for i in range(120)]
+
+    [finding] = _findings(_udp_flood() + other + late + early, "SEC-UDP-FLOOD-001")
+
+    assert finding.evidence["reply_count"] == 0
+
+
+def test_udp_flood_after_ordinary_busy_traffic_is_reported():
+    """Yanıtlı bir pencere yalnız kendini aklar; aynı hedefe sonradan gelen flood görülmeli."""
+    flood = [_udp(60 + i * 0.005, "203.0.113.7", CLIENT) for i in range(1200)]
+
+    [finding] = _findings(_udp_flood(reply_every=1) + flood, "SEC-UDP-FLOOD-001")
+
+    assert finding.timestamp == T0 + 60
+
+
+def test_out_of_order_replies_still_count():
+    """Birleştirilmiş kayıtlarda paketler zaman sırasında olmayabilir."""
+    earlier = [_udp(-60 + i * 0.05, CLIENT, "203.0.113.7") for i in range(400)]
+
+    assert _findings(_udp_flood(reply_every=10) + earlier, "SEC-UDP-FLOOD-001") == []
+
+
+@pytest.mark.parametrize("group", ["239.1.2.3", "ff02::fb", "255.255.255.255"])
+def test_multicast_stream_is_not_a_udp_flood(group):
+    source = "fe80::1" if ":" in group else "192.168.1.5"
+    assert _findings([_udp(i * 0.005, source, group) for i in range(1200)], "SEC-UDP-FLOOD-001") == []
+
+
+def test_unparsable_target_address_does_not_break_the_udp_flood_rule():
+    assert _findings([_udp(i * 0.005, "203.0.113.7", "bozuk") for i in range(1200)], "SEC-UDP-FLOOD-001")

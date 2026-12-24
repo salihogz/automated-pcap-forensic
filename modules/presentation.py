@@ -38,6 +38,7 @@ _EVIDENCE_LABELS: Final[dict[str, str]] = {
     "sampled_hosts": "Örneklenen Hostlar",
     "sampled_sources": "Örneklenen Kaynaklar",
     "target_port": "Hedef Port",
+    "reply_count": "Hedefin Yanıt Sayısı",
     "provider_verdicts": "Sağlayıcı Hükümleri",
     "contacted_by": "İletişim Kuran Hostlar",
     "time_window_seconds": "Zaman Penceresi (sn)",
