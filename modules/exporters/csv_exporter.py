@@ -33,7 +33,7 @@ from typing import Any, ClassVar, Final
 from modules.exporters.base import Exporter, ExportError, ExportPayload
 from modules.exporters.json_exporter import _json_default
 from modules.intel_consensus import summarize_threat_intel
-from modules.models import GeneralStatistics, ThreatFinding
+from modules.models import AnalysisDetails, GeneralStatistics, ThreatFinding
 
 logger = logging.getLogger(__name__)
 
@@ -183,7 +183,7 @@ class CSVExporter(Exporter):
             self._write_csv(
                 self._target_path(payload, output_dir, "_statistics.csv"),
                 _STATISTICS_HEADER,
-                self._statistics_rows(payload.statistics),
+                self._detail_rows(payload.details) + self._statistics_rows(payload.statistics),
             ),
         ]
 
@@ -263,6 +263,11 @@ class CSVExporter(Exporter):
                     )
                 )
         return rows
+
+    @staticmethod
+    def _detail_rows(details: AnalysisDetails) -> list[tuple[str, str, Any]]:
+        """Analizin eksiksizliğini, istatistiklerden önce gelecek satırlara çevirir."""
+        return [("failed_rule", failure.rule, failure.error_type) for failure in details.failed_rules]
 
     @staticmethod
     def _statistics_rows(stats: GeneralStatistics) -> list[tuple[str, str, Any]]:

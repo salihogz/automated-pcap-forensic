@@ -31,7 +31,7 @@ from typing import ClassVar
 
 import config
 from modules.integrity import compute_sha256
-from modules.models import GeneralStatistics, ThreatFinding
+from modules.models import AnalysisDetails, GeneralStatistics, ThreatFinding
 from modules.risk import RiskSummary, compute_risk_summary
 from modules.threat_intel import NormalizedIOCResult
 
@@ -65,6 +65,7 @@ class ExportPayload:
             taşınır: adli bir belgede "14:32" hangi dilimde olduğu
             yazılmadıkça kanıt değeri taşımaz.
         tool_version: Üretimi yapan araç sürümü (config.TOOL_VERSION).
+        details: Analizin eksiksizliği (çalışmayan kurallar).
     """
 
     source_file: Path
@@ -76,6 +77,7 @@ class ExportPayload:
     sha256: str | None
     generated_at: datetime
     tool_version: str
+    details: AnalysisDetails
 
     @classmethod
     def build(
@@ -87,6 +89,7 @@ class ExportPayload:
         source_file: Path,
         analysis_duration: float,
         sha256: str | None = None,
+        details: AnalysisDetails | None = None,
     ) -> ExportPayload:
         """Analiz sonuçlarından payload üretir; türetilmiş alanları bir kez hesaplar.
 
@@ -111,6 +114,7 @@ class ExportPayload:
             # taşıması; farklı dilimdeki bir analist zaman damgasını doğru okur.
             generated_at=datetime.now().astimezone(),
             tool_version=config.TOOL_VERSION,
+            details=details or AnalysisDetails(),
         )
 
 

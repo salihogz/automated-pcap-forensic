@@ -100,6 +100,24 @@ class ThreatFinding:
         return asdict(self)
 
 
+@dataclass(frozen=True, slots=True)
+class RuleFailure:
+    """Çalışırken istisna atan, bu yüzden sonucu raporda BULUNMAYAN bir kural.
+
+    Yalnızca istisnanın türü taşınır: mesajı capture'dan gelen metin içerebilir,
+    ayrıntısı log'dadır.
+    """
+    rule: str
+    error_type: str
+
+
+@dataclass(frozen=True, slots=True)
+class AnalysisDetails:
+    """Sonuçların nasıl ve ne kadar eksiksiz üretildiği; her çıktıya yazılır."""
+
+    failed_rules: tuple[RuleFailure, ...] = ()
+
+
 @dataclass(slots=True)
 class GeneralStatistics:
     """

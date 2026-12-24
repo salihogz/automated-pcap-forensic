@@ -35,6 +35,8 @@ from modules.charts import ChartBuilder, build_chart_sections
 from modules.exporters.base import Exporter, ExportError, ExportPayload
 from modules.intel_consensus import CONSENSUS_SEVERITY_ORDER, summarize_threat_intel
 from modules.presentation import (
+    describe_failed_rules,
+    format_risk_level,
     group_recurring_findings,
     prepare_findings_for_template,
     prepare_statistics_for_template,
@@ -296,6 +298,7 @@ class PDFExporter(Exporter):
         ]
         # Eksik işlenmiş delil, belgenin en başındaki delil tablosunda yer alır.
         rows += [("UYARI: Eksik Delil", note) for note in payload.statistics.capture_notes]
+        rows += [("UYARI: Çalışmayan Kural", note) for note in describe_failed_rules(payload.details)]
         return [
             Paragraph("PCAP ADLİ ANALİZ RAPORU", styles["title"]),
             Paragraph(
@@ -336,12 +339,13 @@ class PDFExporter(Exporter):
             )
         )
 
+        risk_level = _esc(format_risk_level(summary.risk_level, payload.details))
         level_color = _RISK_CLASS_COLORS.get(summary.risk_class, _DEFAULT_TEXT_COLOR)
         return [
             Paragraph("2. Risk Özeti", styles["heading"]),
             self._key_value_table(
                 [
-                    ("Risk Seviyesi", f'<font color="{level_color}"><b>{_esc(summary.risk_level)}</b></font>'),
+                    ("Risk Seviyesi", f'<font color="{level_color}"><b>{risk_level}</b></font>'),
                     # Skor sınırsız bir ağırlıklı toplamdır (CRITICAL 30, HIGH 15,
                     # MEDIUM 5, LOW 1); 100'lük bir ölçek DEĞİLDİR. Belgede bu
                     # açıkça yazılmazsa "95" değeri yüzde sanılır.

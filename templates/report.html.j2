@@ -266,6 +266,17 @@
     </section>
     {% endif %}
 
+    {% if failed_rule_notes %}
+    <section id="failed_rules">
+        <h2>Çalışmayan Kurallar</h2>
+        <ul class="exec-summary">
+            {% for note in failed_rule_notes %}
+            <li>{{ note }}</li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% endif %}
+
     <!-- Executive Summary -->
     <section>
         <h2>Yönetici Özeti</h2>
@@ -279,9 +290,9 @@
                     {% for k, v in risk_summary.severity_counts.items() if v > 0 %}
                         {{ k }}: {{ v }}{% if not loop.last %}, {% endif %}
                     {% endfor %}
-                </strong>şeklindedir. Sistem genelinde belirlenen risk seviyesi <strong>{{ risk_summary.risk_level }}</strong> (Ağırlıklı Skor: {{ risk_summary.risk_score }}) olarak değerlendirilmiştir.
+                </strong>şeklindedir. Sistem genelinde belirlenen risk seviyesi <strong>{{ risk_level_text }}</strong> (Ağırlıklı Skor: {{ risk_summary.risk_score }}) olarak değerlendirilmiştir.
             {% else %}
-                tanımlı kuralların eşiklerini aşan bir davranış görülmemiştir (risk seviyesi: <strong>{{ risk_summary.risk_level }}</strong>). Bu, trafiğin zararsız olduğunun kanıtı DEĞİLDİR.
+                tanımlı kuralların eşiklerini aşan bir davranış görülmemiştir (risk seviyesi: <strong>{{ risk_level_text }}</strong>). Bu, trafiğin zararsız olduğunun kanıtı DEĞİLDİR.
             {% endif %}
         </div>
     </section>
@@ -631,7 +642,7 @@
             <div class="risk-header">
                 <div>
                     <div class="label" style="color:var(--muted); font-size:12px; text-transform:uppercase;">Risk Seviyesi</div>
-                    <div class="risk-level">{{ risk_summary.risk_level }}</div>
+                    <div class="risk-level">{{ risk_level_text }}</div>
                 </div>
                 <div style="display:flex; gap:20px; align-items:center;">
                     {% for sev in ['INFO', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL'] %}

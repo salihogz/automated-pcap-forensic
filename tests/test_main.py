@@ -532,6 +532,25 @@ def test_main_returns_one_when_an_export_format_fails(tmp_path: Path, monkeypatc
     assert exit_code == 1
 
 
+def test_main_writes_reports_but_returns_one_when_a_rule_crashes(tmp_path: Path, monkeypatch):
+    from modules import threat_detector
+
+    def detect_broken(_ctx):
+        raise KeyError("x")
+
+    monkeypatch.setattr(threat_detector, "RULES", (detect_broken, *threat_detector.RULES))
+    monkeypatch.setattr("sys.argv", ["main.py", "-f", str(DEMO_CAPTURE), "--no-intel"])
+    monkeypatch.setattr(config, "LOGS_DIR", tmp_path)
+    monkeypatch.setattr(config, "REPORTS_DIR", tmp_path / "reports")
+
+    assert main_module.main() == 1
+    assert len(list((tmp_path / "reports").rglob("*.html"))) == 1
+
+    for handler in logging.getLogger().handlers[:]:
+        handler.close()
+        logging.getLogger().removeHandler(handler)
+
+
 # ======================================================================
 # Uçtan uca
 # ======================================================================

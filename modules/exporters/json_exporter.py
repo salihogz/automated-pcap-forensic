@@ -133,6 +133,8 @@ class JSONExporter(Exporter):
                 "sha256": payload.sha256,
                 "generated_at": payload.generated_at,
                 "duration_seconds": payload.analysis_duration_seconds,
+                # Boş değilse risk seviyesi eksik bulgudan hesaplanmıştır.
+                "failed_rules": [asdict(failure) for failure in payload.details.failed_rules],
             },
             "risk_summary": {
                 "total_findings": payload.risk_summary.total_findings,

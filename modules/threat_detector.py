@@ -7,7 +7,7 @@ Kural tabanlı tehdit tespit motoru. Kuralların kendisi `modules/rules/` altın
 import logging
 from collections.abc import Iterable
 
-from modules.models import GeneralStatistics, PacketInfo, ThreatFinding
+from modules.models import GeneralStatistics, PacketInfo, RuleFailure, ThreatFinding
 from modules.rules import RULES
 from modules.rules.context import DetectionContext
 
@@ -19,10 +19,13 @@ class ThreatDetector:
 
     def __init__(self, statistics: GeneralStatistics | None = None) -> None:
         self.statistics = statistics
+        # detect() sonrasında dolar; çöken kuralların raporlara yazılması için.
+        self.failed_rules: list[RuleFailure] = []
 
     def detect(self, packets: Iterable[PacketInfo]) -> list[ThreatFinding]:
         """Verilen paket akışı üzerinde tüm tehdit tespit kurallarını çalıştırır."""
         findings: list[ThreatFinding] = []
+        self.failed_rules = []
 
         # Jeneratör/iteratör tipindeki girdiler listeye alınır: kurallar paket
         # listesini birden çok kez dolaşır, tek seferlik bir iteratör ilk
@@ -43,7 +46,16 @@ class ThreatDetector:
         ctx = DetectionContext(packet_list)
 
         for rule in RULES:
-            findings.extend(rule(ctx))
+            # Tek bir kuralın hatası daha önce bütün analizi bitiriyor, diğer
+            # kuralların bulguları dahil HİÇ rapor çıkmıyordu.
+            try:
+                findings.extend(rule(ctx))
+            except MemoryError:
+                # Kurala özgü değildir; sonraki kurallar da aynı yerde düşerdi.
+                raise
+            except Exception as exc:
+                logger.exception("%s kuralı çalışırken hata verdi; diğer kurallar sürüyor.", rule.__name__)
+                self.failed_rules.append(RuleFailure(rule.__name__, type(exc).__name__))
 
         logger.info("Tehdit tespiti tamamlandı. Toplam %d bulgu üretildi.", len(findings))
         return findings

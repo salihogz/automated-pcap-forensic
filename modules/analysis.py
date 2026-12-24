@@ -18,7 +18,7 @@ from time import perf_counter
 from typing import Final
 
 from modules.intel_findings import build_intel_findings
-from modules.models import GeneralStatistics, PacketInfo, ThreatFinding
+from modules.models import AnalysisDetails, GeneralStatistics, PacketInfo, RuleFailure, ThreatFinding
 from modules.parser import PCAPParser
 from modules.statistics import build_general_statistics
 from modules.threat_detector import ThreatDetector
@@ -46,6 +46,7 @@ class AnalysisResult:
     findings: list[ThreatFinding]
     threat_intel: dict[str, list[NormalizedIOCResult]]
     duration_seconds: float
+    details: AnalysisDetails
 
 
 def _is_public_ip(ip_str: str) -> bool:
@@ -103,10 +104,20 @@ def analyze_packets(
     statistics = build_general_statistics(packets)
     statistics.capture_notes = list(capture_notes)
 
-    findings = ThreatDetector(statistics).detect(packets)
+    detector = ThreatDetector(statistics)
+    findings = detector.detect(packets)
+    failed_rules = list(detector.failed_rules)
 
     threat_intel = _query_threat_intel(packets, use_intel=use_intel)
-    findings.extend(build_intel_findings(threat_intel, packets))
+    # Tespit kurallarıyla aynı yalıtım: buradaki bir hata, tamamlanmış yerel
+    # analizi ve alınmış sağlayıcı yanıtlarını çöpe atmamalı.
+    try:
+        findings.extend(build_intel_findings(threat_intel, packets))
+    except MemoryError:
+        raise
+    except Exception as exc:
+        logger.exception("Threat Intelligence bulguları üretilemedi.")
+        failed_rules.append(RuleFailure(build_intel_findings.__name__, type(exc).__name__))
 
     return AnalysisResult(
         packets=packets,
@@ -114,6 +125,7 @@ def analyze_packets(
         findings=findings,
         threat_intel=threat_intel,
         duration_seconds=perf_counter() - start_time,
+        details=AnalysisDetails(failed_rules=tuple(failed_rules)),
     )
 
 

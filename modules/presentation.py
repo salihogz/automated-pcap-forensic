@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, Final
 
-from modules.models import GeneralStatistics, ThreatFinding
+from modules.models import AnalysisDetails, GeneralStatistics, ThreatFinding
 
 # Bulgu (evidence) sözlüklerinde epoch/unix zaman damgası taşıdığı bilinen
 # anahtarlar. Bu anahtarların değerleri, rapora yazılmadan önce insan
@@ -207,6 +207,24 @@ def _finding_group_key(finding: ThreatFinding) -> tuple[Any, ...]:
         finding.severity,
         *(finding.evidence.get(key) for key in _GROUPING_EVIDENCE_KEYS),
     )
+
+
+def describe_failed_rules(details: AnalysisDetails) -> list[str]:
+    """Çöken her kural için, raporu okuyana yönelik bir uyarı satırı üretir."""
+    return [
+        f"{failure.rule} çalışmadı ({failure.error_type}); aradığı davranış bu raporda "
+        "YER ALMAZ, yokluğu temiz sayılmamalıdır."
+        for failure in details.failed_rules
+    ]
+
+
+def format_risk_level(risk_level: str, details: AnalysisDetails) -> str:
+    """Risk seviyesine, bir kural çöktüyse "analiz eksik" ibaresini ekler.
+
+    Seviye yalnız üretilebilen bulgulardan hesaplanır; ibaresiz bir "TEMİZ",
+    hiç bakılmamış bir davranışa bakılmış izlenimi verirdi.
+    """
+    return f"{risk_level} (analiz eksik)" if details.failed_rules else risk_level
 
 
 def group_recurring_findings(findings: Sequence[ThreatFinding]) -> list[ThreatFinding]:

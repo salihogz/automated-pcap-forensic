@@ -48,9 +48,11 @@ import config
 from modules.charts import ChartBuilder, ChartSection, build_chart_sections
 from modules.integrity import compute_sha256
 from modules.intel_consensus import ThreatIntelSummary, summarize_threat_intel
-from modules.models import GeneralStatistics, ThreatFinding
+from modules.models import AnalysisDetails, GeneralStatistics, ThreatFinding
 from modules.output_paths import resolve_output_dir
 from modules.presentation import (
+    describe_failed_rules,
+    format_risk_level,
     group_recurring_findings,
     prepare_findings_for_template,
     prepare_statistics_for_template,
@@ -126,6 +128,7 @@ class Reporter:
         source_file: Path,
         analysis_duration: float,
         sha256: str | None = None,
+        details: AnalysisDetails | None = None,
     ) -> Path:
         """Analiz sonuçlarından tek dosyalık HTML rapor üretir.
 
@@ -141,6 +144,8 @@ class Reporter:
                 hem HTML raporu hem de JSON/CSV/PDF export'ları üretilirken
                 GB boyutundaki bir delil dosyasının iki kez baştan sona
                 okunmasını önlemek için vardır (bkz. main.py).
+            details: Analizin eksiksizliği (çalışmayan kurallar); verilmezse
+                eksiksiz sayılır.
 
         Returns:
             Yazılan rapor dosyasının ``Path`` nesnesi.
@@ -193,6 +198,7 @@ class Reporter:
             threat_intel=summarize_threat_intel(threat_intel),
             risk_summary=risk_summary,
             charts=charts_list,
+            details=details,
         )
         self._write(html, output_path)
 
@@ -218,8 +224,10 @@ class Reporter:
         threat_intel: list[ThreatIntelSummary],
         risk_summary: RiskSummary,
         charts: list[ChartSection],
+        details: AnalysisDetails | None = None,
     ) -> str:
         """Hazırlanan verileri Jinja2 şablonuna aktararak HTML metnini oluşturur."""
+        details = details or AnalysisDetails()
         try:
             template = self._env.get_template(self._template_name)
             return template.render(
@@ -230,6 +238,8 @@ class Reporter:
                 risk_summary=risk_summary,
                 charts=charts,
                 severity_order=SEVERITY_ORDER,
+                failed_rule_notes=describe_failed_rules(details),
+                risk_level_text=format_risk_level(risk_summary.risk_level, details),
             )
         except UndefinedError as exc:
             logger.error("Şablonda tanımlanmamış değişken hatası (UndefinedError): %s", exc)

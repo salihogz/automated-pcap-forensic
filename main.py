@@ -174,6 +174,7 @@ def write_outputs(result: AnalysisResult, source_file: Path, formats: Sequence[s
         threat_intel=result.threat_intel,
         source_file=source_file,
         analysis_duration=result.duration_seconds,
+        details=result.details,
     )
 
     if HTML_FORMAT in formats:
@@ -184,6 +185,7 @@ def write_outputs(result: AnalysisResult, source_file: Path, formats: Sequence[s
             source_file=source_file,
             analysis_duration=result.duration_seconds,
             sha256=payload.sha256,
+            details=result.details,
         )
         logger.info("HTML raporu oluşturuldu: %s", report_path)
 
@@ -223,6 +225,14 @@ def main() -> int:
             logger.error(
                 "Şu export biçimleri üretilemedi: %s. Diğer çıktılar oluşturuldu.",
                 ", ".join(failed_formats),
+            )
+            return 1
+
+        # Raporlar yazıldı ama eksik; başarısız export'la aynı kural geçerli.
+        if result.details.failed_rules:
+            logger.error(
+                "Şu kurallar çalışmadı, rapor eksik: %s",
+                ", ".join(failure.rule for failure in result.details.failed_rules),
             )
             return 1
 
