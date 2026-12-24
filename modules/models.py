@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any
 
+from modules.app_layer.reader import AppMessage
+
 
 @dataclass(frozen=True, slots=True)
 class PacketInfo:
@@ -50,6 +52,15 @@ class PacketInfo:
 
     # ICMP/ICMPv6 mesaj tipi (8/128 = echo request, 0/129 = echo reply).
     icmp_type: int | None = None
+
+    # DNS mesajının yanıt kodu (3 = ad bulunamadı) ve işlem numarası. Numara, bir
+    # yanıtı sorgusuyla eşler; aynı sorguya gelen ikinci, farklı yanıt sahte olabilir.
+    dns_rcode: int | None = None
+    dns_transaction_id: int | None = None
+
+    # HTTP, TLS, ARP, DHCP, LLMNR... bilgisi (modules/app_layer). Paketlerin
+    # çoğunda None'dır; tek alan olması her pakete onlarca boş alan eklemez.
+    app: AppMessage | None = None
 
     def to_dict(self) -> dict:
         """Nesneyi dictionary yapısına dönüştürür (Raporlama ve Jinja2 için)."""

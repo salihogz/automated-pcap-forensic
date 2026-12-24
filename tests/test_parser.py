@@ -320,12 +320,12 @@ def test_parse_continues_after_single_packet_failure(tmp_path):
     original_parse = PCAPParser._parse_single_packet
     call_count = 0
 
-    def flaky_parse(self, packet, index):
+    def flaky_parse(self, packet, index, apps):
         nonlocal call_count
         call_count += 1
         if call_count == 1:
             raise ValueError("simüle edilmiş bozuk paket")
-        return original_parse(self, packet, index)
+        return original_parse(self, packet, index, apps)
 
     with patch.object(PCAPParser, "_parse_single_packet", flaky_parse):
         result = parser.parse()
