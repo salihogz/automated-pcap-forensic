@@ -229,6 +229,11 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 | `SEC-FAILED-TCP-001` | Bursts of TCP SYNs that were never answered by a SYN-ACK (RST-refused connections count as failed) |
 | `SEC-LOGIN-BURST-001` | Many *accepted* connections from one host to a login service (FTP, SSH, Telnet, MSSQL, MySQL, RDP, VNC) in 5 minutes: possible password guessing — MEDIUM |
 | `SEC-BEACON-001` | Connections to the same public service at regular intervals, as malware does to reach its controller — LOW, because updaters and analytics do it too (INFO for a short list of known ones) |
+| `SEC-SPAM-001` | One host trying many different outside mail servers on port 25 within 5 minutes, connected or not — MEDIUM, because a real mail server does the same |
+| `SEC-STEALTH-SCAN-001` | FIN, NULL or XMAS packets to many ports of one host — HIGH, and the finding names the method |
+| `SEC-PING-SWEEP-001` | One host pinging many different hosts within a minute — LOW, because monitoring software does it too |
+| `SEC-P2P-001` | One host calling many outside addresses over UDP on scattered ports, part of them silent, as peer-to-peer botnets do — LOW, because BitTorrent looks the same |
+| `SEC-ICMP-TUNNEL-001` | Data carried inside ping: replies whose size matches no recent request, in several sizes — HIGH |
 | `SEC-DNS-TUNNEL-001` | DNS tunneling: many *distinct* data-carrying names (CRITICAL) or heavy TXT/NULL/CNAME polling (HIGH) per client and base domain |
 | `SEC-LONG-DOMAIN-001` | Abnormally long domain names |
 | `SEC-DGA-001` | Algorithmically generated (DGA) registrable domains — MEDIUM, HIGH from 3 distinct names |
@@ -317,13 +322,13 @@ Every capability the project set out to build is implemented, tested and running
 - CSV Export
 - PDF Export
 - Docker Support
-- Test suite (700 tests, 97% coverage)
+- Test suite (809 tests, 97% coverage)
 - Environment-based Configuration
 - Comprehensive Error Handling
 
 ### Remaining
 
-- **Additional detection rules** — open-ended by nature; a rule set is never "finished". The 15 shipped rules are a baseline, and the architecture (a threshold pair in `config.py` + a `detect_*` function listed in `modules/rules/__init__.py`) lets a new rule land without touching the existing ones.
+- **Additional detection rules** — open-ended by nature; a rule set is never "finished". The 20 shipped rules are a baseline, and the architecture (a threshold pair in `config.py` + a `detect_*` function listed in `modules/rules/__init__.py`) lets a new rule land without touching the existing ones.
 - **Chunked processing for very large captures** — deliberately deferred, because getting the window overlap or deduplication wrong produces *silent false negatives*, the worst failure mode a forensic tool can have. See [Known Limitation](#memory-on-very-large-captures); analysis is never refused, only warned about.
 
 ---
@@ -341,7 +346,7 @@ pip-audit                                           # dependency vulnerability s
 
 Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency vulnerability scan (`pip-audit`, covering transitive dependencies) and the test suite on every push.
 
-**Current status:** 700 / 700 tests passing · **97%** total coverage (branch coverage enabled)
+**Current status:** 809 / 809 tests passing · **97%** total coverage (branch coverage enabled)
 
 | Module | Coverage |
 | --- | --- |
@@ -397,12 +402,24 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
   | Capture | Result |
   | --- | --- |
   | 3 CTU-Normal captures | no finding above LOW; one LOW beacon, Firefox's connectivity check |
-  | CTU-13 scenario 12 (NSIS, peer-to-peer) | **missed**: no finding at all. Its hosts contact hundreds of UDP peers a minute, much like BitTorrent, and no rule covers that |
+  | CTU-13 scenario 12 (NSIS, peer-to-peer) | missed when first measured. `SEC-P2P-001` was then written using this capture and reports all three infected hosts, so it no longer counts as independent evidence |
   | Public SSH guessing, 128 connections | reported |
   | Public SSH guessing, 8 connections | login rule silent; the port scan in the same capture is reported |
   | Public SSH compromise, one login with a valid password | no finding; a single successful login looks ordinary |
   | Hydra against local FTP, Telnet and MySQL servers | reported in 3 of 3 |
   | Hydra against a local SSH server, 60 passwords | **missed**: SSH allows several guesses per connection, so this took only 14 |
+- **The five newest rules were measured on few captures.** None of them fired on the 13 normal captures. These captures were not used for tuning:
+
+  | Capture | Result |
+  | --- | --- |
+  | nmap FIN, FIN over IPv6, NULL and XMAS scans (lab, target answers) | reported in 4 of 4, method named correctly |
+  | nmap SYN scan (lab) | stealth rule silent, as intended; the ordinary scan rules report it |
+  | nmap ping sweep of 256 hosts | reported |
+  | nmap ping sweep of 16 hosts | **missed**: below the threshold of 20 hosts |
+  | Short Zoom and BitTorrent captures | no finding |
+
+  Spam, P2P and ICMP tunnelling have no independent *attack* capture yet; the tunnel threshold rests on a single capture.
+- **What the newest rules miss or confuse.** A legitimate mail server or monitoring host triggers the spam or ping rule; the normal captures contain neither, so that error rate is unknown. The P2P rule misses botnets that use TCP or one fixed port. The ICMP rule misses tunnels whose replies copy the request size or keep a constant size, and captures showing only one direction. The spam rule stayed silent on one slow CTU-13 bot (6 servers in 5 minutes).
 - **UDP flood detection relies on missing replies.** One-way streams (IP cameras, log collectors) and captures that see only one direction can look the same, hence MEDIUM; a flood whose target answers is not reported.
 - **Regular connections are not proof of malware.** `SEC-BEACON-001` also matches updaters and analytics; only those listed in `BEACON_KNOWN_SERVICES` drop to INFO. It misses malware that randomises its timing, keeps one connection open, uses UDP or DNS, or connects fewer than 10 times during the capture.
 - **Login bursts show attempts, not outcomes.** The rule counts connections, not passwords; whether one was tried or accepted is not visible. Short password lists over SSH and guessing spread over many sources stay below the threshold. MSSQL and VNC are untested.
