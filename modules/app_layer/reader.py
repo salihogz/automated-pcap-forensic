@@ -11,8 +11,12 @@ from modules.app_layer.arp import ArpMessage, read_arp
 from modules.app_layer.dhcp import DhcpMessage, read_dhcp
 from modules.app_layer.dns_header import DnsHeader, read_dns_header
 from modules.app_layer.http import HttpMessage, read_http
+from modules.app_layer.kerberos import KerberosMessage, read_kerberos
 from modules.app_layer.nbns import NbnsMessage, read_nbns
 from modules.app_layer.router_advert import RouterAdvert, read_router_advert
+from modules.app_layer.smb import SmbMessage, read_smb
+from modules.app_layer.snmp import SnmpMessage, read_snmp
+from modules.app_layer.stratum import StratumMessage, read_stratum
 from modules.app_layer.streams import HandshakeAssembler
 from modules.app_layer.tls import (
     HANDSHAKE_RECORD,
@@ -24,12 +28,16 @@ from modules.app_layer.tls import (
     read_server_hello,
 )
 
+_JSON_START = 0x7B  # Stratum satırları "{" ile başlar
 _NBNS_PORT = 137
 _DHCP_PORTS = frozenset({67, 68})
 # LLMNR ve mDNS. Port 53 burada yoktur: DNS'i `fast_dns` okur, ikinci okuma
 # DNS ağırlıklı kayıtta ayrıştırmayı belirgin yavaşlatırdı.
 _LOCAL_NAME_PORTS = frozenset({5355, 5353})
-_UDP_PORTS = _LOCAL_NAME_PORTS | _DHCP_PORTS | {_NBNS_PORT}
+_SMB_PORTS = frozenset({139, 445})
+_SNMP_PORT = 161
+_KERBEROS_PORT = 88
+_UDP_PORTS = _LOCAL_NAME_PORTS | _DHCP_PORTS | {_NBNS_PORT, _SNMP_PORT, _KERBEROS_PORT}
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +51,7 @@ class TlsHandshake:
 
 type AppMessage = (
     HttpMessage | TlsHandshake | DnsHeader | NbnsMessage | DhcpMessage | ArpMessage | RouterAdvert
+    | StratumMessage | SmbMessage | SnmpMessage | KerberosMessage
 )
 
 
@@ -65,6 +74,9 @@ class AppReader:
             return (
                 65 <= first_byte <= 90  # HTTP yöntemi ya da "HTTP/"
                 or first_byte == HANDSHAKE_RECORD
+                or first_byte == _JSON_START
+                or (first_byte == 0 and (src_port in _SMB_PORTS or dst_port in _SMB_PORTS))
+                or src_port == _KERBEROS_PORT or dst_port == _KERBEROS_PORT
                 or (src_ip, src_port, dst_ip, dst_port) not in self._finished
             )
         return src_port in _UDP_PORTS or dst_port in _UDP_PORTS
@@ -72,11 +84,21 @@ class AppReader:
     def read_tcp(
         self, src_ip: str, src_port: int, dst_ip: str, dst_port: int, sequence: int, payload: bytes
     ) -> AppMessage | None:
-        """TCP yükü HTTP başlığıyla başlıyorsa ya da bir TLS el sıkışmasını tamamlıyorsa bilgisi."""
+        """TCP yükündeki uygulama mesajı; TLS'te el sıkışmasını tamamlayan pakette, tanınmazsa None."""
         if not payload:
             return None
+        if payload[0] == 0 and (src_port in _SMB_PORTS or dst_port in _SMB_PORTS):
+            return read_smb(payload)
+        # None dönerse denemeler sürer: 88. portta web sunucusu çalıştıranlar vardır.
+        if (
+            (src_port == _KERBEROS_PORT or dst_port == _KERBEROS_PORT)
+            and (kerberos := read_kerberos(payload)) is not None
+        ):
+            return kerberos
         if (http := read_http(payload)) is not None:
             return http
+        if payload[0] == _JSON_START and (stratum := read_stratum(payload)) is not None:
+            return stratum
         handshake = self._handshakes.feed((src_ip, src_port, dst_ip, dst_port), sequence, payload)
         if handshake is None:
             return None
@@ -96,6 +118,10 @@ class AppReader:
             return read_nbns(payload)
         if dst_port in _DHCP_PORTS:
             return read_dhcp(payload)
+        if src_port == _SNMP_PORT or dst_port == _SNMP_PORT:
+            return read_snmp(payload)
+        if src_port == _KERBEROS_PORT or dst_port == _KERBEROS_PORT:
+            return read_kerberos(payload)
         return None
 
     @staticmethod

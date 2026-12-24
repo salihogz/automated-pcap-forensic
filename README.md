@@ -203,7 +203,7 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 - Streaming packet parsing (`RawPcapReader`, never `rdpcap`), with ordinary TCP/UDP headers read directly and Scapy reserved for the rest — but see [the memory limitation](#memory-on-very-large-captures)
 - General traffic statistics
 - Protocol statistics
-- Rule-based threat detection (12 rules, see below)
+- Rule-based threat detection (60 rules, see below)
 - Threat Intelligence enrichment
     - VirusTotal
     - AbuseIPDB
@@ -247,6 +247,38 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 | `SEC-DGA-002` | Random-looking *sub*domains (INFO, no effect on the risk score; normal for CDNs and cloud services) |
 | `SEC-EXFIL-001` | Large outbound data transfers to public IPs (for IPv6 the direction is inferred from who opened the flow, reported as HIGH) |
 | `SEC-SLOW-EXFIL-001` | The same volume spread over up to 6 hours, almost entirely one-way — MEDIUM |
+| `SEC-SQLI-001` | SQL injection in the address or body of a plain HTTP request — MEDIUM, HIGH when 3 different attempts got a 2xx answer |
+| `SEC-XSS-001` | Script code sent to a web server — MEDIUM, LOW when it got no 2xx answer |
+| `SEC-CMDI-001` | Operating-system commands sent to a web server — MEDIUM, HIGH with a 2xx answer |
+| `SEC-TRAVERSAL-001` | `../` paths and reads of sensitive files — MEDIUM, HIGH with a 2xx answer |
+| `SEC-LOG4SHELL-001` | Log4Shell (`${jndi:...}`), hidden forms included — MEDIUM, HIGH when the server then looks up the attacker's name, CRITICAL when it connects back |
+| `SEC-WEBSHELL-001` | Commands sent to a script on the server, or a known web shell name — MEDIUM, HIGH with a 2xx answer |
+| `SEC-WEB-SCAN-001` | One client trying 30 or more missing paths within a minute — MEDIUM |
+| `SEC-WEB-LOGIN-001` | 20 or more password attempts on one login page within a minute — MEDIUM |
+| `SEC-WEB-TOOL-001` | A client that names itself as an attack tool (sqlmap, Nikto, Hydra...) — MEDIUM; scanners such as Nmap LOW |
+| `SEC-EXE-DOWNLOAD-001` | A program downloaded over plain HTTP — MEDIUM or LOW, INFO from known update services |
+| `SEC-FILE-MISMATCH-001` | A program disguised as another file type — HIGH or MEDIUM |
+| `SEC-CLEARTEXT-CRED-001` | A password sent over plain HTTP — MEDIUM, LOW when only a header or an unclear field shows it. The password itself is never stored |
+| `SEC-NXDOMAIN-001` | Many different domains that do not exist, as malware looking for its controller asks — LOW or MEDIUM |
+| `SEC-DNS-REBIND-001` | A name that moves from a public to an internal address — MEDIUM |
+| `SEC-DNS-SPOOF-001` | Contradicting answers to one DNS query: HIGH when they repeatedly point inside the network, LOW or INFO when both are public (providers do this). Transaction ID guessing — HIGH |
+| `SEC-LLMNR-POISON-001` | One host answering for many different local names (Responder) — HIGH |
+| `SEC-ARP-SPOOF-001` | An IP address switching between MAC addresses — MEDIUM or HIGH |
+| `SEC-ROGUE-RA-001` | A second IPv6 router announcing itself, or a flood of announcements — MEDIUM or HIGH |
+| `SEC-ROGUE-DHCP-001` | A second DHCP server giving out different settings — MEDIUM or HIGH |
+| `SEC-DHCP-STARVE-001` | DHCP requests from 50 or more MAC addresses within a minute — MEDIUM or HIGH |
+| `SEC-OLD-TLS-001` | TLS 1.1 or older in use — INFO |
+| `SEC-BAD-CERT-001` | Expired or self-signed certificates — LOW or INFO |
+| `SEC-SMBV1-001` | A file server that accepts SMBv1 — LOW, a weakness and not an attack |
+| `SEC-REMOTE-EXEC-001` | Commands run on another machine over SMB (PsExec, atexec) — MEDIUM, administrators do it too |
+| `SEC-RANSOMWARE-SMB-001` | 20 shared documents given the same unknown extra extension within a minute — HIGH; 100 overwritten in place — MEDIUM |
+| `SEC-SNMP-DEFAULT-001` | A device accepting the factory SNMP password — LOW, HIGH when a setting was changed with it |
+| `SEC-KERBEROS-BRUTE-001` | Password guessing or spraying against Kerberos — MEDIUM |
+| `SEC-KERBEROAST-001` | Weakly encrypted tickets collected for many accounts (Kerberoasting, AS-REP roasting) — MEDIUM |
+| `SEC-CRYPTOMINING-001` | A known mining pool's name, or the Stratum mining protocol to any server — LOW or MEDIUM |
+| `SEC-ODD-PORT-001` | A protocol on a port where it does not belong — LOW or INFO |
+| `SEC-TOR-001` | Tor use — LOW or INFO |
+| `SEC-REMOTE-TOOL-001` | Remote control software such as AnyDesk or TeamViewer — LOW or INFO |
 | `SEC-INTEL-001` | Traffic with an IP that threat-intel providers call malicious |
 
 All thresholds and time windows are defined in `config.py`, which is the single source of truth for tunable values. Every report lists the values it was produced with.
@@ -324,20 +356,20 @@ Every capability the project set out to build is implemented, tested and running
 
 - Parser
 - Statistics Engine
-- Threat Detection (15 rules)
+- Threat Detection (60 rules)
 - Threat Intelligence (3 providers)
 - HTML Reporter
 - JSON Export
 - CSV Export
 - PDF Export
 - Docker Support
-- Test suite (1494 tests, 98% coverage)
+- Test suite (2431 tests, 98% coverage)
 - Environment-based Configuration
 - Comprehensive Error Handling
 
 ### Remaining
 
-- **Additional detection rules** — open-ended by nature; a rule set is never "finished". The 28 shipped rules are a baseline, and the architecture (a threshold pair in `config.py` + a `detect_*` function listed in `modules/rules/__init__.py`) lets a new rule land without touching the existing ones.
+- **Additional detection rules** — open-ended by nature; a rule set is never "finished". The 60 shipped rules are a baseline, and the architecture (a threshold pair in `config.py` + a `detect_*` function listed in `modules/rules/__init__.py`) lets a new rule land without touching the existing ones.
 - **Chunked processing for very large captures** — deliberately deferred, because getting the window overlap or deduplication wrong produces *silent false negatives*, the worst failure mode a forensic tool can have. See [Known Limitation](#memory-on-very-large-captures); analysis is never refused, only warned about.
 
 ---
@@ -417,7 +449,7 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
   | Public SSH compromise, one login with a valid password | no finding; a single successful login looks ordinary |
   | Hydra against local FTP, Telnet and MySQL servers | reported in 3 of 3 |
   | Hydra against a local SSH server, 60 passwords | missed when first measured (only 14 connections); reported since the same adjustment |
-- **The 13 newest rules were measured on few captures.** The 13 normal captures trigger none of them. These captures were kept aside, and no threshold was changed after measuring them (the `mtr` false alarm below was fixed later, in an older rule):
+- **13 earlier rules, from spam to slowloris, were measured on few captures.** The 13 normal captures trigger none of them. These captures were kept aside, and no threshold was changed after measuring them (the `mtr` false alarm below was fixed later, in an older rule):
 
   | Capture | Result |
   | --- | --- |
@@ -433,7 +465,16 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
   | Two public slow-HTTP samples with 1 and 4 connections | **no finding**, far below the threshold of 50 concurrent connections |
   | Two normal BitTorrent captures, short Zoom and uTP captures | no finding |
 
-- **What the newest rules confuse or miss.** A busy mail server (60 servers in 4 minutes) triggers the spam rule, and a monitoring host that pings 40 machines triggers the ping rule. Management and backup servers look like lateral movement, and backups look like slow exfiltration; the findings say so. The normal captures contain no inbound connection from the internet to a private address, so the false alarm rate of the two exposed-service rules is unknown. Networks that use public addresses internally are not covered by those two. Slowloris over HTTPS or from many sources, reflection from fewer than 10 servers, P2P botnets on TCP or one fixed port, and ICMP tunnels with constant-size replies are missed.
+- **The 32 rules added last** (web, local network, TLS, SMB, SNMP, Kerberos, unwanted software) were run on 102 sample captures and 768 small public ones. No capture of normal traffic gets a new finding above LOW, but false alarms found on these captures were fixed on the same data, so this is not an independent result. What each attack rule was tested with:
+
+  | Evidence | Rules |
+  | --- | --- |
+  | Public attack or malware captures | SQL injection, XSS, command injection, traversal, Log4Shell, web shell, web tool, program download, disguised program, cleartext password, remote execution (PsExec and atexec), mining, Tor, remote tools |
+  | Real tools in an isolated lab | ARP spoofing (arpspoof), web scan (Nmap), web password guessing (Hydra) |
+  | **Generated packets only**, no real attack capture | LLMNR poisoning, rogue router, rogue DHCP, DHCP starvation, DNS spoofing and rebinding, ransomware, Kerberos guessing, Kerberoasting |
+
+  Known misses: Impacket `smbexec` (its service call does not travel over SMB), encrypted SMB3, web attacks over HTTPS, request bodies sent in a separate packet, and one public ARP poisoning sample with only 4 packets.
+- **What those 13 rules confuse or miss.** A busy mail server (60 servers in 4 minutes) triggers the spam rule, and a monitoring host that pings 40 machines triggers the ping rule. Management and backup servers look like lateral movement, and backups look like slow exfiltration; the findings say so. The normal captures contain no inbound connection from the internet to a private address, so the false alarm rate of the two exposed-service rules is unknown. Networks that use public addresses internally are not covered by those two. Slowloris over HTTPS or from many sources, reflection from fewer than 10 servers, P2P botnets on TCP or one fixed port, and ICMP tunnels with constant-size replies are missed.
 - **Reflection can also be blamed on the reflectors.** In one DNS reflection capture `SEC-PORT-SCAN-001` reports the abused DNS servers as port scanners, next to the correct reflection finding.
 - **UDP flood detection relies on missing replies.** One-way streams (IP cameras, log collectors) and captures that see only one direction can look the same, hence MEDIUM; a flood whose target answers is not reported.
 - **Regular connections are not proof of malware.** `SEC-BEACON-001` also matches updaters and analytics; only those listed in `BEACON_KNOWN_SERVICES` drop to INFO. It misses malware that randomises its timing, keeps one connection open, uses UDP or DNS, or connects fewer than 10 times during the capture.

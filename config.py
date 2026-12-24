@@ -301,6 +301,239 @@ SLOWLORIS_MAX_REPLY_BYTES: int = 1000
 # Yavaş saldırı 10-15 saniyede bir satır gönderir; dosya yükleyen istemci çok daha hızlıdır.
 SLOWLORIS_MAX_SENT_BYTES_PER_SECOND: int = 50
 SLOWLORIS_PORTS: tuple[int, ...] = (80, 443, 8000, 8080, 8443, 8888)
+
+# Aşağıdaki kurallarda "TAHMİN, ölçülmedi" eşiğin üst sınırının aranmadığını söyler. Bu değerlerle
+# ölçülen normal kayıtların hiçbiri LOW üstü bulgu üretmedi (README, Known limitations).
+
+# --------------------------------------------------------------------
+# Threat Detection: Var olmayan alan adları
+# --------------------------------------------------------------------
+# TAHMİN, ölçülmedi. Farklı TEMEL alan adı sayılır; arama sonekiyle yinelenen
+# sorgular tek ad sayıldığı için sıradan bir istemci bu sayıya zor ulaşır.
+NXDOMAIN_TIME_WINDOW_SECONDS: int = 300
+NXDOMAIN_DOMAIN_THRESHOLD: int = 30
+
+# --------------------------------------------------------------------
+# Threat Detection: DNS yeniden bağlama
+# --------------------------------------------------------------------
+# TAHMİN, ölçülmedi. Saldırı, tarayıcının DNS önbelleği dolunca (dakikalar) tamamlanır.
+DNS_REBIND_TIME_WINDOW_SECONDS: int = 300
+# Bu kadar farklı alan adı aynı iç adrese dönüyorsa engelleme sayfası sayılır (LOW).
+DNS_REBIND_SHARED_DOMAIN_COUNT: int = 3
+
+# --------------------------------------------------------------------
+# Threat Detection: Sahte DNS yanıtı
+# --------------------------------------------------------------------
+# TAHMİN, ölçülmedi. Sorgudan sonra bu süre içinde gelen yanıtlar aynı işleme sayılır.
+DNS_SPOOF_REPLY_SECONDS: int = 10
+# Tek çelişki filtreleyen bir ağ cihazından da gelebilir; bu sayıda HIGH olur.
+DNS_SPOOF_HIGH_CONFLICT_COUNT: int = 3
+DNS_SPOOF_GUESS_WINDOW_SECONDS: int = 10
+DNS_SPOOF_WRONG_ID_THRESHOLD: int = 20
+
+# --------------------------------------------------------------------
+# Threat Detection: LLMNR/NetBIOS ad zehirleme
+# --------------------------------------------------------------------
+# TAHMİN, ölçülmedi. Bir makinenin kendi adları (bilgisayar, çalışma grubu, takma ad)
+# süreyle artmaz; pencere bu yüzden uzun, sakin ağdaki seyrek sorular da toplanır.
+NAME_POISON_TIME_WINDOW_SECONDS: int = 3600
+NAME_POISON_NAME_THRESHOLD: int = 4
+
+# --------------------------------------------------------------------
+# Threat Detection: ARP sahteciliği
+# --------------------------------------------------------------------
+# TAHMİN, ölçülmedi. Zehirleyen araçlar yanıtı birkaç saniyede bir yineler; bu
+# kadar süren sessizlik ayrı olay sayılır.
+ARP_SPOOF_IDLE_SECONDS: int = 300
+# Yedek sunucunun devreye girip geri çekilmesi 2 değişimdir; 3 gidip gelmedir.
+ARP_SPOOF_MIN_CHANGES: int = 3
+
+# --------------------------------------------------------------------
+# Threat Detection: Sahte IPv6 yönlendirici duyurusu
+# --------------------------------------------------------------------
+# TAHMİN, ölçülmedi. RFC 4861 iki duyuru arasını en çok 1800 saniye yapar; daha uzun
+# süredir susan yönlendirici artık ağda değildir ve onunla çelişmek anlamsızdır.
+RA_OVERLAP_SECONDS: int = 1800
+RA_FLOOD_TIME_WINDOW_SECONDS: int = 10
+RA_FLOOD_THRESHOLD: int = 20
+
+# --------------------------------------------------------------------
+# Threat Detection: Sahte DHCP sunucusu
+# --------------------------------------------------------------------
+# TAHMİN, ölçülmedi. İki sunucunun yanıtları bu süre içindeyse aynı anda etkin
+# sayılırlar; daha uzunu, sunucusu değiştirilmiş ağı saldırı gösterirdi.
+ROGUE_DHCP_TIME_WINDOW_SECONDS: int = 3600
+
+# --------------------------------------------------------------------
+# Threat Detection: DHCP havuzunu tüketme
+# --------------------------------------------------------------------
+# TAHMİN, ölçülmedi. Sıradan bir /24 havuzu 100-250 adrestir; bir dakikada 50 yeni
+# makine küçük ağda olağan değildir, büyük ağda sabah açılışı olabilir.
+DHCP_STARVE_TIME_WINDOW_SECONDS: int = 60
+DHCP_STARVE_MAC_THRESHOLD: int = 50
+# Grup biti açık MAC gerçek kartta olmaz; birkaçı bozuk paketten gelebilir.
+DHCP_STARVE_INVALID_MAC_COUNT: int = 3
+
+# Bundan küçük sürümler bildirilir. TLS 1.0 ve 1.1 RFC 8996, SSL 3.0 RFC 7568 ile
+# kullanımdan kaldırıldı. Yazım, app_layer/tls.py'deki sürüm adlarıyla aynı olmalıdır.
+OLD_TLS_MIN_ACCEPTED_VERSION: str = "TLS 1.2"
+
+# Kaydı alan makinenin saati ile sertifikayı veren kurumun saati birkaç saat ayrı
+# olabilir; saat dilimi yanlış yazılmış kayıtlar da vardır. TAHMİN, ölçülmedi.
+BAD_CERT_CLOCK_TOLERANCE_SECONDS: int = 86_400
+
+# Madencilik havuzları. Liste kısa tutuldu: amaç bütün havuzları saymak değil, zararlı
+# yazılımın sık kullandığı büyük ve herkese açık olanları tanımaktır.
+# DOĞRULANMADI: adlar bellekten yazıldı; kapanmış havuzlar eski kayıtlar için durur.
+CRYPTOMINING_POOL_DOMAINS: tuple[str, ...] = (
+    "nanopool.org", "2miners.com", "supportxmr.com", "moneroocean.stream", "hashvault.pro",
+    "minexmr.com", "herominers.com", "nicehash.com", "unmineable.com", "f2pool.com",
+    "ethermine.org", "c3pool.com", "xmrpool.eu", "dwarfpool.com", "miningpoolhub.com",
+)
+
+# HTTP ve TLS'nin olağan sayıldığı portlar. TAHMİN: yaygın web, vekil, geliştirme, posta,
+# dizin, veritabanı ve yönetim portları; ölçülmedi. İki liste bilerek ayrıdır:
+# 443'te düz HTTP ve 80'de TLS olağan değildir.
+ODD_PORT_USUAL_HTTP_PORTS: tuple[int, ...] = (
+    80, 81, 591, 631, 3000, 3128, 5000, 5357, 5985, 7547, 8000, 8008, 8080, 8081, 8088, 8090, 8118, 8123,
+    8180, 8443, 8880, 8888, 9000, 9080, 9090, 9200,
+)
+ODD_PORT_USUAL_TLS_PORTS: tuple[int, ...] = (
+    20, 21, 25, 110, 143, 389, 443, 465, 563, 587, 636, 853, 989, 990, 993, 995, 1433, 2053, 2083, 2087, 2096,
+    3268, 3269, 3389, 4433, 4443, 5061, 5222, 5223, 5228, 5269, 5349, 5432, 5671, 5986, 6443, 6514, 6697, 8443, 8883,
+    9443, 10443,
+)
+
+# Tor aktarıcılarının geleneksel portları (9001 bağlantı, 9030 dizin). Aktarıcıların çoğu
+# 443 de kullanır ve bu portları başka hizmetler de kullanır: yalnız destekleyici iz.
+TOR_USUAL_PORTS: tuple[int, ...] = (9001, 9030)
+
+# Uzaktan yönetim programlarının sunucu adları. DOĞRULANMADI: adlar bellekten yazıldı.
+# Yeni ad eklenince rules/remote_tools._TOOL_NAMES'e programın adı da yazılmalıdır
+# (yazılmazsa raporda alan adı görünür, tests/test_remote_tools.py kırılır).
+REMOTE_TOOL_DOMAINS: tuple[str, ...] = (
+    "anydesk.com", "teamviewer.com", "rustdesk.com", "screenconnect.com", "splashtop.com", "logmein.com",
+    "dwservice.net", "ultraviewer.net", "supremocontrol.com",
+    "remotedesktop-pa.googleapis.com", "remoteassistance.support.services.microsoft.com",
+)
+
+# --------------------------------------------------------------------
+# Threat Detection: Web saldırı aracı izi (şifresiz HTTP)
+# --------------------------------------------------------------------
+# TAHMİN, ölçülmedi. İnternete açık sunucuyu sürekli yüzlerce adres yoklar; bu sayıdan
+# çok dış kaynak tek bulguda birleşir. İç kaynaklar her zaman ayrı yazılır.
+WEB_TOOL_MAX_EXTERNAL_SOURCES: int = 10
+
+# --------------------------------------------------------------------
+# Threat Detection: Web saldırıları (ortak)
+# --------------------------------------------------------------------
+# Saldırı izinden önce bu kadar kelime varsa iz düz yazının (blog gönderisi,
+# yorum, destek kaydı) parçası sayılır: bulgu gizlenmez, önemi LOW olur.
+# TAHMİN, ölçülmedi.
+WEB_PROSE_WORD_COUNT: int = 12
+
+# --------------------------------------------------------------------
+# Threat Detection: Web dizin taraması (şifresiz HTTP)
+# --------------------------------------------------------------------
+# TAHMİN, ölçülmedi. Araçlar saniyede onlarca yol dener; bir insanın dakikada 30
+# farklı ölü adrese gitmesi beklenmez. Oran, siteyi gezen arama motorunu eler:
+# o da ölü bağlantı görür ama sayfaların çoğu vardır.
+WEB_SCAN_TIME_WINDOW_SECONDS: int = 60
+WEB_SCAN_PATH_THRESHOLD: int = 30
+WEB_SCAN_MIN_MISSING_RATIO: float = 0.5
+
+# --------------------------------------------------------------------
+# Threat Detection: Web girişinde parola denemesi (şifresiz HTTP)
+# --------------------------------------------------------------------
+# TAHMİN, ölçülmedi. Parolasını unutan kişi dakikada birkaç kez dener; 20 insan hızı değildir.
+WEB_LOGIN_TIME_WINDOW_SECONDS: int = 60
+WEB_LOGIN_ATTEMPT_THRESHOLD: int = 20
+
+# --------------------------------------------------------------------
+# Threat Detection: Çalıştırılabilir dosya indirme (şifresiz HTTP)
+# --------------------------------------------------------------------
+# TAHMİN, ölçülmedi. Yalnız kendi yazılımını dağıtan güncelleme servisleri. Herkesin dosya
+# koyabildiği barındırıcılar (github, dropbox, genel CDN) BİLEREK yoktur.
+EXE_DOWNLOAD_KNOWN_SOURCES: tuple[str, ...] = (
+    "windowsupdate.com", "update.microsoft.com", "delivery.mp.microsoft.com", "download.microsoft.com",
+    "dl.google.com", "gvt1.com", "download.mozilla.org", "ardownload.adobe.com",
+)
+
+# --------------------------------------------------------------------
+# Threat Detection: SQL enjeksiyonu
+# --------------------------------------------------------------------
+# 2xx yanıtı alan bu kadar FARKLI deneme HIGH olur. Tek deneme, birinin örnek
+# bir enjeksiyonu arama kutusuna yazması olabilir. TAHMİN, ölçülmedi.
+SQLI_ACCEPTED_THRESHOLD: int = 3
+
+# --------------------------------------------------------------------
+# Threat Detection: Dizin atlama ve hassas dosya
+# --------------------------------------------------------------------
+# Hassas dosya adı görülmeyen tırmanışta en az `../` sayısı: bir iki basamak
+# bozuk bağlantılarda da olur. TAHMİN, ölçülmedi.
+TRAVERSAL_MIN_DEPTH: int = 3
+# Hepsi reddedilen yoklamada en az farklı dosya sayısı. TAHMİN, ölçülmedi.
+SENSITIVE_PROBE_THRESHOLD: int = 3
+
+# --------------------------------------------------------------------
+# Threat Detection: Log4Shell
+# --------------------------------------------------------------------
+# Denemeden sonra hedefin geri bağlantısı bu süre içinde aranır. İfade günlüğe
+# yazıldığı anda çalışır; pay, kuyrukta bekleyen günlükler içindir. TAHMİN, ölçülmedi.
+LOG4SHELL_CALLBACK_SECONDS: int = 300
+
+# --------------------------------------------------------------------
+# Threat Detection: Web shell
+# --------------------------------------------------------------------
+# Yükleme klasöründeki bir betiğe 2xx alan POST sayısı. Bir iki istek, o klasöre
+# konmuş meşru bir işleyici olabilir. TAHMİN, ölçülmedi.
+WEBSHELL_UPLOAD_POST_THRESHOLD: int = 3
+
+# --------------------------------------------------------------------
+# Threat Detection: Varsayılan SNMP parolası
+# --------------------------------------------------------------------
+# TAHMİN, ölçülmedi. Kabul edilen erişimde eşik yoktur, tek yanıt kanıttır. Yanıtsız
+# aramada eşik, birkaç kapalı yazıcıyı soran bilgisayara pay bırakır.
+SNMP_SEARCH_TIME_WINDOW_SECONDS: int = 300
+SNMP_SEARCH_HOST_THRESHOLD: int = 10
+
+# --------------------------------------------------------------------
+# Threat Detection: Kerberos parola denemesi
+# --------------------------------------------------------------------
+# TAHMİN, ölçülmedi. Windows tek yanlış parolayı birkaç kez gönderebilir; deneme eşiği
+# bu yüzden yüksek. On farklı kullanıcının beş dakikada tek adresten yanılması ise
+# ancak ortak kullanılan bir sunucuda beklenir.
+KERBEROS_LOGIN_TIME_WINDOW_SECONDS: int = 300
+KERBEROS_BRUTE_ATTEMPT_THRESHOLD: int = 20
+KERBEROS_SPRAY_USER_THRESHOLD: int = 10
+
+# --------------------------------------------------------------------
+# Threat Detection: Kerberoasting ve AS-REP roasting
+# --------------------------------------------------------------------
+# TAHMİN, ölçülmedi. Bir kullanıcı kısa sürede az sayıda farklı eski servise bağlanır;
+# toplama araçları alandaki bütün servis hesaplarını saniyeler içinde ister. Ön kimliği
+# kapalı hesap nadir olduğu için onun eşiği daha düşüktür.
+KERBEROAST_TIME_WINDOW_SECONDS: int = 300
+KERBEROAST_SERVICE_THRESHOLD: int = 5
+ASREP_ROAST_USER_THRESHOLD: int = 3
+
+# --------------------------------------------------------------------
+# Threat Detection: SMB ile uzaktan komut çalıştırma
+# --------------------------------------------------------------------
+# TAHMİN, ölçülmedi. Araçlar programı yazdıktan sonra servisi saniyeler içinde
+# oluşturur; pencere yavaş bağlantıda büyük dosyanın kopyalanmasına pay bırakır.
+REMOTE_EXEC_TIME_WINDOW_SECONDS: int = 60
+
+# --------------------------------------------------------------------
+# Threat Detection: Paylaşımda fidye yazılımı
+# --------------------------------------------------------------------
+# TAHMİN, ölçülmedi. Aynı tanınmayan ek uzantı olağan işte nadirdir, eşik bu yüzden
+# düşüktür. Var olan dosyayı yazmak sık yapılır, eşiği daha yüksektir.
+RANSOMWARE_TIME_WINDOW_SECONDS: int = 60
+RANSOMWARE_RENAME_THRESHOLD: int = 20
+RANSOMWARE_OVERWRITE_THRESHOLD: int = 100
+RANSOMWARE_NOTE_FOLDER_THRESHOLD: int = 5
+
 # --------------------------------------------------------------------
 # Threat Detection: DNS tüneli
 # --------------------------------------------------------------------
@@ -649,6 +882,58 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "OTX_MALICIOUS_PULSE_THRESHOLD": "AlienVault OTX: pulse sayısı",
     "THREAT_INTEL_MAX_IPS": "Tehdit istihbaratı: sorgulanacak azami IP",
     "THREAT_INTEL_TIME_BUDGET_SECONDS": "Tehdit istihbaratı: süre sınırı (sn)",
+    "NXDOMAIN_DOMAIN_THRESHOLD": "Var olmayan alan adı: farklı ad sayısı",
+    "NXDOMAIN_TIME_WINDOW_SECONDS": "Var olmayan alan adı: zaman penceresi (sn)",
+    "DNS_REBIND_TIME_WINDOW_SECONDS": "DNS yeniden bağlama: zaman penceresi (sn)",
+    "DNS_REBIND_SHARED_DOMAIN_COUNT": "DNS yeniden bağlama: engelleme sayfası için farklı ad sayısı",
+    "DNS_SPOOF_REPLY_SECONDS": "Sahte DNS yanıtı: yanıt bekleme süresi (sn)",
+    "DNS_SPOOF_HIGH_CONFLICT_COUNT": "Sahte DNS yanıtı: HIGH önem için iç adrese yönlendirilen sorgu sayısı",
+    "DNS_SPOOF_GUESS_WINDOW_SECONDS": "DNS numara tahmini: zaman penceresi (sn)",
+    "DNS_SPOOF_WRONG_ID_THRESHOLD": "DNS numara tahmini: farklı yanlış numara sayısı",
+    "NAME_POISON_NAME_THRESHOLD": "Ad zehirleme: üstlenilen farklı ad sayısı",
+    "NAME_POISON_TIME_WINDOW_SECONDS": "Ad zehirleme: zaman penceresi (sn)",
+    "ARP_SPOOF_IDLE_SECONDS": "ARP sahteciliği: olayları ayıran sessizlik (sn)",
+    "ARP_SPOOF_MIN_CHANGES": "ARP sahteciliği: en az MAC değişimi",
+    "RA_OVERLAP_SECONDS": "Yönlendirici duyurusu: birlikte etkin sayılma süresi (sn)",
+    "RA_FLOOD_THRESHOLD": "Yönlendirici duyurusu seli: farklı kimlik sayısı",
+    "RA_FLOOD_TIME_WINDOW_SECONDS": "Yönlendirici duyurusu seli: zaman penceresi (sn)",
+    "ROGUE_DHCP_TIME_WINDOW_SECONDS": "Sahte DHCP: birlikte etkin sayılma süresi (sn)",
+    "DHCP_STARVE_MAC_THRESHOLD": "DHCP tüketme: farklı donanım adresi sayısı",
+    "DHCP_STARVE_TIME_WINDOW_SECONDS": "DHCP tüketme: zaman penceresi (sn)",
+    "DHCP_STARVE_INVALID_MAC_COUNT": "DHCP tüketme: HIGH önem için geçersiz donanım adresi sayısı",
+    "OLD_TLS_MIN_ACCEPTED_VERSION": "Eski TLS: kabul edilen en düşük sürüm",
+    "BAD_CERT_CLOCK_TOLERANCE_SECONDS": "Sorunlu sertifika: saat farkı payı (sn)",
+    "CRYPTOMINING_POOL_DOMAINS": "Kripto madenciliği: izlenen havuz alan adları",
+    "ODD_PORT_USUAL_HTTP_PORTS": "Alışılmadık port: HTTP için olağan portlar",
+    "ODD_PORT_USUAL_TLS_PORTS": "Alışılmadık port: TLS için olağan portlar",
+    "TOR_USUAL_PORTS": "Tor: destekleyici sayılan portlar",
+    "REMOTE_TOOL_DOMAINS": "Uzaktan yönetim programı: izlenen alan adları",
+    "WEB_TOOL_MAX_EXTERNAL_SOURCES": "Web aracı: ayrı yazılan en çok dış kaynak",
+    "WEB_PROSE_WORD_COUNT": "Web saldırısı: düz yazı sayılan önceki kelime sayısı",
+    "WEB_SCAN_PATH_THRESHOLD": "Web taraması: farklı ve bulunamayan yol sayısı",
+    "WEB_SCAN_TIME_WINDOW_SECONDS": "Web taraması: zaman penceresi (sn)",
+    "WEB_SCAN_MIN_MISSING_RATIO": "Web taraması: en az bulunamayan yol oranı",
+    "WEB_LOGIN_ATTEMPT_THRESHOLD": "Web parola denemesi: istek sayısı",
+    "WEB_LOGIN_TIME_WINDOW_SECONDS": "Web parola denemesi: zaman penceresi (sn)",
+    "EXE_DOWNLOAD_KNOWN_SOURCES": "Program indirme: bilinen güncelleme servisleri (INFO)",
+    "SQLI_ACCEPTED_THRESHOLD": "SQL enjeksiyonu: HIGH için 2xx alan farklı deneme sayısı",
+    "TRAVERSAL_MIN_DEPTH": "Dizin atlama: hassas dosya görülmeyen tırmanışta en az basamak",
+    "SENSITIVE_PROBE_THRESHOLD": "Hassas dosya yoklaması: reddedilen farklı dosya sayısı",
+    "LOG4SHELL_CALLBACK_SECONDS": "Log4Shell: geri bağlantının arandığı süre (sn)",
+    "WEBSHELL_UPLOAD_POST_THRESHOLD": "Web shell: yükleme klasöründeki betiğe POST sayısı",
+    "SNMP_SEARCH_HOST_THRESHOLD": "SNMP parolası araması: yanıtsız adres sayısı",
+    "SNMP_SEARCH_TIME_WINDOW_SECONDS": "SNMP parolası araması: zaman penceresi (sn)",
+    "KERBEROS_BRUTE_ATTEMPT_THRESHOLD": "Kerberos parola denemesi: yanlış parola sayısı",
+    "KERBEROS_SPRAY_USER_THRESHOLD": "Kerberos parola püskürtme: farklı kullanıcı sayısı",
+    "KERBEROS_LOGIN_TIME_WINDOW_SECONDS": "Kerberos parola denemesi: zaman penceresi (sn)",
+    "KERBEROAST_SERVICE_THRESHOLD": "Kerberoasting: RC4 bileti alınan farklı servis sayısı",
+    "ASREP_ROAST_USER_THRESHOLD": "AS-REP roasting: farklı kullanıcı sayısı",
+    "KERBEROAST_TIME_WINDOW_SECONDS": "Kerberoasting: zaman penceresi (sn)",
+    "REMOTE_EXEC_TIME_WINDOW_SECONDS": "Uzaktan komut çalıştırma: zaman penceresi (sn)",
+    "RANSOMWARE_RENAME_THRESHOLD": "Fidye yazılımı: aynı ek uzantıyı alan dosya sayısı",
+    "RANSOMWARE_OVERWRITE_THRESHOLD": "Fidye yazılımı: yazmak için açılan dosya sayısı",
+    "RANSOMWARE_NOTE_FOLDER_THRESHOLD": "Fidye yazılımı: notun bulunduğu klasör sayısı",
+    "RANSOMWARE_TIME_WINDOW_SECONDS": "Fidye yazılımı: zaman penceresi (sn)",
 }
 
 

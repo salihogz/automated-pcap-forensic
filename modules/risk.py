@@ -150,7 +150,7 @@ class RiskSummary:
 
 
 # Aynı kural/kaynak/hedef altında AYRI olayları birbirinden ayıran kanıt alanları.
-_EVENT_EVIDENCE_KEYS: Final[tuple[str, ...]] = ("base_domain", "target_port")
+_EVENT_EVIDENCE_KEYS: Final[tuple[str, ...]] = ("base_domain", "target_port", "login_path")
 
 
 def event_key(finding: ThreatFinding) -> tuple[Any, ...]:

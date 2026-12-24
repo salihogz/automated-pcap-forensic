@@ -1,4 +1,5 @@
 """Ayrıştırıcının uygulama bilgisini iki yolda da (hızlı ve Scapy) paketlere yazması."""
+import struct
 from unittest.mock import patch
 
 import pytest
@@ -26,10 +27,13 @@ from modules.app_layer.dns_header import DnsHeader
 from modules.app_layer.http import HttpMessage
 from modules.app_layer.reader import AppReader, TlsHandshake
 from modules.app_layer.router_advert import RouterAdvert
+from modules.app_layer.stratum import StratumMessage
 from modules.fast_headers import HeaderReader
 from modules.parser import PCAPParser
 
 GET = b"GET /a?id=1 HTTP/1.1\r\nHost: a.example\r\n\r\n"
+# SNMP v1 GET, topluluk adı "public"
+SNMP_GET = b"\x30\x18\x02\x01\x00\x04\x06public\xa0\x0b\x02\x01\x01\x02\x01\x00\x02\x01\x00\x30\x00"
 ETHER = Ether(src="02:00:00:00:00:01", dst="02:00:00:00:00:02")
 
 
@@ -88,6 +92,39 @@ def test_second_handshake_on_the_same_endpoints_is_read(parse):
     first = ETHER / ip / TCP(sport=40000, dport=443, seq=1000) / hello
     second = ETHER / ip / TCP(sport=40000, dport=443, seq=900_000) / hello.replace(b"a.example", b"b.example")
     assert [packet.app.client_hello.sni for packet in parse(first, second)] == ["a.example", "b.example"]
+
+
+def test_stratum_is_read_after_the_handshake_search_ended(parse):
+    """Madencilik dakikalar süren bağlantıdır; ilk paketlerden sonrası da okunmalı."""
+    ip = IP(src="10.0.0.1", dst="203.0.113.9")
+    line = b'{"id":4,"method":"mining.submit","params":["cuzdan","x"]}\n'
+    noise = [ETHER / ip / TCP(sport=40000, dport=3333, seq=1 + i) / b"." for i in range(8)]
+    *_, last = parse(*noise, ETHER / ip / TCP(sport=40000, dport=3333, seq=100) / line)
+    assert last.app == StratumMessage("mining.submit", True)
+
+
+def test_directory_and_management_protocols_are_read(parse):
+    """SMB, Kerberos ve SNMP mesajı el sıkışma araması bitmiş bağlantıda da, iki yoldan da okunur."""
+    ip = IP(src="10.0.0.1", dst="10.0.0.2")
+    smb = b"\xfeSMB" + struct.pack("<HHIHHIIQIIQ16x", 64, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0)
+    noise = [ETHER / ip / TCP(sport=40000, dport=445, seq=1 + i) / b"." for i in range(8)]
+    *_, smb_packet, snmp_packet = parse(
+        *noise, ETHER / ip / TCP(sport=40000, dport=445, seq=100) / (len(smb).to_bytes(4) + smb),
+        ETHER / ip / UDP(sport=40000, dport=161) / SNMP_GET,
+    )
+    assert [command.name for command in smb_packet.app.commands] == ["SESSION_SETUP"]
+    assert (snmp_packet.app.operation, snmp_packet.app.is_default_community) == ("GET", True)
+
+
+@pytest.mark.parametrize(("transport", "port", "first_byte", "wanted"), [
+    ("TCP", 445, 0, True), ("TCP", 139, 0, True), ("TCP", 88, 0, True), ("TCP", 443, 0, False),
+    ("TCP", 445, 0x17, False), ("UDP", 161, 0x30, True), ("UDP", 88, 0x6A, True), ("UDP", 162, 0x30, False),
+])
+def test_known_ports_are_wanted_after_the_handshake_search_ended(transport, port, first_byte, wanted):
+    """Scapy bu portları tanıdığı için bugün hızlı yola girmezler; eleme yine de onları atmamalı."""
+    reader = AppReader()
+    reader._finished = {("10.0.0.1", 40000, "10.0.0.2", port)}
+    assert reader.wants(transport, "10.0.0.1", 40000, "10.0.0.2", port, first_byte) is wanted
 
 
 def test_local_protocols(parse):

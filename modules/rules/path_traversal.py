@@ -1,0 +1,145 @@
+# modules/rules/path_traversal.py
+"""Dizin atlama ve hassas dosya isteği kuralı: SEC-TRAVERSAL-001."""
+import logging
+import re
+from typing import Final
+
+import config
+from modules.models import ThreatFinding, ThreatSeverity
+from modules.rules.context import DetectionContext
+from modules.rules.web_requests import (
+    BODY,
+    PATH,
+    USER_AGENT,
+    RequestValue,
+    WebHit,
+    WebRequest,
+    group_hits,
+    hit_evidence,
+    is_prose,
+    make_hit,
+)
+
+logger = logging.getLogger(__name__)
+
+_FLAGS: Final = re.IGNORECASE
+_PROBE: Final[str] = "Hassas dosya yoklaması"
+# `....//` süzgeçten sonra `../` kalsın diye, `..;/` Tomcat arkasındaki vekili aşmak için yazılır.
+_CLIMB: Final = re.compile(r"(?:\.{2,4};?[/\\]{1,3})++")
+_DOTS: Final = re.compile(r"\.{2,4}")
+_SENSITIVE: Final = re.compile(
+    r"\betc[/\\]+(?:passwd|shadow|group|hosts|issue)\b|\bproc[/\\]+(?:self|version|\d+)\b|\b(?:win|boot)\.ini\b"
+    r"|\bsystem32\b|\bweb-inf[/\\]|\.ssh[/\\]|\bid_rsa\b|\bwp-config\.php\b|\bvar[/\\]+log[/\\]"
+    r"|\.htpasswd\b|\.env\b", _FLAGS,
+)
+# Eski sunucular `/` ve `.` karakterinin geçersiz UTF-8 yazımını süzgeçten SONRA çözerdi.
+# Yanındaki nokta/eğik çizgi şarttır: `%C0%AE` tek başına GBK kodlu bir Çince harftir.
+_OVERLONG: Final = re.compile(
+    r"(?:\.\.|(?:%(?:25)?c0%(?:25)?ae){2})(?:[/\\]|%(?:25)?c0%(?:25)?af|%(?:25)?c1%(?:25)?9c)", _FLAGS
+)
+_LOCAL_FILE: Final = re.compile(
+    r"\A\s*+(?:file:/{2,3}|(?:php|expect|phar|zip)://|/+etc/+(?:passwd|shadow)\b|/+proc/+self/"
+    r"|[a-z]:[/\\]+(?:windows|winnt|boot\.ini)\b)", _FLAGS,
+)
+_SEARCH_NAMES: Final[frozenset[str]] = frozenset({"q", "s", "query", "search", "keyword", "ara", "arama"})
+_PROBED_PATH: Final = re.compile(
+    r"/(?:\.(?:env(?:\.[\w-]{1,20})?|git/(?:config|head|index)|svn/(?:entries|wc\.db)|hg/hgrc|aws/credentials"
+    r"|ssh/\w{1,20}|htpasswd|npmrc|git-credentials|docker/config\.json|bash_history)"
+    r"|wp-config\.php[.~][\w.~-]{0,20}|(?:backup|dump|database|db)\.(?:sql|bak)(?:\.gz|\.zip)?"
+    r"|etc/(?:passwd|shadow))\Z", _FLAGS,
+)
+
+
+def _inspect_value(request: WebRequest, value: RequestValue) -> WebHit | None:
+    text = value.text
+    for climb in _CLIMB.finditer(text):
+        position = climb.start()
+        if _SENSITIVE.search(text, position) is not None:
+            return make_hit(
+                request, value, position, "Dizin atlamayla hassas dosya", weak=is_prose(text, position)
+            )
+        # Kaynak kodu taşıyan gövdede `../../../` sıradan bir içe aktarma yoludur.
+        if value.location != BODY and len(_DOTS.findall(climb.group())) >= config.TRAVERSAL_MIN_DEPTH:
+            return make_hit(request, value, position, "Dizin atlama", weak=True)
+    # Alan adı olmayan değer (JSON, düz gövde) dosya parametresi olduğunu göstermez.
+    if value.name and (match := _LOCAL_FILE.match(text)) is not None:
+        weak = value.name.lower() in _SEARCH_NAMES
+        return make_hit(request, value, match.start(), "Yerel dosya okuma", weak=weak)
+    return None
+
+
+def _inspect(request: WebRequest) -> WebHit | None:
+    """İstekteki en güçlü dosya okuma izi."""
+    target = request.message.target or ""
+    if "%" in target and (match := _OVERLONG.search(target)) is not None and "%" in match.group():
+        return make_hit(request, RequestValue(PATH, "", target), match.start(), "Geçersiz UTF-8 ile dizin atlama")
+    weak = None
+    for value in request.values:
+        if value.location == USER_AGENT:
+            continue
+        hit = _inspect_value(request, value)
+        if hit is None and value.location == PATH and (match := _PROBED_PATH.search(value.text)) is not None:
+            hit = make_hit(request, value, match.start(), _PROBE, weak=True)
+        if hit is not None and not hit.weak:
+            return hit
+        weak = weak or hit
+    return weak
+
+
+def _select(hits: list[WebHit]) -> list[WebHit]:
+    """Rapora girecek izler: güçlü iz varsa zayıflar, tek tük yoklamalar ise her zaman atılır."""
+    probes = [hit for hit in hits if hit.technique == _PROBE]
+    paths = {(hit.request.message.target or "").partition("?")[0].lower() for hit in probes}
+    many = len(paths) >= config.SENSITIVE_PROBE_THRESHOLD
+    has_strong = any(not hit.weak for hit in hits)
+    return [
+        hit for hit in hits
+        # Reddedilmeyen tek yoklama bile önemlidir: `.env` parolaları taşır.
+        if (hit.technique == _PROBE and (many or hit.request.accepted))
+        or (hit.technique != _PROBE and (not hit.weak or not has_strong))
+    ]
+
+
+def _severity(hits: list[WebHit]) -> ThreatSeverity:
+    if any(not hit.weak and hit.request.accepted for hit in hits):
+        return ThreatSeverity.HIGH
+    if any(not hit.weak or (hit.technique == _PROBE and hit.request.accepted) for hit in hits):
+        return ThreatSeverity.MEDIUM
+    return ThreatSeverity.LOW
+
+
+def detect_path_traversal(ctx: DetectionContext) -> list[ThreatFinding]:
+    """Web sunucusundan yayınlanmaması gereken dosyaları isteyen kaynakları bulur.
+
+    Üç yol izlenir: `../` ile üst dizine çıkma, dosya parametresine yerel yol yazma ve
+    unutulmuş dosyaları (`.env`, `.git/config`) yoklama. Dosyanın gerçekten verilip
+    verilmediği yanıt gövdesinden anlaşılır, o da saklanmaz; metin bunu söyler.
+    """
+    logger.info("Dizin atlama kuralı çalıştırılıyor...")
+    findings: list[ThreatFinding] = []
+
+    for (src_ip, dst_ip), hits in group_hits(ctx.web_requests, _inspect).items():
+        shown = _select(hits)
+        if not shown:
+            continue
+        evidence = hit_evidence(shown)
+        findings.append(
+            ThreatFinding(
+                rule_id="SEC-TRAVERSAL-001",
+                title="Dizin Atlama / Hassas Dosya İsteği",
+                severity=_severity(shown),
+                description=(
+                    f"{src_ip} adresi {dst_ip} adresindeki web sunucusundan yayınlanmaması gereken dosyalara "
+                    f"yönelik {len(shown)} istek yaptı. Bunların {evidence['success_status_count']} tanesine 2xx "
+                    "yanıtı döndü; her adrese 200 dönen siteler olduğu için bu, dosyanın verildiğini kanıtlamaz, "
+                    "yanıtın içeriği incelenmeli. Yetkili bir zafiyet taraması da aynı izi bırakır."
+                ),
+                evidence=evidence,
+                source=src_ip,
+                destination=dst_ip,
+                timestamp=shown[0].request.epoch_time,
+            )
+        )
+
+    logger.info("Dizin atlama kuralı tamamlandı. %d bulgu üretildi.", len(findings))
+    return findings
