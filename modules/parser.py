@@ -1,7 +1,7 @@
 # modules/parser.py
 """
 Automated PCAP Forensic Analysis Tool - PCAP Parser Module
-PcapReader akış mimarisi, UTC epoch zaman damgası ve Dataclass veri yapısı ile PCAP çözümleme.
+Akış halinde okuma, UTC epoch zaman damgası ve Dataclass veri yapısı ile PCAP çözümleme.
 """
 
 import gzip
@@ -9,13 +9,13 @@ import logging
 import sys
 from collections.abc import Iterator
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
 
 # Scapy standart katmanları
-from scapy.all import ARP, DHCP, DNS, ICMP, IP, NTP, SNMP, TCP, UDP, IPv6, PcapReader
+from scapy.all import ARP, DHCP, DNS, ICMP, IP, NTP, SNMP, TCP, UDP, IPv6, RawPcapReader, conf
 from scapy.error import Scapy_Exception
 from scapy.layers.inet6 import _ICMPv6
-from scapy.packet import NoPayload, Packet
+from scapy.packet import NoPayload, Packet, Raw
 
 # TLS katmanını güvenli içe aktarma
 try:
@@ -33,9 +33,12 @@ except (ImportError, ModuleNotFoundError):
     HTTPResponse = None
 
 import config
+from modules.fast_headers import HeaderFields, HeaderReader, application_from_ports
 from modules.models import PacketInfo
 
 logger = logging.getLogger(__name__)
+
+_LINKTYPE_ETHERNET = 1
 
 
 def _intern(value: str | None) -> str | None:
@@ -54,6 +57,19 @@ def _intern(value: str | None) -> str | None:
     if isinstance(value, str):
         return sys.intern(str(value))
     return value
+
+
+def _plausible_wire_length(captured: int, wire_length: int | None) -> int:
+    """Paketin AĞDAKİ boyutunu döndürür (yakalanan bayt sayısını değil).
+
+    `tcpdump -s 96` gibi kırpılmış capture'larda ikisi çok farklıdır: 1514
+    baytlık paket 96 sayılıyor, hacim istatistikleri ve SEC-EXFIL-001
+    trafiği ~15 kat küçük görüyordu. Akla sığmayan bir değer (bozuk kayıt)
+    sahte bir sızdırma bulgusu üretmesin diye yok sayılır.
+    """
+    if isinstance(wire_length, int) and captured < wire_length <= config.MAX_PLAUSIBLE_WIRE_LENGTH:
+        return wire_length
+    return captured
 
 
 class _CaptureStream:
@@ -220,12 +236,7 @@ class PCAPParser:
     ) -> str | None:
         """Uygulama katmanı protokolünü tespit eder (Scapy katmanları ve port fallback).
 
-        Port fallback'i `transport_protocol`'ü dikkate alır: HTTP/TLS/SSH/FTP
-        yalnızca TCP üzerinde anlamlıdır. Bunun kontrol edilmemesi, günümüzde
-        çok yaygın olan QUIC/HTTP3 trafiğini (UDP/443, örn. Cloudflare/Google
-        CDN'leri) "TLS" olarak yanlış sınıflandırıyordu — TLS'in kendisi
-        yalnızca TCP üzerinde koşar, QUIC ise kendi (UDP tabanlı) şifreleme
-        katmanına sahiptir ve raporlarda ayrı bir protokol olarak görünmelidir.
+        Hiçbir katman tanınmazsa port numarasına bakılır (`application_from_ports`).
         """
         # ICMP hata mesajları, hataya yol açan paketin başlığını ALINTILAR.
         # Alıntılanan DNS/TLS içeriği bu paketin kendi uygulama trafiği değildir.
@@ -247,29 +258,7 @@ class PCAPParser:
         ):
             return "HTTP"
 
-        ports = {src_port, dst_port} - {None}
-        is_tcp = transport_protocol == "TCP"
-
-        if 53 in ports:
-            return "DNS"
-        if (443 in ports or 8443 in ports) and not is_tcp:
-            return "QUIC"
-        if (80 in ports or 8080 in ports) and is_tcp:
-            return "HTTP"
-        if (443 in ports or 8443 in ports) and is_tcp:
-            return "TLS"
-        if 22 in ports and is_tcp:
-            return "SSH"
-        if (21 in ports or 20 in ports) and is_tcp:
-            return "FTP"
-        if 67 in ports or 68 in ports:
-            return "DHCP"
-        if 123 in ports:
-            return "NTP"
-        if 161 in ports or 162 in ports:
-            return "SNMP"
-
-        return None
+        return application_from_ports(src_port, dst_port, transport_protocol)
 
     # DNS resource record tipleri: A (IPv4) ve AAAA (IPv6). Sadece bu
     # tipler bir IP adresine karşılık gelir; CNAME/TXT/NS/MX gibi diğer
@@ -355,19 +344,79 @@ class PCAPParser:
             return config.DEFAULT_FLAGS
 
     @staticmethod
-    def _wire_length(packet: Packet) -> int:
-        """Paketin AĞDAKİ boyutunu döndürür (yakalanan bayt sayısını değil).
+    def _dissect(raw: bytes, metadata: Any, linktype: int) -> Packet:
+        """Ham kaydı Scapy paketine çevirir (`PcapReader.read_packet` ile aynı sonuç).
 
-        `tcpdump -s 96` gibi kırpılmış capture'larda ikisi çok farklıdır: 1514
-        baytlık paket 96 sayılıyor, hacim istatistikleri ve SEC-EXFIL-001
-        trafiği ~15 kat küçük görüyordu. Akla sığmayan bir değer (bozuk kayıt)
-        sahte bir sızdırma bulgusu üretmesin diye yok sayılır.
+        Bağlantı tipi bilinmiyorsa ya da çözümleme hata verirse paket atılmaz,
+        içeriği ham bayt olarak korunur.
         """
-        captured = len(packet)
-        wire_length = getattr(packet, "wirelen", None)
-        if isinstance(wire_length, int) and captured < wire_length <= config.MAX_PLAUSIBLE_WIRE_LENGTH:
-            return wire_length
-        return captured
+        try:
+            packet = conf.l2types.num2layer[linktype](raw)
+        except Exception:
+            packet = Raw(raw)
+        packet.wirelen = metadata.wirelen
+        return packet
+
+    @staticmethod
+    def _epoch_time(metadata: Any, nano: bool) -> float | None:
+        """Kaydın zaman damgası; pcapng "simple packet" blokları gibi damgasız kayıtta None.
+
+        Tam sayı bölmesi doğru yuvarlanır; Scapy'nin Decimal hesabıyla aynı
+        değeri verir ama çok daha ucuzdur.
+        """
+        if hasattr(metadata, "tshigh"):
+            if metadata.tshigh is None:
+                return None
+            return ((metadata.tshigh << 32) + metadata.tslow) / metadata.tsresol
+        resolution = 10**9 if nano else 10**6
+        return (metadata.sec * resolution + metadata.usec) / resolution
+
+    def _parse_record(
+        self, raw: bytes, metadata: Any, reader: Any, headers: HeaderReader, index: int
+    ) -> PacketInfo:
+        """Okuyucudan gelen tek bir ham kaydı PacketInfo'ya dönüştürür.
+
+        Sıradan TCP/UDP paketleri `HeaderReader` ile, geri kalan her şey Scapy ile
+        çözülür. Hızlı yoldaki beklenmedik bir hata paketi düşürmez, Scapy'ye bırakır.
+        """
+        linktype = getattr(metadata, "linktype", None)
+        if linktype is None:
+            linktype = reader.linktype
+        epoch_time = self._epoch_time(metadata, getattr(reader, "nano", False))
+
+        if linktype == _LINKTYPE_ETHERNET and epoch_time is not None:
+            try:
+                fields = headers.read(raw)
+            except Exception as err:
+                logger.debug("Paket #%d hızlı yolda okunamadı, Scapy'ye bırakılıyor: %s", index, err)
+                fields = None
+            if fields is not None:
+                return self._from_headers(fields, raw, metadata, epoch_time, index)
+
+        packet = self._dissect(raw, metadata, linktype)
+        if epoch_time is not None:
+            packet.time = epoch_time
+        return self._parse_single_packet(packet, index)
+
+    @staticmethod
+    def _from_headers(
+        fields: HeaderFields, raw: bytes, metadata: Any, epoch_time: float, index: int
+    ) -> PacketInfo:
+        """Hızlı yolda okunan alanlardan PacketInfo kurar."""
+        return PacketInfo(
+            id=index,
+            epoch_time=epoch_time,
+            src_ip=fields.src_ip,
+            dst_ip=fields.dst_ip,
+            is_ipv6=fields.is_ipv6,
+            network_protocol="IPv6" if fields.is_ipv6 else "IPv4",
+            transport_protocol=fields.transport_protocol,
+            application_protocol=fields.application_protocol,
+            length=_plausible_wire_length(len(raw), metadata.wirelen),
+            src_port=fields.src_port,
+            dst_port=fields.dst_port,
+            tcp_flags=fields.tcp_flags,
+        )
 
     def _parse_single_packet(self, packet: Packet, index: int) -> PacketInfo:
         """Tek bir Scapy paketini PacketInfo dataclass modeline dönüştürür."""
@@ -427,7 +476,7 @@ class PCAPParser:
             network_protocol=_intern(network_protocol),
             transport_protocol=_intern(transport_protocol),
             application_protocol=_intern(application_protocol),
-            length=self._wire_length(packet),
+            length=_plausible_wire_length(len(packet), getattr(packet, "wirelen", None)),
             src_port=src_port,
             dst_port=dst_port,
             tcp_flags=_intern(tcp_flags),
@@ -439,7 +488,7 @@ class PCAPParser:
         )
 
     def parse(self) -> list[PacketInfo]:
-        """PCAP dosyasını PcapReader ile akış halinde okur ve PacketInfo listesi döndürür.
+        """PCAP dosyasını RawPcapReader ile akış halinde okur ve PacketInfo listesi döndürür.
 
         Akış yarıda kesilirse o ana kadar okunan paketler KORUNUR ve durum
         `capture_notes` ile raporlara taşınır: Ctrl+C ile durdurulmuş ya da
@@ -455,11 +504,12 @@ class PCAPParser:
         incomplete = False
         try:
             stream = _CaptureStream(self.file_path)
-            with PcapReader(stream) as reader:
-                for packet in reader:
+            headers = HeaderReader()
+            with RawPcapReader(stream) as reader:
+                for raw, metadata in reader:
                     packet_count += 1
                     try:
-                        parsed_packets.append(self._parse_single_packet(packet, packet_count))
+                        parsed_packets.append(self._parse_record(raw, metadata, reader, headers, packet_count))
                     except Exception as pkt_err:
                         logger.warning("Paket #%d işlenirken hata oluştu, atlanıyor: %s", packet_count, pkt_err)
                 incomplete = stream.truncated or stream.has_unread_data()

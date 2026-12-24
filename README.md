@@ -197,7 +197,7 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 ## Current Features
 
 - PCAP / PCAPNG parsing
-- Streaming packet parsing (`PcapReader`, never `rdpcap`) — but see [the memory limitation](#memory-on-very-large-captures)
+- Streaming packet parsing (`RawPcapReader`, never `rdpcap`), with ordinary TCP/UDP headers read directly and Scapy reserved for the rest — but see [the memory limitation](#memory-on-very-large-captures)
 - General traffic statistics
 - Protocol statistics
 - Rule-based threat detection (12 rules, see below)
@@ -246,7 +246,7 @@ All thresholds and time windows are defined in `config.py`, which is the single 
 
 ```
 Automated-PCAP-Forensic/
-├── modules/                 # parser, statistics, threat_detector, threat_intel, models
+├── modules/                 # parser, statistics, threat_detector, threat_intel, models, fast_headers
 │   │                        # risk, integrity, intel_consensus, intel_findings, presentation, charts, reporter
 │   ├── rules/               # detection rules by family + shared helpers (RULES list)
 │   └── exporters/           # JSON / CSV / PDF export formats (shared ExportPayload)
@@ -311,7 +311,7 @@ Every capability the project set out to build is implemented, tested and running
 - CSV Export
 - PDF Export
 - Docker Support
-- Test suite (469 tests, 96% coverage)
+- Test suite (481 tests, 96% coverage)
 - Environment-based Configuration
 - Comprehensive Error Handling
 
@@ -335,7 +335,7 @@ pip-audit                                           # dependency vulnerability s
 
 Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency vulnerability scan (`pip-audit`, covering transitive dependencies) and the test suite on every push.
 
-**Current status:** 469 / 469 tests passing · **96%** total coverage (branch coverage enabled)
+**Current status:** 481 / 481 tests passing · **96%** total coverage (branch coverage enabled)
 
 | Module | Coverage |
 | --- | --- |
@@ -343,6 +343,7 @@ Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency v
 | `modules/exporters/base.py` | 100% |
 | `modules/output_paths.py` | 100% |
 | `modules/integrity.py` | 100% |
+| `modules/fast_headers.py` | 100% |
 | `modules/intel_consensus.py` | 100% |
 | `modules/charts.py` | 99% |
 | `modules/risk.py` | 98% |
@@ -355,7 +356,7 @@ Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency v
 | `modules/models.py` | 94% |
 | `modules/statistics.py` | 96% |
 | `modules/exporters/csv_exporter.py` | 92% |
-| `modules/parser.py` | 94% |
+| `modules/parser.py` | 95% |
 | `modules/exporters/json_exporter.py` | 88% |
 | `modules/intel_findings.py` | 95% |
 | `modules/threat_intel.py` | 88% |
@@ -379,7 +380,7 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
 
 ### Memory on very large captures
 
-Parsing streams the file (`PcapReader`, never `rdpcap`), but the resulting `PacketInfo` objects are all held in memory, because the detection rules need to see the whole capture.
+Parsing streams the file (`RawPcapReader`, never `rdpcap`), but the resulting `PacketInfo` objects are all held in memory, because the detection rules need to see the whole capture.
 
 Measured on a 300k-packet capture with realistic IP diversity: roughly **310 bytes per packet** held after parsing, peaking at ~500 bytes during detection. So roughly:
 

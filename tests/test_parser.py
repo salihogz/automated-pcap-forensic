@@ -305,10 +305,11 @@ def test_parse_raises_for_unsupported_extension(tmp_path):
 
 
 def test_parse_continues_after_single_packet_failure(tmp_path):
+    # DNS portu: paketler Scapy yolundan (_parse_single_packet) geçmeli.
     packets = [
-        make_tcp_packet(src="10.0.0.1", dst="10.0.0.2", sport=1111, dport=80),
-        make_tcp_packet(src="10.0.0.3", dst="10.0.0.4", sport=2222, dport=80),
-        make_tcp_packet(src="10.0.0.5", dst="10.0.0.6", sport=3333, dport=80),
+        make_udp_packet(src="10.0.0.1", dst="10.0.0.2", sport=1111, dport=53),
+        make_udp_packet(src="10.0.0.3", dst="10.0.0.4", sport=2222, dport=53),
+        make_udp_packet(src="10.0.0.5", dst="10.0.0.6", sport=3333, dport=53),
     ]
     pcap_file = tmp_path / "traffic.pcap"
     wrpcap(str(pcap_file), packets)
