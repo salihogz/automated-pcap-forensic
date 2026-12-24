@@ -81,6 +81,15 @@ def test_client_hello_split_over_two_segments_lands_on_the_completing_packet(par
     assert packets[2].app.client_hello.sni == "a.example"
 
 
+def test_second_handshake_on_the_same_endpoints_is_read(parse):
+    """Kaynak port yeniden kullanıldığında ikinci bağlantının SNI'ı da kanıttır."""
+    hello = _client_hello()
+    ip = IP(src="10.0.0.1", dst="203.0.113.9")
+    first = ETHER / ip / TCP(sport=40000, dport=443, seq=1000) / hello
+    second = ETHER / ip / TCP(sport=40000, dport=443, seq=900_000) / hello.replace(b"a.example", b"b.example")
+    assert [packet.app.client_hello.sni for packet in parse(first, second)] == ["a.example", "b.example"]
+
+
 def test_local_protocols(parse):
     dns = DNS(id=7, qr=1, qd=DNSQR(qname="wpad"), an=DNSRR(rrname="wpad", rdata="10.0.0.66"))
     dhcp = BOOTP(op=2, chaddr=b"\x02" * 6) / DHCP(options=[("message-type", "offer"), ("router", "10.0.0.66"), "end"])

@@ -264,6 +264,44 @@ SLOW_EXFIL_THRESHOLD_BYTES: int = 50 * 1024 * 1024
 SLOW_EXFIL_MIN_SENT_RATIO: int = 10
 
 # --------------------------------------------------------------------
+# Threat Detection: Yansıtma (amplification) saldırısı
+# --------------------------------------------------------------------
+# İstenmemiş yanıt gönderen farklı sunucu sayısı: iki gerçek saldırıda 69 (DNS) ve
+# 4028 (SNMP), ikisi de 1 MB üstü; 51 kayıtta tekil bir hedefe en çok 3 sunucu, 4 KB.
+AMPLIFICATION_TIME_WINDOW_SECONDS: int = 10
+AMPLIFICATION_SERVER_THRESHOLD: int = 10
+AMPLIFICATION_MIN_BYTES: int = 50_000
+# Servis portundan servis portuna giden küçük paket istek olabilir (NTP isteği 90 bayt).
+AMPLIFICATION_SAME_PORT_MIN_BYTES: int = 200
+# QOTD, CHARGEN, DNS, Portmap, NTP, NetBIOS, SNMP, CLDAP, MSSQL, SSDP, ARMS,
+# WS-Discovery, mDNS, Memcached
+AMPLIFICATION_PORTS: tuple[int, ...] = (
+    17, 19, 53, 111, 123, 137, 161, 389, 1434, 1900, 3283, 3702, 5353, 11211,
+)
+
+# --------------------------------------------------------------------
+# Threat Detection: TCP flood (ACK, RST, SYN-ACK)
+# --------------------------------------------------------------------
+# Bağlantısız paket: ACK flood'unda 10 saniyede 4980, gerçek SYN-ACK yansıtmasında
+# 7678; 51 kayıtta en çok 3. Eşik SYN flood ile aynı tutuldu.
+TCP_FLOOD_TIME_WINDOW_SECONDS: int = 10
+TCP_FLOOD_PACKET_THRESHOLD: int = 500
+
+# --------------------------------------------------------------------
+# Threat Detection: Slowloris (yavaş HTTP)
+# --------------------------------------------------------------------
+# Aynı anda açık, veri taşımayan bağlantı: 51 kayıtta sıradan bir tarayıcı bir
+# sunucuya en çok 10, bir bot 24 tuttu. Saldırı araçları 50 ile 250 arasında açar.
+SLOWLORIS_CONNECTION_THRESHOLD: int = 50
+# Sunucular yarım kalan isteği çoğunlukla 20-60 saniyede keser.
+SLOWLORIS_MIN_DURATION_SECONDS: int = 15
+# Yalnız veri sayılır, başlıklar düşülür. TLS el sıkışması sertifika yüzünden bunu
+# aşar: HTTPS üzerinden saldırı kaçar, karşılığında boşta bekleyen istemciler elenir.
+SLOWLORIS_MAX_REPLY_BYTES: int = 1000
+# Yavaş saldırı 10-15 saniyede bir satır gönderir; dosya yükleyen istemci çok daha hızlıdır.
+SLOWLORIS_MAX_SENT_BYTES_PER_SECOND: int = 50
+SLOWLORIS_PORTS: tuple[int, ...] = (80, 443, 8000, 8080, 8443, 8888)
+# --------------------------------------------------------------------
 # Threat Detection: DNS tüneli
 # --------------------------------------------------------------------
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
@@ -573,6 +611,18 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "SLOW_EXFIL_THRESHOLD_BYTES": "Yavaş veri sızdırma: gönderilen bayt",
     "SLOW_EXFIL_TIME_WINDOW_SECONDS": "Yavaş veri sızdırma: zaman penceresi (sn)",
     "SLOW_EXFIL_MIN_SENT_RATIO": "Yavaş veri sızdırma: en az giden/gelen oranı",
+    "AMPLIFICATION_SERVER_THRESHOLD": "Yansıtma: farklı sunucu sayısı",
+    "AMPLIFICATION_MIN_BYTES": "Yansıtma: en az toplam bayt",
+    "AMPLIFICATION_TIME_WINDOW_SECONDS": "Yansıtma: zaman penceresi (sn)",
+    "AMPLIFICATION_SAME_PORT_MIN_BYTES": "Yansıtma: aynı porttan gelen en küçük yanıt (bayt)",
+    "AMPLIFICATION_PORTS": "Yansıtma: izlenen kaynak portlar",
+    "TCP_FLOOD_PACKET_THRESHOLD": "TCP flood: bağlantısız paket sayısı",
+    "TCP_FLOOD_TIME_WINDOW_SECONDS": "TCP flood: zaman penceresi (sn)",
+    "SLOWLORIS_CONNECTION_THRESHOLD": "Slowloris: eşzamanlı bağlantı sayısı",
+    "SLOWLORIS_MIN_DURATION_SECONDS": "Slowloris: en kısa bağlantı süresi (sn)",
+    "SLOWLORIS_MAX_REPLY_BYTES": "Slowloris: en çok yanıt verisi (bayt)",
+    "SLOWLORIS_MAX_SENT_BYTES_PER_SECOND": "Slowloris: en yüksek gönderim hızı (bayt/sn)",
+    "SLOWLORIS_PORTS": "Slowloris: izlenen web portları",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",

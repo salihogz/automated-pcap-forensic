@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Final
 
 from modules.models import ThreatFinding
+from modules.rules.amplification import detect_amplification
 from modules.rules.beaconing import detect_beaconing
 from modules.rules.context import DetectionContext
 from modules.rules.dns import detect_dga_domains, detect_dns_tunneling, detect_long_domains
@@ -26,6 +27,7 @@ from modules.rules.port_scans import detect_port_scan, detect_syn_scan
 from modules.rules.recon import detect_ping_sweep, detect_stealth_scan
 from modules.rules.slow_exfiltration import detect_slow_exfiltration
 from modules.rules.spam import detect_spam_sender
+from modules.rules.tcp_dos import detect_slowloris, detect_tcp_flood
 
 type Rule = Callable[[DetectionContext], list[ThreatFinding]]
 
@@ -55,4 +57,7 @@ RULES: Final[tuple[Rule, ...]] = (
     detect_lateral_movement,
     detect_distributed_logins,
     detect_slow_exfiltration,
+    detect_amplification,
+    detect_tcp_flood,
+    detect_slowloris,
 )
