@@ -221,6 +221,14 @@ AMPLIFICATION_PORTS: tuple[int, ...] = (
 )
 
 # --------------------------------------------------------------------
+# Threat Detection: TCP flood (ACK, RST, SYN-ACK)
+# --------------------------------------------------------------------
+# Bağlantısız paket: ACK flood'unda 10 saniyede 4980, gerçek SYN-ACK yansıtmasında
+# 7678; 51 kayıtta en çok 3. Eşik SYN flood ile aynı tutuldu.
+TCP_FLOOD_TIME_WINDOW_SECONDS: int = 10
+TCP_FLOOD_PACKET_THRESHOLD: int = 500
+
+# --------------------------------------------------------------------
 # Threat Detection: DNS tüneli
 # --------------------------------------------------------------------
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
@@ -519,6 +527,8 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "AMPLIFICATION_TIME_WINDOW_SECONDS": "Yansıtma: zaman penceresi (sn)",
     "AMPLIFICATION_SAME_PORT_MIN_BYTES": "Yansıtma: aynı porttan gelen en küçük yanıt (bayt)",
     "AMPLIFICATION_PORTS": "Yansıtma: izlenen kaynak portlar",
+    "TCP_FLOOD_PACKET_THRESHOLD": "TCP flood: bağlantısız paket sayısı",
+    "TCP_FLOOD_TIME_WINDOW_SECONDS": "TCP flood: zaman penceresi (sn)",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",
