@@ -2,6 +2,7 @@
 """Yoğun oturum denemesi kuralı: SEC-LOGIN-BURST-001."""
 import logging
 from collections import defaultdict
+from collections.abc import Iterator
 from statistics import median
 from typing import Final
 
@@ -16,6 +17,53 @@ logger = logging.getLogger(__name__)
 _SERVICE_NAMES: Final[dict[int, str]] = {
     21: "FTP", 22: "SSH", 23: "Telnet", 1433: "MSSQL", 3306: "MySQL", 3389: "RDP", 5900: "VNC",
 }
+_SSH_PORT: Final = 22
+
+
+def _collect_login_flows(ctx: DetectionContext) -> dict[tuple[str, str, int], list[Flow]]:
+    """(kaynak, hedef, port) -> oturum açma servisine kurulan bağlantılar."""
+    services: dict[tuple[str, str, int], list[Flow]] = defaultdict(list)
+    for flow in ctx.flows:
+        if flow.established and flow.dst_port in config.LOGIN_BURST_PORTS:
+            services[flow.src_ip, flow.dst_ip, flow.dst_port].append(flow)
+    return services
+
+
+def _is_brief(flow: Flow, max_sent_bytes: int) -> bool:
+    """Bitmiş, kısa ve küçük bir bağlantı mı?
+
+    Kayıt sonunda hâlâ açık olan oturumun süresi bilinmez; yeni başlamış uzun bir
+    oturum kısa sanılmasın diye bağlantının kapandığı görülmüş olmalıdır.
+    """
+    return (
+        flow.closed and flow.duration <= config.LOGIN_ATTEMPT_MAX_DURATION_SECONDS and flow.sent_bytes <= max_sent_bytes
+    )
+
+
+def _find_bursts(dst_port: int, flows: list[Flow]) -> Iterator[tuple[int, list[Flow]]]:
+    """Tek kaynağın tek servise yoğun bağlandığı pencereleri (pencere süresi, akışlar) olarak verir.
+
+    SSH araçları bağlantı başına birkaç parola dener ve kısa bir liste genel
+    eşiğe ulaşmadan biter. SSH'ta daha düşük eşik ancak boyutla güvenlidir:
+    başarılı bir oturum daha çok, yalnız portu yoklayan bir izleme aracı daha az
+    bayt gönderir.
+    """
+    window = config.LOGIN_BURST_TIME_WINDOW_SECONDS
+    found = False
+    for left, right in slide_count_windows(flows, window, config.LOGIN_BURST_CONNECTION_THRESHOLD):
+        found = True
+        yield window, flows[left:right]
+
+    # Genel eşik aşıldıysa kaynak zaten bildirildi; kalan birkaç bağlantı yeni bir olay değildir.
+    if found or dst_port != _SSH_PORT:
+        return
+    window = config.SSH_BURST_TIME_WINDOW_SECONDS
+    attempts = [
+        flow for flow in flows
+        if flow.sent_bytes >= config.SSH_ATTEMPT_MIN_SENT_BYTES and _is_brief(flow, config.SSH_ATTEMPT_MAX_SENT_BYTES)
+    ]
+    for left, right in slide_count_windows(attempts, window, config.SSH_BURST_CONNECTION_THRESHOLD):
+        yield window, attempts[left:right]
 
 
 def detect_login_bursts(ctx: DetectionContext) -> list[ThreatFinding]:
@@ -31,16 +79,9 @@ def detect_login_bursts(ctx: DetectionContext) -> list[ThreatFinding]:
     """
     logger.info("Yoğun oturum denemesi kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []
-    time_window = config.LOGIN_BURST_TIME_WINDOW_SECONDS
 
-    services: dict[tuple[str, str, int], list[Flow]] = defaultdict(list)
-    for flow in ctx.flows:
-        if flow.established and flow.dst_port in config.LOGIN_BURST_PORTS:
-            services[flow.src_ip, flow.dst_ip, flow.dst_port].append(flow)
-
-    for (src_ip, dst_ip, dst_port), flows in services.items():
-        for left, right in slide_count_windows(flows, time_window, config.LOGIN_BURST_CONNECTION_THRESHOLD):
-            window = flows[left:right]
+    for (src_ip, dst_ip, dst_port), flows in _collect_login_flows(ctx).items():
+        for time_window, window in _find_bursts(dst_port, flows):
             service = _SERVICE_NAMES.get(dst_port, "oturum")
             findings.append(
                 ThreatFinding(

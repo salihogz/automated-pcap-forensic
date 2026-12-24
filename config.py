@@ -216,6 +216,22 @@ LATERAL_HOST_THRESHOLD: int = 10
 LATERAL_PORTS: tuple[int, ...] = (139, 445, 3389, 5985, 5986)
 
 # --------------------------------------------------------------------
+# Threat Detection: Kısa oturum denemesi
+# --------------------------------------------------------------------
+# Ölçülen parola denemelerinde SSH bağlantısı en çok 19, Telnet 15 saniye sürdü;
+# kalabalık bir SSH sunucusunun olağan oturumları 23-58 saniyeydi.
+LOGIN_ATTEMPT_MAX_DURATION_SECONDS: int = 20
+# Kısa SSH parola listesi: iki kayıtta bir saniyede 7 ve 14 bağlantı, her biri
+# 1947-2729 bayt gönderdi (uzun listede en çok 2911). `ssh host true` gibi en kısa
+# başarılı oturum yaklaşık 3400 bayttır; portu yoklayan izleme aracı birkaç yüz.
+# Kuantum sonrası anahtar değişimi yapan bir deneme aracı üst sınırı aşar ve kaçar;
+# sınır yükseltilseydi sık bağlanan bir yönetim betiği alarm verirdi.
+SSH_BURST_TIME_WINDOW_SECONDS: int = 60
+SSH_BURST_CONNECTION_THRESHOLD: int = 5
+SSH_ATTEMPT_MIN_SENT_BYTES: int = 1500
+SSH_ATTEMPT_MAX_SENT_BYTES: int = 3200
+
+# --------------------------------------------------------------------
 # Threat Detection: DNS tüneli
 # --------------------------------------------------------------------
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
@@ -512,6 +528,11 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "LATERAL_HOST_THRESHOLD": "İç ağda yayılma: farklı iç makine sayısı",
     "LATERAL_TIME_WINDOW_SECONDS": "İç ağda yayılma: zaman penceresi (sn)",
     "LATERAL_PORTS": "İç ağda yayılma: izlenen portlar",
+    "LOGIN_ATTEMPT_MAX_DURATION_SECONDS": "Oturum denemesi: kısa sayılan en uzun bağlantı (sn)",
+    "SSH_BURST_CONNECTION_THRESHOLD": "Kısa SSH denemesi: bağlantı sayısı",
+    "SSH_BURST_TIME_WINDOW_SECONDS": "Kısa SSH denemesi: zaman penceresi (sn)",
+    "SSH_ATTEMPT_MIN_SENT_BYTES": "Kısa SSH denemesi: en az giden bayt",
+    "SSH_ATTEMPT_MAX_SENT_BYTES": "Kısa SSH denemesi: en çok giden bayt",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",
