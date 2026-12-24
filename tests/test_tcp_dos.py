@@ -1,11 +1,11 @@
 # tests/test_tcp_dos.py
-"""SEC-TCP-FLOOD-001: kurulmuş bağlantısı olmayan paketlerin tek hedefe yığılması."""
+"""SEC-TCP-FLOOD-001 ve SEC-SLOWLORIS-001."""
 import pytest
 
 import config
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
-from modules.rules.tcp_dos import detect_tcp_flood
+from modules.rules.tcp_dos import detect_slowloris, detect_tcp_flood
 
 T0 = 1_700_000_000.0
 ATTACKER, SERVER, OTHER_SERVER = "93.184.216.34", "192.168.1.80", "192.168.1.81"
@@ -193,3 +193,111 @@ def test_flood_packets_without_time_are_ignored():
 def test_ipv6_flood_is_reported():
     [finding] = _floods(_flood(src="2606:2800::1", dst="2001:db8::80"))
     assert finding.destination == "2001:db8::80"
+
+
+# --- Slowloris ---
+
+CONNECTIONS = config.SLOWLORIS_CONNECTION_THRESHOLD
+HOLD = config.SLOWLORIS_MIN_DURATION_SECONDS
+
+
+def _slow(count=CONNECTIONS, *, src=ATTACKER, dst=SERVER, port=80, hold=HOLD, start=0.0, step=0.0,
+          reply=66, sent=70, first_port=20000, **overrides):
+    """`count` bağlantı: el sıkışma, `hold` saniye sonra bir satır başlık ve sunucunun yanıtı."""
+    packets = []
+    for i in range(count):
+        begin, sport = start + i * step, first_port + i
+        there, back = (src, sport, dst, port), (dst, port, src, sport)
+        packets += [
+            _tcp(begin, *there, "S", 66, **overrides), _tcp(begin, *back, "SA", 66, **overrides),
+            _tcp(begin + hold / 2, *back, "A", reply, **overrides),
+            _tcp(begin + hold, *there, "PA", sent, **overrides),
+        ]
+    return packets
+
+
+def _slows(packets) -> list[ThreatFinding]:
+    return detect_slowloris(DetectionContext(packets))
+
+
+def test_slowloris_is_reported_with_full_evidence():
+    [finding] = _slows(_slow())
+
+    assert (finding.rule_id, finding.severity) == ("SEC-SLOWLORIS-001", ThreatSeverity.MEDIUM)
+    assert (finding.source, finding.destination, finding.timestamp) == (ATTACKER, SERVER, T0)
+    assert finding.evidence == {
+        "concurrent_connection_count": CONNECTIONS,
+        "connection_count": CONNECTIONS,
+        "target_port": 80,
+        "median_duration_seconds": HOLD,
+        "median_sent_bytes": 136,
+        "median_received_bytes": 132,
+        "first_seen_epoch": T0,
+        "last_seen_epoch": T0 + HOLD,
+    }
+
+
+def test_one_connection_below_threshold_is_silent():
+    assert not _slows(_slow(CONNECTIONS - 1))
+
+
+def test_connections_must_be_open_at_the_same_time():
+    """Biri kapanırken öbürü açılan bağlantılar üst üste binmez."""
+    assert not _slows(_slow(CONNECTIONS - 1) + _slow(1, start=HOLD, first_port=60000))
+    assert _slows(_slow(CONNECTIONS - 1) + _slow(1, start=HOLD - 0.1, first_port=60000))
+
+
+def test_peak_and_its_time_are_reported():
+    [finding] = _slows(_slow(5) + _slow(start=100, step=0.01, first_port=40000))
+    assert finding.evidence["concurrent_connection_count"] == CONNECTIONS
+    assert finding.evidence["connection_count"] == CONNECTIONS + 5
+    assert finding.timestamp == pytest.approx(T0 + 100 + (CONNECTIONS - 1) * 0.01, abs=0.001)
+
+
+def test_short_connections_are_silent():
+    assert not _slows(_slow(CONNECTIONS * 4, hold=HOLD - 0.1))
+
+
+def test_office_behind_nat_that_receives_pages_is_silent():
+    limit = config.SLOWLORIS_MAX_REPLY_BYTES
+    assert not _slows(_slow(CONNECTIONS * 4, reply=66 + limit + 1))
+    assert _slows(_slow(reply=66 + limit))
+
+
+def test_uploading_clients_are_silent():
+    limit = config.SLOWLORIS_MAX_SENT_BYTES_PER_SECOND * HOLD
+    assert not _slows(_slow(CONNECTIONS * 4, sent=66 + limit + 1))
+    assert _slows(_slow(sent=66 + limit))
+
+
+def test_acknowledgements_of_a_long_attack_are_not_data():
+    packets = _slow(hold=3600)
+    for i in range(CONNECTIONS):
+        packets += [_tcp(1 + n * 12, SERVER, 80, ATTACKER, 20000 + i, "A", 66) for n in range(290)]
+    assert _slows(packets)
+
+
+def test_unanswered_connections_are_silent():
+    assert not _slows([p for p in _slow(CONNECTIONS * 2) if p.src_ip == ATTACKER])
+
+
+def test_other_services_are_silent():
+    assert not _slows(_slow(port=5432))
+
+
+def test_connections_of_different_sources_are_not_added_up():
+    assert not _slows(_slow(CONNECTIONS - 1) + _slow(CONNECTIONS - 1, src="93.184.216.35"))
+
+
+def test_one_server_does_not_hide_the_next():
+    findings = _slows(_slow(3) + _slow(dst=OTHER_SERVER) + _slow(dst="192.168.1.82"))
+    assert [f.destination for f in findings] == [OTHER_SERVER, "192.168.1.82"]
+
+
+def test_slow_connections_without_time_are_ignored():
+    assert not _slows(_slow(epoch_time=0.0))
+
+
+def test_ipv6_slowloris_is_reported():
+    [finding] = _slows(_slow(src="2606:2800::1", dst="2001:db8::80"))
+    assert finding.source == "2606:2800::1"

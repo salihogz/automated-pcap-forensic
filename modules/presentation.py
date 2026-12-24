@@ -76,6 +76,7 @@ _EVIDENCE_LABELS: Final[dict[str, str]] = {
     "largest_reply_bytes": "En Büyük Yanıt (Byte)",
     "reflector_port": "Yansıtıcı Port",
     "tcp_packet_types": "TCP Paket Türleri",
+    "concurrent_connection_count": "Eşzamanlı Bağlantı Sayısı",
     "domains": "Alan Adları",
     "tekrar_sayisi": "Tekrar Sayısı",
     # "İlk/Son Görülme" (yukarıda) son pencerenin kendi sınırlarıdır; aynı ad

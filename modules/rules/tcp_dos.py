@@ -1,8 +1,9 @@
 # modules/rules/tcp_dos.py
-"""TCP hizmet engelleme kuralı: SEC-TCP-FLOOD-001."""
+"""TCP hizmet engelleme kuralları: SEC-TCP-FLOOD-001 ve SEC-SLOWLORIS-001."""
 import logging
 from collections import Counter, defaultdict
 from math import inf
+from statistics import median
 
 import config
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
@@ -12,6 +13,9 @@ from modules.rules.flows import Flow
 from modules.rules.windows import slide_count_windows
 
 logger = logging.getLogger(__name__)
+
+# Zaman damgalı bir TCP paketinin Ethernet, IPv4 ve TCP başlıkları.
+_HEADER_BYTES = 66
 
 
 def _packet_kind(flags: str) -> str | None:
@@ -185,4 +189,87 @@ def detect_tcp_flood(ctx: DetectionContext) -> list[ThreatFinding]:
             )
 
     logger.info("TCP flood kuralı tamamlandı. %d bulgu üretildi.", len(findings))
+    return findings
+
+
+def _is_starved(flow: Flow) -> bool:
+    """Uzun süre açık kalıp neredeyse hiç veri taşımayan bir web bağlantısı mı?
+
+    Başlıklar düşülür: saldırı saatlerce sürerse yalnız onay paketleri bile
+    kilobaytlar tutar ve bağlantı veri taşıyor gibi görünürdü.
+    """
+    return (
+        flow.protocol == "TCP" and flow.established and flow.dst_port in config.SLOWLORIS_PORTS
+        and flow.duration >= config.SLOWLORIS_MIN_DURATION_SECONDS
+        and flow.received_bytes - flow.received_packets * _HEADER_BYTES <= config.SLOWLORIS_MAX_REPLY_BYTES
+        and flow.sent_bytes - flow.sent_packets * _HEADER_BYTES
+        <= flow.duration * config.SLOWLORIS_MAX_SENT_BYTES_PER_SECOND
+    )
+
+
+def _peak_concurrency(flows: list[Flow]) -> tuple[int, float]:
+    """Aynı anda açık en çok bağlantı ve o ana ilk ulaşılan zaman.
+
+    Aynı anda kapanan ve açılan iki bağlantı üst üste binmiş sayılmaz (-1 önce gelir).
+    """
+    events = sorted([(f.first_seen, 1) for f in flows] + [(f.last_seen, -1) for f in flows])
+    current = peak = 0
+    peak_time = events[0][0]
+    for time, change in events:
+        current += change
+        if current > peak:
+            peak, peak_time = current, time
+    return peak, peak_time
+
+
+def detect_slowloris(ctx: DetectionContext) -> list[ThreatFinding]:
+    """Bir web sunucusunun bağlantılarını çok az veriyle uzun süre meşgul eden kaynağı tespit eder.
+
+    Hacim kuralları bunu göremez: saldırının bütün trafiği saniyede birkaç pakettir.
+    Tarayıcı da boşta bağlantı tutar ama birkaç tanedir ve sunucu en az bir sayfa
+    göndermiştir; NAT arkasındaki kalabalık bir ofis de bu yüzden elenir.
+
+    MEDIUM önem bilinçlidir: yanıtı bekleten (long polling) bir uygulamaya aynı
+    adresten bağlanan çok sayıda istemci de aynı izi bırakır.
+    """
+    logger.info("Slowloris kuralı çalıştırılıyor...")
+    findings: list[ThreatFinding] = []
+    services: dict[tuple[str, str, int], list[Flow]] = defaultdict(list)
+    for flow in ctx.flows:
+        if _is_starved(flow):
+            services[flow.src_ip, flow.dst_ip, flow.dst_port].append(flow)
+
+    for (src_ip, dst_ip, dst_port), flows in services.items():
+        if len(flows) < config.SLOWLORIS_CONNECTION_THRESHOLD:
+            continue
+        peak, peak_time = _peak_concurrency(flows)
+        if peak < config.SLOWLORIS_CONNECTION_THRESHOLD:
+            continue
+        findings.append(
+            ThreatFinding(
+                rule_id="SEC-SLOWLORIS-001",
+                title="Yavaş HTTP (Slowloris) Saldırısı Tespiti",
+                severity=ThreatSeverity.MEDIUM,
+                description=(
+                    f"{src_ip}, {dst_ip} adresindeki web sunucusunda (port {dst_port}) aynı anda {peak} "
+                    "bağlantıyı neredeyse hiç veri taşımadan açık tuttu. Sunucunun bağlantı sınırını "
+                    "doldurma girişimi olabilir."
+                ),
+                evidence={
+                    "concurrent_connection_count": peak,
+                    "connection_count": len(flows),
+                    "target_port": dst_port,
+                    "median_duration_seconds": round(median(f.duration for f in flows), 1),
+                    "median_sent_bytes": round(median(f.sent_bytes for f in flows)),
+                    "median_received_bytes": round(median(f.received_bytes for f in flows)),
+                    "first_seen_epoch": flows[0].first_seen,
+                    "last_seen_epoch": max(f.last_seen for f in flows),
+                },
+                source=src_ip,
+                destination=dst_ip,
+                timestamp=peak_time,
+            )
+        )
+
+    logger.info("Slowloris kuralı tamamlandı. %d bulgu üretildi.", len(findings))
     return findings

@@ -229,6 +229,20 @@ TCP_FLOOD_TIME_WINDOW_SECONDS: int = 10
 TCP_FLOOD_PACKET_THRESHOLD: int = 500
 
 # --------------------------------------------------------------------
+# Threat Detection: Slowloris (yavaş HTTP)
+# --------------------------------------------------------------------
+# Aynı anda açık, veri taşımayan bağlantı: 51 kayıtta sıradan bir tarayıcı bir
+# sunucuya en çok 10, bir bot 24 tuttu. Saldırı araçları 50 ile 250 arasında açar.
+SLOWLORIS_CONNECTION_THRESHOLD: int = 50
+# Sunucular yarım kalan isteği çoğunlukla 20-60 saniyede keser.
+SLOWLORIS_MIN_DURATION_SECONDS: int = 15
+# Yalnız veri sayılır, başlıklar düşülür. TLS el sıkışması sertifika yüzünden bunu
+# aşar: HTTPS üzerinden saldırı kaçar, karşılığında boşta bekleyen istemciler elenir.
+SLOWLORIS_MAX_REPLY_BYTES: int = 1000
+# Yavaş saldırı 10-15 saniyede bir satır gönderir; dosya yükleyen istemci çok daha hızlıdır.
+SLOWLORIS_MAX_SENT_BYTES_PER_SECOND: int = 50
+SLOWLORIS_PORTS: tuple[int, ...] = (80, 443, 8000, 8080, 8443, 8888)
+# --------------------------------------------------------------------
 # Threat Detection: DNS tüneli
 # --------------------------------------------------------------------
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
@@ -529,6 +543,11 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "AMPLIFICATION_PORTS": "Yansıtma: izlenen kaynak portlar",
     "TCP_FLOOD_PACKET_THRESHOLD": "TCP flood: bağlantısız paket sayısı",
     "TCP_FLOOD_TIME_WINDOW_SECONDS": "TCP flood: zaman penceresi (sn)",
+    "SLOWLORIS_CONNECTION_THRESHOLD": "Slowloris: eşzamanlı bağlantı sayısı",
+    "SLOWLORIS_MIN_DURATION_SECONDS": "Slowloris: en kısa bağlantı süresi (sn)",
+    "SLOWLORIS_MAX_REPLY_BYTES": "Slowloris: en çok yanıt verisi (bayt)",
+    "SLOWLORIS_MAX_SENT_BYTES_PER_SECOND": "Slowloris: en yüksek gönderim hızı (bayt/sn)",
+    "SLOWLORIS_PORTS": "Slowloris: izlenen web portları",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",

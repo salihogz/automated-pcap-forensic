@@ -24,7 +24,7 @@ from modules.rules.peer_to_peer import detect_peer_to_peer
 from modules.rules.port_scans import detect_port_scan, detect_syn_scan
 from modules.rules.recon import detect_ping_sweep, detect_stealth_scan
 from modules.rules.spam import detect_spam_sender
-from modules.rules.tcp_dos import detect_tcp_flood
+from modules.rules.tcp_dos import detect_slowloris, detect_tcp_flood
 
 type Rule = Callable[[DetectionContext], list[ThreatFinding]]
 
@@ -51,4 +51,5 @@ RULES: Final[tuple[Rule, ...]] = (
     detect_icmp_tunnel,
     detect_amplification,
     detect_tcp_flood,
+    detect_slowloris,
 )
