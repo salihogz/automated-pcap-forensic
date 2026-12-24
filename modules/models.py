@@ -145,6 +145,8 @@ class AnalysisDetails:
 
     failed_rules: tuple[RuleFailure, ...] = ()
     intel: IntelCoverage | None = None
+    # Analizde kullanılan eşikler (config.current_settings).
+    settings: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)

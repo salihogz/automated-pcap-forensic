@@ -278,6 +278,10 @@ class CSVExporter(Exporter):
             ]
             rows += [("intel_skipped", reason.value, count) for reason, count in details.intel.skipped]
             rows += [("intel_rate_limited", name, "") for name in details.intel.rate_limited_providers]
+        rows += [
+            ("setting", name, "; ".join(map(str, value)) if isinstance(value, (list, tuple)) else value)
+            for name, value in details.settings.items()
+        ]
         return rows
 
     @staticmethod

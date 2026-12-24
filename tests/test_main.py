@@ -185,6 +185,18 @@ def test_setup_logging_sets_level_and_silences_scapy(tmp_path: Path, monkeypatch
             logging.getLogger().removeHandler(handler)
 
 
+def test_setup_logging_creates_missing_log_directory(tmp_path: Path, monkeypatch):
+    """config.py klasör açmıyor; ilk çalıştırmada logs/ yokken araç çökmemeli."""
+    monkeypatch.setattr(config, "LOGS_DIR", tmp_path / "yeni" / "logs")
+
+    main_module.setup_logging()
+
+    assert (tmp_path / "yeni" / "logs" / config.DEFAULT_LOG_NAME).exists()
+    for handler in logging.getLogger().handlers[:]:
+        handler.close()
+        logging.getLogger().removeHandler(handler)
+
+
 def test_print_banner_writes_tool_name(capsys):
     main_module.print_banner()
 

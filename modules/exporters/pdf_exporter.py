@@ -37,6 +37,7 @@ from modules.intel_consensus import CONSENSUS_SEVERITY_ORDER, summarize_threat_i
 from modules.presentation import (
     describe_failed_rules,
     describe_intel_coverage,
+    describe_settings,
     format_risk_level,
     group_recurring_findings,
     prepare_findings_for_template,
@@ -281,6 +282,7 @@ class PDFExporter(Exporter):
         story += self._traffic_section(payload, styles, width)
         story += self._findings_section(payload, styles, width)
         story += self._threat_intel_section(payload, styles, width)
+        story += self._settings_section(payload, styles, width)
         story += self._charts_section(payload, styles, width)
         return story
 
@@ -567,6 +569,18 @@ class PDFExporter(Exporter):
         score = "" if result.raw_score is None else f" (ham skor: {_esc(result.raw_score)})"
         return f'<font color="{color}">{verdict}</font>{score}'
 
+    def _settings_section(
+        self, payload: ExportPayload, styles: dict[str, ParagraphStyle], width: float
+    ) -> list[Any]:
+        """Bulguların hangi eşiklerle üretildiği."""
+        rows = describe_settings(payload.details)
+        if not rows:
+            return []
+        return [
+            Paragraph("6. Kullanılan Eşikler", styles["heading"]),
+            self._key_value_table(rows, styles, width, label_width=80 * mm),
+        ]
+
     def _charts_section(
         self, payload: ExportPayload, styles: dict[str, ParagraphStyle], width: float
     ) -> list[Any]:
@@ -604,6 +618,7 @@ class PDFExporter(Exporter):
         styles: dict[str, ParagraphStyle],
         width: float,
         pre_escaped: bool = False,
+        label_width: float = 45 * mm,
     ) -> Table:
         """İki sütunlu "alan / değer" tablosu üretir.
 
@@ -620,7 +635,7 @@ class PDFExporter(Exporter):
                 ]
                 for label, value in rows
             ],
-            colWidths=[45 * mm, width - 45 * mm],
+            colWidths=[label_width, width - label_width],
         )
         table.setStyle(
             TableStyle(

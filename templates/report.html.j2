@@ -667,6 +667,21 @@
         </div>
     </section>
 
+    {% if settings_rows %}
+    <section id="settings">
+        <h2>{{ charts|length + 5 }}. Kullanılan Eşikler</h2>
+        <p class="chart-desc">Bulgular bu değerlere göre üretildi; aynı kayıt farklı eşiklerle farklı sonuç verebilir.</p>
+        <table>
+            <thead><tr><th scope="col">Ayar</th><th scope="col">Değer</th></tr></thead>
+            <tbody>
+            {% for label, value in settings_rows %}
+            <tr><td>{{ label }}</td><td>{{ value }}</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </section>
+    {% endif %}
+
 </main>
 
 <footer>

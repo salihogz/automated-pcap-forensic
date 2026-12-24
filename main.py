@@ -30,6 +30,7 @@ SUPPORTED_FORMATS: tuple[str, ...] = (HTML_FORMAT, *EXPORTERS)
 def setup_logging(verbose: bool = False) -> None:
     """Merkezi loglama yapılandırmasını başlatır."""
     log_level = logging.DEBUG if verbose else logging.INFO
+    config.LOGS_DIR.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
         level=log_level,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",

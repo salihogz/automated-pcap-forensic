@@ -1,5 +1,6 @@
 """Analiz akışı (modules/analysis.py) testleri: komut satırından bağımsız kullanım."""
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -123,7 +124,9 @@ def _write_all_outputs(result, tmp_path, monkeypatch) -> dict[str, str]:
         "statistics": result.statistics, "findings": result.findings, "threat_intel": result.threat_intel,
         "source_file": DEMO_CAPTURE, "analysis_duration": 1.0, "details": result.details,
     }
-    texts = {"html": Reporter().generate(**common).read_text(encoding="utf-8")}
+    html = Reporter().generate(**common).read_text(encoding="utf-8")
+    # Gömülü grafiklerin base64 metni, aranan sayılara rastlantıyla uyabilir.
+    texts = {"html": re.sub(r"data:image/[^\"']+", "", html)}
     payload = ExportPayload.build(**common)
     for name, exporter in EXPORTERS.items():
         paths = exporter().export(payload, tmp_path / "out")
@@ -252,3 +255,22 @@ def test_skipped_ip_count_is_visible_in_every_output(tmp_path, monkeypatch, prov
         assert "IP sayısı sınırı: 87" in flat, name
     assert '"skipped_ip_count": 87' in texts["json"]
     assert "intel_coverage,skipped_ip_count,87" in texts["csv"]
+
+
+# --- Kullanılan eşikler ---
+
+
+def test_thresholds_used_are_written_to_every_output(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "PORT_SCAN_PORT_THRESHOLD", 4321)
+
+    result = analysis.analyze(DEMO_CAPTURE, use_intel=False, intel_limit=77)
+    # Rapor, yazıldığı andaki değil ANALİZDE kullanılan değeri göstermeli.
+    monkeypatch.setattr(config, "PORT_SCAN_PORT_THRESHOLD", 9999)
+    texts = _write_all_outputs(result, tmp_path, monkeypatch)
+
+    for name, text in texts.items():
+        assert "4321" in text, name
+        assert "9999" not in text, name
+    assert '"PORT_SCAN_PORT_THRESHOLD": 4321' in texts["json"]
+    assert '"THREAT_INTEL_MAX_IPS": 77' in texts["json"]
+    assert "setting,PORT_SCAN_PORT_THRESHOLD,4321" in texts["csv"]

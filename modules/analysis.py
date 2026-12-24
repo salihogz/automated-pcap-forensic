@@ -125,6 +125,9 @@ def analyze_packets(
             `config.THREAT_INTEL_MAX_IPS`.
     """
     start_time = perf_counter()
+    settings = config.current_settings()
+    if intel_limit is not None:
+        settings["THREAT_INTEL_MAX_IPS"] = intel_limit
 
     statistics = build_general_statistics(packets)
     statistics.capture_notes = list(capture_notes)
@@ -137,7 +140,7 @@ def analyze_packets(
         packets,
         findings,
         use_intel=use_intel,
-        max_ips=intel_limit if intel_limit is not None else config.THREAT_INTEL_MAX_IPS,
+        max_ips=settings["THREAT_INTEL_MAX_IPS"],
     )
     # Tespit kurallarıyla aynı yalıtım: buradaki bir hata, tamamlanmış yerel
     # analizi ve alınmış sağlayıcı yanıtlarını çöpe atmamalı.
@@ -155,7 +158,9 @@ def analyze_packets(
         findings=findings,
         threat_intel=threat_intel,
         duration_seconds=perf_counter() - start_time,
-        details=AnalysisDetails(failed_rules=tuple(failed_rules), intel=intel_coverage),
+        details=AnalysisDetails(
+            failed_rules=tuple(failed_rules), intel=intel_coverage, settings=settings
+        ),
     )
 
 

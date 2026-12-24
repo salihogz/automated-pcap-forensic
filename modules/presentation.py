@@ -13,6 +13,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, Final
 
+import config
 from modules.models import AnalysisDetails, GeneralStatistics, IntelSkipReason, ThreatFinding
 
 # Bulgu (evidence) sözlüklerinde epoch/unix zaman damgası taşıdığı bilinen
@@ -246,6 +247,14 @@ def describe_intel_coverage(details: AnalysisDetails) -> list[str]:
             "kalan IP'ler ona sorulmadı."
         )
     return lines
+
+
+def describe_settings(details: AnalysisDetails) -> list[tuple[str, str]]:
+    """Kullanılan eşikleri (açıklama, değer) satırlarına çevirir."""
+    return [
+        (config.setting_label(name), ", ".join(map(str, value)) if isinstance(value, (list, tuple)) else str(value))
+        for name, value in details.settings.items()
+    ]
 
 
 def format_risk_level(risk_level: str, details: AnalysisDetails) -> str:

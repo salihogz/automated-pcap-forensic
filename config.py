@@ -1,7 +1,12 @@
 """
 Proje yapılandırma ayarları ve sabit değerler.
+
+Bu modülü içe aktarmanın yan etkisi yoktur. Daha önce import sırasında klasör
+açıyordu; modülü yalnızca okumak isteyen bir araç ya da salt okunur bir kurulum
+bu yüzden hata alıyordu. Klasörü, içine yazan kod açar.
 """
 from pathlib import Path
+from typing import Any
 
 BASE_DIR = Path(__file__).resolve().parent
 SAMPLES_DIR = BASE_DIR / "samples"
@@ -249,9 +254,6 @@ TIMELINE_TABLE_MAX_ROWS = 40
 # Zaman grafiğindeki azami nokta sayısı; daha uzun capture'larda dilim genişler.
 TIMELINE_CHART_MAX_POINTS = 600
 
-for directory in (SAMPLES_DIR, REPORTS_DIR, TEMPLATES_DIR, LOGS_DIR):
-    directory.mkdir(parents=True, exist_ok=True)
-
 SUPPORTED_EXTENSIONS = (".pcap", ".pcapng")
 
 # --------------------------------------------------------------------
@@ -334,3 +336,64 @@ DGA_ENTROPY_THRESHOLD = 3.5
 # Rapor dosya adı reporter.py tarafından kaynak capture'ın adından türetilir
 # (`<stem>_report.html`), bu yüzden burada sabit bir rapor adı tutulmaz.
 DEFAULT_LOG_NAME = "analysis.log"
+
+# --------------------------------------------------------------------
+# Rapora yazılan ayarlar
+# --------------------------------------------------------------------
+# Sonucu belirleyen her eşik burada listelenir ve analizde kullanılan değeri
+# rapora yazılır: aynı capture iki ayrı sonuç verdiğinde farkın eşikten mi
+# geldiği, rapora bakarak anlaşılabilmelidir. Kuralların okuduğu bir ayar
+# listede yoksa tests/test_config.py kırılır.
+_REPORTED_SETTINGS: dict[str, str] = {
+    "PORT_SCAN_PORT_THRESHOLD": "Port taraması: farklı port sayısı",
+    "PORT_SCAN_TIME_WINDOW_SECONDS": "Port taraması: zaman penceresi (sn)",
+    "EPHEMERAL_PORT_MIN": "Geçici (ephemeral) port aralığının başlangıcı",
+    "SYN_SCAN_PORT_THRESHOLD": "SYN taraması: farklı port sayısı",
+    "SYN_SCAN_TIME_WINDOW_SECONDS": "SYN taraması: zaman penceresi (sn)",
+    "HOST_SWEEP_HOST_THRESHOLD": "Yatay tarama: farklı host sayısı",
+    "HOST_SWEEP_TIME_WINDOW_SECONDS": "Yatay tarama: zaman penceresi (sn)",
+    "SYN_FLOOD_PACKET_THRESHOLD": "SYN flood: paket sayısı",
+    "SYN_FLOOD_TIME_WINDOW_SECONDS": "SYN flood: zaman penceresi (sn)",
+    "ICMP_FLOOD_PACKET_THRESHOLD": "ICMP flood: paket sayısı",
+    "ICMP_FLOOD_TIME_WINDOW_SECONDS": "ICMP flood: zaman penceresi (sn)",
+    "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
+    "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
+    "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",
+    "DNS_TUNNEL_QUERY_COUNT_THRESHOLD": "DNS tüneli: sorgu sayısı",
+    "DNS_TUNNEL_TIME_WINDOW_SECONDS": "DNS tüneli: zaman penceresi (sn)",
+    "DNS_TUNNEL_MIN_SUBDOMAIN_LENGTH": "DNS tüneli: en kısa alt alan adı (karakter)",
+    "DNS_TUNNEL_SUSPICIOUS_QTYPES": "DNS tüneli: şüpheli kayıt tipleri",
+    "DNS_TUNNEL_MULTI_LABEL_SUFFIXES": "DNS tüneli: çok parçalı alan adı sonekleri",
+    "LONG_DOMAIN_LENGTH": "Uzun alan adı: karakter sayısı",
+    "DGA_MIN_LABEL_LENGTH": "DGA: en kısa etiket (karakter)",
+    "DGA_ENTROPY_THRESHOLD": "DGA: entropi",
+    "DGA_MIXED_ENTROPY_THRESHOLD": "DGA: entropi (rakam karışık etiket)",
+    "DGA_MIN_DIGIT_SWITCHES": "DGA: harf-rakam geçişi",
+    "DGA_MAX_VOWEL_RATIO": "DGA: en yüksek ünlü oranı",
+    "DGA_MIN_CONSONANT_RUN": "DGA: art arda ünsüz sayısı",
+    "DGA_MIN_RARE_PAIRS": "DGA: nadir harf çifti sayısı",
+    "DGA_HIGH_SEVERITY_DOMAIN_COUNT": "DGA: HIGH önem için farklı ad sayısı",
+    "EXFILTRATION_THRESHOLD": "Veri sızdırma: aktarılan bayt",
+    "EXFILTRATION_TIME_WINDOW_SECONDS": "Veri sızdırma: zaman penceresi (sn)",
+    "MAX_PLAUSIBLE_WIRE_LENGTH": "İnanılır en büyük paket (bayt)",
+    "VIRUSTOTAL_MALICIOUS_ENGINE_THRESHOLD": "VirusTotal: zararlı diyen motor sayısı",
+    "ABUSEIPDB_MALICIOUS_SCORE_THRESHOLD": "AbuseIPDB: güven skoru (0-100)",
+    "ABUSEIPDB_MAX_AGE_DAYS": "AbuseIPDB: dikkate alınan rapor yaşı (gün)",
+    "OTX_MALICIOUS_PULSE_THRESHOLD": "AlienVault OTX: pulse sayısı",
+    "THREAT_INTEL_MAX_IPS": "Tehdit istihbaratı: sorgulanacak azami IP",
+    "THREAT_INTEL_TIME_BUDGET_SECONDS": "Tehdit istihbaratı: süre sınırı (sn)",
+}
+
+
+def current_settings() -> dict[str, Any]:
+    """Sonucu belirleyen ayarların ŞU ANKİ değerlerini döndürür (ad -> değer)."""
+    values = {name: globals()[name] for name in _REPORTED_SETTINGS}
+    # Kümelerin sırası çalıştırmadan çalıştırmaya değişir; rapor değişmemeli.
+    return {
+        name: sorted(value) if isinstance(value, frozenset) else value for name, value in values.items()
+    }
+
+
+def setting_label(name: str) -> str:
+    """Ayarın raporda görünen Türkçe açıklaması."""
+    return _REPORTED_SETTINGS.get(name, name)
