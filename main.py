@@ -55,6 +55,14 @@ def print_banner() -> None:
     print(banner)
 
 
+def _positive_int(value: str) -> int:
+    """argparse tipi: 1 ya da daha büyük tam sayı (sorguyu kapatmak için --no-intel var)."""
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("en az 1 olmalı; sorguyu kapatmak için --no-intel kullanın")
+    return number
+
+
 def parse_arguments() -> argparse.Namespace:
     arg_parser = argparse.ArgumentParser(description="PCAP/PCAPNG adli analiz aracı.")
     arg_parser.add_argument("-f", "--file", type=Path, help="Analiz edilecek PCAP dosya yolu")
@@ -76,6 +84,16 @@ def parse_arguments() -> argparse.Namespace:
         help=(
             "Threat Intelligence sorgularını kapatır: capture'daki hiçbir IP dış "
             "sağlayıcılara gönderilmez (gizli soruşturma / air-gapped kullanım)."
+        ),
+    )
+    arg_parser.add_argument(
+        "--intel-limit",
+        type=_positive_int,
+        default=config.THREAT_INTEL_MAX_IPS,
+        metavar="N",
+        help=(
+            "Threat Intelligence için sorgulanacak azami IP sayısı; bulgularda geçen "
+            f"ve en çok veri taşıyan IP'ler önce sorulur. Varsayılan: {config.THREAT_INTEL_MAX_IPS}"
         ),
     )
     return arg_parser.parse_args()
@@ -206,7 +224,7 @@ def main() -> int:
 
     try:
         logger.info("Hedef dosya: %s", target_path)
-        result = analyze(target_path, use_intel=not args.no_intel)
+        result = analyze(target_path, use_intel=not args.no_intel, intel_limit=args.intel_limit)
         failed_formats = write_outputs(result, target_path, resolve_export_formats(args.format))
 
         logger.info(

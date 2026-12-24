@@ -242,6 +242,7 @@ def _packet(src_ip: str, dst_ip: str):
     packet = MagicMock()
     packet.src_ip = src_ip
     packet.dst_ip = dst_ip
+    packet.length = 60
     return packet
 
 

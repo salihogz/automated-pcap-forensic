@@ -36,6 +36,7 @@ from modules.exporters.base import Exporter, ExportError, ExportPayload
 from modules.intel_consensus import CONSENSUS_SEVERITY_ORDER, summarize_threat_intel
 from modules.presentation import (
     describe_failed_rules,
+    describe_intel_coverage,
     format_risk_level,
     group_recurring_findings,
     prepare_findings_for_template,
@@ -493,6 +494,7 @@ class PDFExporter(Exporter):
     ) -> list[Any]:
         """Threat Intelligence uzlaşı tablosu."""
         story: list[Any] = [Paragraph("5. Threat Intelligence", styles["heading"])]
+        story += [Paragraph(_esc(line), styles["body"]) for line in describe_intel_coverage(payload.details)]
         summaries = summarize_threat_intel(payload.threat_intel)
 
         if not summaries:

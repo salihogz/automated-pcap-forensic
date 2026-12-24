@@ -52,6 +52,7 @@ from modules.models import AnalysisDetails, GeneralStatistics, ThreatFinding
 from modules.output_paths import resolve_output_dir
 from modules.presentation import (
     describe_failed_rules,
+    describe_intel_coverage,
     format_risk_level,
     group_recurring_findings,
     prepare_findings_for_template,
@@ -239,6 +240,7 @@ class Reporter:
                 charts=charts,
                 severity_order=SEVERITY_ORDER,
                 failed_rule_notes=describe_failed_rules(details),
+                intel_coverage_notes=describe_intel_coverage(details),
                 risk_level_text=format_risk_level(risk_summary.risk_level, details),
             )
         except UndefinedError as exc:

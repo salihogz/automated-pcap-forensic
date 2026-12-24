@@ -51,6 +51,7 @@ class ProviderErrorCode(str, Enum):
     TIMEOUT = "TIMEOUT"
     CONNECTION_ERROR = "CONNECTION_ERROR"
     HTTP_ERROR = "HTTP_ERROR"
+    RATE_LIMITED = "RATE_LIMITED"
     REQUEST_ERROR = "REQUEST_ERROR"
     PARSE_ERROR = "PARSE_ERROR"
     UNEXPECTED_STATUS = "UNEXPECTED_STATUS"
@@ -286,7 +287,12 @@ class ThreatIntelProvider(ABC):
             error_msg = self._extract_provider_error(response)
             formatted_msg = f"HTTP {response.status_code}: {error_msg}"
             self._log_warning("HTTP isteği başarısız oldu: %s", formatted_msg)
-            return None, ProviderErrorCode.HTTP_ERROR, formatted_msg
+            code = (
+                ProviderErrorCode.RATE_LIMITED
+                if response.status_code == requests.codes.too_many_requests
+                else ProviderErrorCode.HTTP_ERROR
+            )
+            return None, code, formatted_msg
 
         except requests.exceptions.Timeout:
             self._log_warning("İstek zaman aşımına uğradı.")
@@ -575,7 +581,11 @@ class AlienVaultOTXProvider(ThreatIntelProvider):
 class ThreatIntelService:
     """Provider'ları yönetir, IP'yi provider'lara gönderir, sonuçları toplar.
 
-    Eşzamanlılık: ``main.py`` bu servisin ``enrich()`` metodunu bir
+    Kota: yeniden denemeden sonra da 429 dönen sağlayıcı bu nesnenin ömrü
+    boyunca bir daha sorgulanmaz. Dolmuş bir kotaya her IP için yeniden
+    sormak yanıt getirmez, yalnızca IP başına bekleme süresi ekler.
+
+    Eşzamanlılık: ``analysis.py`` bu servisin ``enrich()`` metodunu bir
     ``ThreadPoolExecutor`` içinden, IP başına bir görev olarak çağırır.
     Paylaşılan tek durum ``self._cache`` sözlüğüdür; CPython'da tekil dict
     okuma/yazma işlemleri atomiktir, dolayısıyla sözlük bozulmaz. Yarış
@@ -602,6 +612,23 @@ class ThreatIntelService:
         # atomiktir ve olası tek yarış sonucu aynı uyarının iki kez basılması
         # olduğundan kilit gerekmez (bkz. sınıf docstring'indeki aynı gerekçe).
         self._unconfigured_warned: set[str] = set()
+        self._rate_limited: set[str] = set()
+
+    @property
+    def rate_limited_providers(self) -> tuple[str, ...]:
+        """Kotası dolduğu için artık sorgulanmayan sağlayıcılar."""
+        return tuple(sorted(self._rate_limited))
+
+    def has_configured_provider(self) -> bool:
+        """En az bir sağlayıcının API anahtarı var mı?"""
+        return any(provider.is_configured() for provider in self._providers)
+
+    def can_query(self) -> bool:
+        """Kotası dolmamış, yapılandırılmış bir sağlayıcı kaldı mı?"""
+        return any(
+            provider.is_configured() and provider.name not in self._rate_limited
+            for provider in self._providers
+        )
 
     def enrich(self, ip: str) -> list[NormalizedIOCResult]:
         """Verilen IP'yi tüm yapılandırılmış provider'lara sorgular (Cache destekli)."""
@@ -625,32 +652,59 @@ class ThreatIntelService:
                     )
                 continue
 
+            if provider.name in self._rate_limited:
+                # Satır atlanmaz: eksik sağlayıcı görünmezse kalanların "temiz"
+                # demesi, tam bir uzlaşı gibi okunurdu.
+                results.append(
+                    self._error_result(
+                        provider.name, ip_str, ProviderErrorCode.RATE_LIMITED,
+                        "Sağlayıcı kotası doldu; bu IP sorulmadı.",
+                    )
+                )
+                continue
+
             try:
                 result = provider.query(validated_ip)
                 if result is not None:
                     results.append(result)
+                    if result.provider_error_code is ProviderErrorCode.RATE_LIMITED:
+                        self._mark_rate_limited(provider.name)
             except Exception as exc:
                 logger.exception(
                     "[%s] Provider sorgusu sırasında beklenmeyen hata oluştu.",
                     provider.name,
                 )
                 results.append(
-                    NormalizedIOCResult(
-                        source=provider.name,
-                        ip=ip_str,
-                        is_malicious=None,
-                        raw_score=None,
-                        categories=(),
-                        last_seen=None,
-                        queried_at=_utc_now(),
-                        provider_error_code=ProviderErrorCode.UNKNOWN_ERROR,
-                        provider_error_message=f"Unexpected error: {exc}",
-                        confidence=None,
+                    self._error_result(
+                        provider.name, ip_str, ProviderErrorCode.UNKNOWN_ERROR, f"Unexpected error: {exc}"
                     )
                 )
 
         self._cache[ip_str] = results
         return results
+
+    def _mark_rate_limited(self, provider_name: str) -> None:
+        if provider_name not in self._rate_limited:
+            self._rate_limited.add(provider_name)
+            logger.warning("[%s] Kota doldu; kalan IP'ler bu sağlayıcıya sorulmayacak.", provider_name)
+
+    @staticmethod
+    def _error_result(
+        source: str, ip: str, code: ProviderErrorCode, message: str
+    ) -> NormalizedIOCResult:
+        """Sağlayıcıdan yanıt alınamadığını bildiren, hükümsüz (None) sonuç."""
+        return NormalizedIOCResult(
+            source=source,
+            ip=ip,
+            is_malicious=None,
+            raw_score=None,
+            categories=(),
+            last_seen=None,
+            queried_at=_utc_now(),
+            provider_error_code=code,
+            provider_error_message=message,
+            confidence=None,
+        )
 
     @staticmethod
     def _validate_ip(ip: str) -> IPAddressType:
@@ -688,6 +742,7 @@ def build_default_session(
         allowed_methods=frozenset(actual_methods),
         raise_on_status=False,
         respect_retry_after_header=True,
+        retry_after_max=config.THREAT_INTEL_RETRY_AFTER_MAX_SECONDS,
     )
     adapter = HTTPAdapter(
         max_retries=retry_strategy,

@@ -138,6 +138,18 @@ THREAT_INTEL_RETRY_STATUS_CODES = (
     504,
 )
 
+# Sunucunun `Retry-After` ile isteyebileceği en uzun bekleme. Sınırsızken tek bir
+# yanıt (urllib3'ün kendi üst sınırı 6 saat) analizi o süre boyunca kilitliyordu.
+THREAT_INTEL_RETRY_AFTER_MAX_SECONDS = 5
+
+# Bir analizde sorgulanacak azami IP sayısı. Sahte kaynaklı bir flood kaydında
+# 347 bin genel IP ölçüldü; sınırsız sorgu kotayı bitirir ve günler sürerdi.
+# Hangi IP'lerin önce sorulduğu: analysis._prioritize_ips.
+THREAT_INTEL_MAX_IPS = 100
+
+# Bu süre dolunca YENİ IP sorgusu başlatılmaz; başlamış olanlar tamamlanır.
+THREAT_INTEL_TIME_BUDGET_SECONDS = 120
+
 # 3. HTTP Session Pool
 THREAT_INTEL_POOL_CONNECTIONS = 10
 THREAT_INTEL_POOL_MAXSIZE = 10

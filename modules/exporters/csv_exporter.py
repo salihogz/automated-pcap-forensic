@@ -267,7 +267,18 @@ class CSVExporter(Exporter):
     @staticmethod
     def _detail_rows(details: AnalysisDetails) -> list[tuple[str, str, Any]]:
         """Analizin eksiksizliğini, istatistiklerden önce gelecek satırlara çevirir."""
-        return [("failed_rule", failure.rule, failure.error_type) for failure in details.failed_rules]
+        rows: list[tuple[str, str, Any]] = [
+            ("failed_rule", failure.rule, failure.error_type) for failure in details.failed_rules
+        ]
+        if details.intel is not None:
+            rows += [
+                ("intel_coverage", "public_ip_count", details.intel.public_ip_count),
+                ("intel_coverage", "queried_ip_count", details.intel.queried_ip_count),
+                ("intel_coverage", "skipped_ip_count", details.intel.skipped_ip_count),
+            ]
+            rows += [("intel_skipped", reason.value, count) for reason, count in details.intel.skipped]
+            rows += [("intel_rate_limited", name, "") for name in details.intel.rate_limited_providers]
+        return rows
 
     @staticmethod
     def _statistics_rows(stats: GeneralStatistics) -> list[tuple[str, str, Any]]:

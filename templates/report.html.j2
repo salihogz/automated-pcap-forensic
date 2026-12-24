@@ -507,6 +507,9 @@
     <!-- Threat Intelligence -->
     <section>
         <h2>{{ charts|length + 3 }}. Threat Intelligence Sonuçları</h2>
+        {% if intel_coverage_notes %}
+        <p class="chart-desc">{{ intel_coverage_notes | join(" ") }}</p>
+        {% endif %}
 
         {% if threat_intel %}
         <table>

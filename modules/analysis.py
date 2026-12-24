@@ -10,20 +10,32 @@ argüman okumaz ve hatayı yutmaz; bunlar çağıranın işidir. Akış daha ön
 """
 import ipaddress
 import logging
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from time import perf_counter
 from typing import Final
 
+import config
 from modules.intel_findings import build_intel_findings
-from modules.models import AnalysisDetails, GeneralStatistics, PacketInfo, RuleFailure, ThreatFinding
+from modules.models import (
+    AnalysisDetails,
+    GeneralStatistics,
+    IntelCoverage,
+    IntelSkipReason,
+    PacketInfo,
+    RuleFailure,
+    ThreatFinding,
+)
 from modules.parser import PCAPParser
+from modules.risk import SEVERITY_PRIORITY
 from modules.statistics import build_general_statistics
 from modules.threat_detector import ThreatDetector
 from modules.threat_intel import (
     NormalizedIOCResult,
+    ProviderErrorCode,
     ThreatIntelService,
     build_default_providers,
     build_default_session,
@@ -76,8 +88,10 @@ def _is_public_ip(ip_str: str) -> bool:
     return address.is_global and not address.is_multicast
 
 
-def analyze(source_file: Path, *, use_intel: bool = True) -> AnalysisResult:
-    """Bir PCAP/PCAPNG dosyasını okuyup analiz eder.
+def analyze(
+    source_file: Path, *, use_intel: bool = True, intel_limit: int | None = None
+) -> AnalysisResult:
+    """Bir PCAP/PCAPNG dosyasını okuyup analiz eder; seçenekler `analyze_packets` ile aynıdır.
 
     Raises:
         FileNotFoundError, ValueError, RuntimeError: Dosya okunamazsa
@@ -86,18 +100,29 @@ def analyze(source_file: Path, *, use_intel: bool = True) -> AnalysisResult:
     start_time = perf_counter()
     pcap_parser = PCAPParser(source_file)
     packets = pcap_parser.parse()
-    result = analyze_packets(packets, capture_notes=pcap_parser.capture_notes, use_intel=use_intel)
+    result = analyze_packets(
+        packets,
+        capture_notes=pcap_parser.capture_notes,
+        use_intel=use_intel,
+        intel_limit=intel_limit,
+    )
     return replace(result, duration_seconds=perf_counter() - start_time)
 
 
 def analyze_packets(
-    packets: list[PacketInfo], *, capture_notes: Sequence[str] = (), use_intel: bool = True
+    packets: list[PacketInfo],
+    *,
+    capture_notes: Sequence[str] = (),
+    use_intel: bool = True,
+    intel_limit: int | None = None,
 ) -> AnalysisResult:
     """Ayrıştırılmış paketleri analiz eder; paketlerin nereden geldiğini bilmez.
 
     Args:
         capture_notes: Delilin eksik okunduğunu bildiren notlar; raporlara taşınır.
         use_intel: False ise hiçbir IP dış sağlayıcıya gönderilmez.
+        intel_limit: Sorgulanacak azami IP sayısı; verilmezse
+            `config.THREAT_INTEL_MAX_IPS`.
     """
     start_time = perf_counter()
 
@@ -108,7 +133,12 @@ def analyze_packets(
     findings = detector.detect(packets)
     failed_rules = list(detector.failed_rules)
 
-    threat_intel = _query_threat_intel(packets, use_intel=use_intel)
+    threat_intel, intel_coverage = _query_threat_intel(
+        packets,
+        findings,
+        use_intel=use_intel,
+        max_ips=intel_limit if intel_limit is not None else config.THREAT_INTEL_MAX_IPS,
+    )
     # Tespit kurallarıyla aynı yalıtım: buradaki bir hata, tamamlanmış yerel
     # analizi ve alınmış sağlayıcı yanıtlarını çöpe atmamalı.
     try:
@@ -125,34 +155,68 @@ def analyze_packets(
         findings=findings,
         threat_intel=threat_intel,
         duration_seconds=perf_counter() - start_time,
-        details=AnalysisDetails(failed_rules=tuple(failed_rules)),
+        details=AnalysisDetails(failed_rules=tuple(failed_rules), intel=intel_coverage),
     )
 
 
-def _query_threat_intel(
-    packets: list[PacketInfo], *, use_intel: bool
-) -> dict[str, list[NormalizedIOCResult]]:
-    """Paketlerdeki genel IP'leri paralel sorgular; IP -> sağlayıcı sonuçları döndürür."""
-    unique_ips = {
-        ip
-        for packet in packets
-        for ip in (packet.src_ip, packet.dst_ip)
-        if ip is not None
-    }
-    public_ips = sorted(ip for ip in unique_ips if _is_public_ip(ip))
-    skipped_ip_count = len(unique_ips) - len(public_ips)
-    if skipped_ip_count:
+def _public_ip_bytes(packets: list[PacketInfo]) -> dict[str, int]:
+    """Paketlerdeki her genel IP -> taşıdığı toplam bayt."""
+    totals: dict[str, int] = {}
+    for packet in packets:
+        for ip in (packet.src_ip, packet.dst_ip):
+            if ip is not None:
+                totals[ip] = totals.get(ip, 0) + packet.length
+
+    public = {ip: total for ip, total in totals.items() if _is_public_ip(ip)}
+    if len(public) < len(totals):
         logger.info(
             "Threat Intelligence: %d private/rezerve IP sorgu dışında bırakıldı "
             "(dış TI sağlayıcıları için anlamlı değil).",
-            skipped_ip_count,
+            len(totals) - len(public),
         )
+    return public
+
+
+def _prioritize_ips(ip_bytes: dict[str, int], findings: Sequence[ThreatFinding]) -> list[str]:
+    """IP'leri sorgulanma önceliğine göre sıralar.
+
+    Önce bir bulgunun kaynağı/hedefi olanlar (en önemli bulgu başta), sonra en
+    çok bayt taşıyanlar. Sahte kaynaklı bir flood'un adresleri bulguda kaynak
+    olarak geçmez ve birkaç küçük paket taşır; sona düşerler, böylece saldırgan
+    gerçek adresini binlerce sahte adresin arkasına saklayamaz.
+    """
+    severity_rank: dict[str, int] = {}
+    for finding in findings:
+        rank = SEVERITY_PRIORITY[finding.severity]
+        for ip in (finding.source, finding.destination):
+            if ip is not None:
+                severity_rank[ip] = min(severity_rank.get(ip, rank), rank)
+
+    # IP metni son ölçüttür: aynı capture her çalıştırmada aynı IP'leri sorgular.
+    no_finding = len(SEVERITY_PRIORITY)
+    return sorted(ip_bytes, key=lambda ip: (severity_rank.get(ip, no_finding), -ip_bytes[ip], ip))
+
+
+def _query_threat_intel(
+    packets: list[PacketInfo],
+    findings: Sequence[ThreatFinding],
+    *,
+    use_intel: bool,
+    max_ips: int,
+) -> tuple[dict[str, list[NormalizedIOCResult]], IntelCoverage]:
+    """Genel IP'leri öncelik sırasıyla, sayı ve süre sınırı içinde paralel sorgular."""
+    ip_bytes = _public_ip_bytes(packets)
+    total = len(ip_bytes)
 
     if not use_intel:
-        logger.info("Threat Intelligence --no-intel ile kapatıldı; dışarıya hiçbir IP gönderilmedi.")
-        return {}
-    if not public_ips:
-        return {}
+        logger.info("Threat Intelligence kapalı; dışarıya hiçbir IP gönderilmedi.")
+        return {}, _coverage(total, 0, {IntelSkipReason.DISABLED: total})
+    if not ip_bytes:
+        return {}, _coverage(0, 0, {})
+
+    selected = _prioritize_ips(ip_bytes, findings)[:max_ips]
+    skipped = Counter({IntelSkipReason.IP_LIMIT: total - len(selected)})
+    results: dict[str, list[NormalizedIOCResult]] = {}
 
     # Session bir context manager içinde açılır: bir sağlayıcı sorgusu
     # beklenmedik bir hata fırlatsa dahi bağlantı havuzu kapatılır.
@@ -161,12 +225,51 @@ def _query_threat_intel(
     # sonuna kadar açık kalıyordu.)
     with build_default_session() as session:
         service = ThreatIntelService(build_default_providers(session))
-        max_workers = min(MAX_THREAT_INTEL_WORKERS, len(public_ips))
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        if not service.has_configured_provider():
+            logger.warning("Threat Intelligence: hiçbir sağlayıcının API anahtarı yok, sorgu yapılmadı.")
+            return {}, _coverage(total, 0, {IntelSkipReason.NO_API_KEY: total})
+
+        deadline = perf_counter() + config.THREAT_INTEL_TIME_BUDGET_SECONDS
+
+        def query(ip: str) -> list[NormalizedIOCResult] | IntelSkipReason:
+            if perf_counter() >= deadline:
+                return IntelSkipReason.TIME_BUDGET
+            if not service.can_query():
+                return IntelSkipReason.QUOTA
+            ip_results = service.enrich(ip)
+            # Bütün sağlayıcılar kotayla reddettiyse IP sorgulanmış sayılmaz.
+            if ip_results and all(
+                r.provider_error_code is ProviderErrorCode.RATE_LIMITED for r in ip_results
+            ):
+                return IntelSkipReason.QUOTA
+            return ip_results
+
+        with ThreadPoolExecutor(max_workers=min(MAX_THREAT_INTEL_WORKERS, len(selected))) as executor:
             # strict=True: executor.map girdiyle birebir aynı sayıda sonuç
             # üretmeli; üretmiyorsa IP'ler sonuçlarla kayar ve yanlış IP'ye
             # yanlış TI verisi eşlenir. Sessizce kısalmaktansa hata versin.
-            results = dict(zip(public_ips, executor.map(service.enrich, public_ips), strict=True))
+            for ip, outcome in zip(selected, executor.map(query, selected), strict=True):
+                if isinstance(outcome, IntelSkipReason):
+                    skipped[outcome] += 1
+                else:
+                    results[ip] = outcome
 
-    logger.info("Threat Intelligence sorgulanan benzersiz IP sayısı: %d", len(results))
-    return results
+        rate_limited = service.rate_limited_providers
+
+    logger.info("Threat Intelligence: %d genel IP'den %d tanesi sorgulandı.", total, len(results))
+    # Çıktılar öncelik sırasını değil, okuyanın arayacağı IP sırasını izler.
+    return dict(sorted(results.items())), _coverage(total, len(results), skipped, rate_limited)
+
+
+def _coverage(
+    total: int,
+    queried: int,
+    skipped: Mapping[IntelSkipReason, int],
+    rate_limited_providers: Sequence[str] = (),
+) -> IntelCoverage:
+    return IntelCoverage(
+        public_ip_count=total,
+        queried_ip_count=queried,
+        skipped=tuple((reason, skipped[reason]) for reason in IntelSkipReason if skipped.get(reason)),
+        rate_limited_providers=tuple(rate_limited_providers),
+    )

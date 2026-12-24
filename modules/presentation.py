@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, Final
 
-from modules.models import AnalysisDetails, GeneralStatistics, ThreatFinding
+from modules.models import AnalysisDetails, GeneralStatistics, IntelSkipReason, ThreatFinding
 
 # Bulgu (evidence) sözlüklerinde epoch/unix zaman damgası taşıdığı bilinen
 # anahtarlar. Bu anahtarların değerleri, rapora yazılmadan önce insan
@@ -216,6 +216,36 @@ def describe_failed_rules(details: AnalysisDetails) -> list[str]:
         "YER ALMAZ, yokluğu temiz sayılmamalıdır."
         for failure in details.failed_rules
     ]
+
+
+_INTEL_SKIP_LABELS: Final[dict[IntelSkipReason, str]] = {
+    IntelSkipReason.DISABLED: "sorgu kapatıldı (--no-intel)",
+    IntelSkipReason.NO_API_KEY: "API anahtarı yok",
+    IntelSkipReason.IP_LIMIT: "IP sayısı sınırı",
+    IntelSkipReason.TIME_BUDGET: "süre sınırı",
+    IntelSkipReason.QUOTA: "sağlayıcı kotası doldu",
+}
+
+
+def describe_intel_coverage(details: AnalysisDetails) -> list[str]:
+    """Kaç genel IP'nin sorgulandığını, kaçının neden sorgulanmadığını anlatır."""
+    coverage = details.intel
+    if coverage is None or coverage.public_ip_count == 0:
+        return []
+
+    lines = [
+        f"Genel (public) IP: {coverage.public_ip_count}, sorgulanan: {coverage.queried_ip_count}, "
+        f"sorgulanmayan: {coverage.skipped_ip_count}."
+    ]
+    if coverage.skipped:
+        reasons = ", ".join(f"{_INTEL_SKIP_LABELS[reason]}: {count}" for reason, count in coverage.skipped)
+        lines.append(f"Sorgulanmama nedeni: {reasons}. Sorgulanmayan IP'ler hakkında hüküm YOKTUR.")
+    if coverage.rate_limited_providers:
+        lines.append(
+            f"Kotası dolan sağlayıcı: {', '.join(coverage.rate_limited_providers)}; "
+            "kalan IP'ler ona sorulmadı."
+        )
+    return lines
 
 
 def format_risk_level(risk_level: str, details: AnalysisDetails) -> str:
