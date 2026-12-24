@@ -1,5 +1,171 @@
 # modules/fast_headers.py
-"""Ham bayttan başlık okuma ve port tabanlı protokol kestirimi."""
+"""
+Automated PCAP Forensic Analysis Tool - Hızlı başlık okuma.
+
+Scapy her paketi en içteki katmana kadar çözer. Gerçek bir capture'da
+paketlerin %98'i TCP/443'tü ve sürenin büyük bölümü, raporda yalnızca "TLS" diye
+geçen şifreli içeriğin çözülmesine gidiyordu. Burada sıradan TCP/UDP paketlerinin
+başlığı doğrudan bayttan okunur.
+
+DEĞİŞMEZ KURAL: `HeaderReader.read` ya Scapy yoluyla BİREBİR aynı sonucu verir ya
+da None döndürüp paketi Scapy'ye bırakır. Emin olunmayan hiçbir durumda tahmin
+yapılmaz; burada kaçan bir istisna adli kanıtı sessizce değiştirirdi.
+`tests/test_fast_headers.py` iki yolu bozuk paketlerde karşılaştırır.
+"""
+import struct
+import sys
+from functools import lru_cache
+from socket import AF_INET, AF_INET6, inet_ntop
+from typing import NamedTuple
+
+from scapy.all import TCP, UDP
+
+import config
+
+_ETHERNET_HEADER = 14
+_IPV4_HEADER = 20
+_IPV6_HEADER = 40
+_TCP_HEADER = 20
+_UDP_HEADER = 8
+_TCP_NUMBER, _UDP_NUMBER = 6, 17
+# TCP-AO seçeneği bozuksa Scapy TCP katmanının tamamını düşürür.
+_TCP_OPTION_AO = 29
+# Hemen her TCP paketindeki dizilim: NOP, NOP, Timestamp. Zaman damgasının
+# baytları arasında tesadüfen 29 geçebilir; tanınmazsa paketlerin ~%2'si boşuna
+# Scapy'ye giderdi.
+_TIMESTAMP_ONLY = b"\x01\x01\x08\x0a"
+_TIMESTAMP_ONLY_LENGTH = 12
+
+# Scapy bu portlarda içeriği de çözer, ama sonuç etiketi değiştirmez: içerik ne
+# olursa olsun 443 "TLS", 80/8080 "HTTP" çıkar. Karşı port da Scapy'nin tanıdığı
+# bir portsa hangi katmanın seçileceği belirsizdir ve paket Scapy'ye bırakılır.
+_CONTENT_INDEPENDENT_TCP_PORTS = frozenset({80, 443, 8080})
+
+_IPV4_FIELDS = struct.Struct("!H2xHxB")  # toplam uzunluk, parçalanma, protokol
+_PORTS = struct.Struct("!HH")
+
+
+class HeaderFields(NamedTuple):
+    """Başlıktan okunan, Scapy yolundakiyle aynı anlamdaki alanlar."""
+
+    src_ip: str
+    dst_ip: str
+    is_ipv6: bool
+    transport_protocol: str
+    application_protocol: str | None
+    src_port: int
+    dst_port: int
+    tcp_flags: str | None
+
+
+@lru_cache(maxsize=65536)
+def _address(packed: bytes) -> str:
+    """Adresi metne çevirir; aynı adres için hep aynı (intern edilmiş) nesne döner."""
+    return sys.intern(inet_ntop(AF_INET if len(packed) == 4 else AF_INET6, packed))
+
+
+@lru_cache(maxsize=512)
+def _flag_text(bits: int) -> str:
+    """9 bitlik TCP bayrak alanını Scapy'nin harf sırasıyla yazar."""
+    letters = "".join(letter for i, letter in enumerate("FSRPAUECN") if bits >> i & 1)
+    return sys.intern(letters or config.DEFAULT_FLAGS)
+
+
+def _dissected_ports(layer: type) -> frozenset[int] | None:
+    """Scapy'nin içeriğini çözdüğü portlar; porttan bağımsız bir kural varsa None.
+
+    Liste Scapy'nin kendi tablosundan okunur: yeni bir sürüm başka bir portu
+    tanımaya başlarsa o port kendiliğinden Scapy yoluna geçer.
+    """
+    ports: set[int] = set()
+    for conditions, _layer in layer.payload_guess:
+        matched = {conditions[name] for name in ("sport", "dport") if name in conditions}
+        if not matched:
+            return None
+        ports |= matched
+    return frozenset(ports)
+
+
+class HeaderReader:
+    """Ethernet çerçevelerinden TCP/UDP başlığı okur.
+
+    Port tabloları nesne kurulurken okunur; o sırada bütün Scapy katmanları
+    (TLS, HTTP) yüklenmiş olur.
+    """
+
+    def __init__(self) -> None:
+        self._tcp_ports = _dissected_ports(TCP)
+        self._udp_ports = _dissected_ports(UDP)
+
+    def read(self, frame: bytes) -> HeaderFields | None:
+        """Başlık alanlarını döndürür; paket sıradan değilse None (Scapy çözmeli)."""
+        ether_type = frame[12:14]
+        if ether_type == b"\x08\x00":
+            transport = _ETHERNET_HEADER + _IPV4_HEADER
+            # 0x45: sürüm 4, seçeneksiz başlık.
+            if len(frame) < transport or frame[14] != 0x45:
+                return None
+            total_length, fragment, protocol = _IPV4_FIELDS.unpack_from(frame, 16)
+            # 0x3FFF: "devamı var" biti ve parça konumu; DF biti önemsizdir.
+            if fragment & 0x3FFF:
+                return None
+            available = total_length - _IPV4_HEADER
+            source, destination = frame[26:30], frame[30:34]
+            is_ipv6 = False
+        elif ether_type == b"\x86\xdd":
+            transport = _ETHERNET_HEADER + _IPV6_HEADER
+            if len(frame) < transport or frame[14] >> 4 != 6:
+                return None
+            available = _PORTS.unpack_from(frame, 18)[0]
+            protocol = frame[20]
+            source, destination = frame[22:38], frame[38:54]
+            is_ipv6 = True
+        else:
+            return None
+
+        # Başlık hem yakalanmış hem de IP uzunluk alanının içinde olmalı; Scapy
+        # uzunluğun dışında kalan baytları dolgu sayar ve taşıma katmanını görmez.
+        available = min(available, len(frame) - transport)
+        flags: str | None = None
+        if protocol == _TCP_NUMBER:
+            if available < _TCP_HEADER:
+                return None
+            header_length = (frame[transport + 12] >> 4) * 4
+            if header_length < _TCP_HEADER or available < header_length:
+                return None
+            options = frame[transport + _TCP_HEADER : transport + header_length]
+            if _TCP_OPTION_AO in options and not (
+                len(options) == _TIMESTAMP_ONLY_LENGTH and options.startswith(_TIMESTAMP_ONLY)
+            ):
+                return None
+            flags = _flag_text((frame[transport + 12] & 1) << 8 | frame[transport + 13])
+            name, dissected, harmless = "TCP", self._tcp_ports, _CONTENT_INDEPENDENT_TCP_PORTS
+        elif protocol == _UDP_NUMBER:
+            if available < _UDP_HEADER:
+                return None
+            name, dissected, harmless = "UDP", self._udp_ports, frozenset()
+        else:
+            return None
+
+        src_port, dst_port = _PORTS.unpack_from(frame, transport)
+        if dissected is None:
+            return None
+        if src_port in dissected:
+            if src_port not in harmless or dst_port in dissected:
+                return None
+        elif dst_port in dissected and dst_port not in harmless:
+            return None
+
+        return HeaderFields(
+            _address(source),
+            _address(destination),
+            is_ipv6,
+            name,
+            application_from_ports(src_port, dst_port, name),
+            src_port,
+            dst_port,
+            flags,
+        )
 
 
 def application_from_ports(
