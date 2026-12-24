@@ -24,7 +24,7 @@ Defences currently in place: Jinja2 autoescaping for the HTML report, `xml.sax.s
 
 ## Privacy of the investigation
 
-With API keys configured, every public IP in the capture is sent to VirusTotal, AbuseIPDB and OTX. That can reveal an ongoing investigation. Use `--no-intel` to keep the analysis entirely local.
+With API keys configured, public IPs in the capture (at most 100 per run by default, see `--intel-limit`) are sent to VirusTotal, AbuseIPDB and OTX. That can reveal an ongoing investigation. Use `--no-intel` to keep the analysis entirely local.
 
 ## Reporting a vulnerability
 

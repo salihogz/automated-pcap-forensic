@@ -22,6 +22,7 @@ import pytest
 
 import config
 import main as main_module
+from modules import analysis
 from modules.exporters import ExportError, ExportPayload
 from modules.models import GeneralStatistics, ThreatFinding, ThreatSeverity
 
@@ -40,7 +41,7 @@ from modules.models import GeneralStatistics, ThreatFinding, ThreatSeverity
     ],
 )
 def test_is_public_ip_accepts_globally_routable_addresses(ip: str):
-    assert main_module._is_public_ip(ip) is True
+    assert analysis._is_public_ip(ip) is True
 
 
 @pytest.mark.parametrize(
@@ -67,13 +68,13 @@ def test_is_public_ip_rejects_private_and_reserved_addresses(ip: str):
     adresleri HTTP 400 ile reddediyor, bazıları ise "veri yok" durumunu
     raporda "temiz" gibi okunabilecek bir sonuca çeviriyor.
     """
-    assert main_module._is_public_ip(ip) is False
+    assert analysis._is_public_ip(ip) is False
 
 
 @pytest.mark.parametrize("value", ["", "not-an-ip", "999.999.999.999", "10.0.0", "::gg"])
 def test_is_public_ip_returns_false_for_unparseable_values(value: str):
     """Bozuk bir IP metni istisna fırlatmamalı, sadece sorgu dışı kalmalı."""
-    assert main_module._is_public_ip(value) is False
+    assert analysis._is_public_ip(value) is False
 
 
 # ======================================================================
@@ -184,6 +185,18 @@ def test_setup_logging_sets_level_and_silences_scapy(tmp_path: Path, monkeypatch
             logging.getLogger().removeHandler(handler)
 
 
+def test_setup_logging_creates_missing_log_directory(tmp_path: Path, monkeypatch):
+    """config.py klasör açmıyor; ilk çalıştırmada logs/ yokken araç çökmemeli."""
+    monkeypatch.setattr(config, "LOGS_DIR", tmp_path / "yeni" / "logs")
+
+    main_module.setup_logging()
+
+    assert (tmp_path / "yeni" / "logs" / config.DEFAULT_LOG_NAME).exists()
+    for handler in logging.getLogger().handlers[:]:
+        handler.close()
+        logging.getLogger().removeHandler(handler)
+
+
 def test_print_banner_writes_tool_name(capsys):
     main_module.print_banner()
 
@@ -218,13 +231,13 @@ class _PipelinePatches:
         detector.detect.return_value = self.findings
 
         patches = [
-            patch.object(main_module, "PCAPParser", return_value=parser),
-            patch.object(main_module, "build_general_statistics", return_value=_empty_stats()),
-            patch.object(main_module, "ThreatDetector", return_value=detector),
+            patch.object(analysis, "PCAPParser", return_value=parser),
+            patch.object(analysis, "build_general_statistics", return_value=_empty_stats()),
+            patch.object(analysis, "ThreatDetector", return_value=detector),
             patch.object(main_module, "Reporter", return_value=self.reporter),
-            patch.object(main_module, "build_default_session", return_value=MagicMock()),
-            patch.object(main_module, "build_default_providers", return_value=[]),
-            patch.object(main_module, "ThreatIntelService", return_value=self.service),
+            patch.object(analysis, "build_default_session", return_value=MagicMock()),
+            patch.object(analysis, "build_default_providers", return_value=[]),
+            patch.object(analysis, "ThreatIntelService", return_value=self.service),
         ]
         for p in patches:
             p.start()
@@ -241,6 +254,7 @@ def _packet(src_ip: str, dst_ip: str):
     packet = MagicMock()
     packet.src_ip = src_ip
     packet.dst_ip = dst_ip
+    packet.length = 60
     return packet
 
 
@@ -324,7 +338,7 @@ def test_main_returns_one_on_expected_pipeline_errors(tmp_path: Path, monkeypatc
         failing = MagicMock()
         failing.parse.side_effect = exc
         with (
-            patch.object(main_module, "PCAPParser", return_value=failing),
+            patch.object(analysis, "PCAPParser", return_value=failing),
             patch.object(main_module, "logger") as mock_logger,
         ):
             exit_code = main_module.main()
@@ -348,7 +362,7 @@ def test_main_returns_one_and_logs_traceback_on_unexpected_error(tmp_path: Path,
         broken = MagicMock()
         broken.parse.side_effect = TypeError("beklenmeyen")
         with (
-            patch.object(main_module, "PCAPParser", return_value=broken),
+            patch.object(analysis, "PCAPParser", return_value=broken),
             patch.object(main_module, "logger") as mock_logger,
         ):
             exit_code = main_module.main()
@@ -415,6 +429,20 @@ def test_parse_arguments_accepts_multiple_formats(monkeypatch):
 def test_parse_arguments_rejects_unknown_format(monkeypatch):
     monkeypatch.setattr("sys.argv", ["main.py", "--format", "docx"])
 
+    with pytest.raises(SystemExit):
+        main_module.parse_arguments()
+
+
+def test_parse_arguments_reads_intel_limit(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["main.py"])
+    assert main_module.parse_arguments().intel_limit == config.THREAT_INTEL_MAX_IPS
+    monkeypatch.setattr("sys.argv", ["main.py", "--intel-limit", "7"])
+    assert main_module.parse_arguments().intel_limit == 7
+
+
+@pytest.mark.parametrize("value", ["0", "-3", "abc"])
+def test_parse_arguments_rejects_invalid_intel_limit(monkeypatch, value: str):
+    monkeypatch.setattr("sys.argv", ["main.py", "--intel-limit", value])
     with pytest.raises(SystemExit):
         main_module.parse_arguments()
 
@@ -489,7 +517,7 @@ def test_main_writes_requested_exports_next_to_html_report(tmp_path: Path, monke
         exit_code = main_module.main()
 
     assert exit_code == 0
-    assert (tmp_path / "reports" / "malicious" / "ok_report.json").exists()
+    assert len(list((tmp_path / "reports" / "malicious").glob("ok_*_report.json"))) == 1
 
 
 def test_main_passes_precomputed_sha256_to_reporter(tmp_path: Path, monkeypatch):
@@ -531,6 +559,25 @@ def test_main_returns_one_when_an_export_format_fails(tmp_path: Path, monkeypatc
     assert exit_code == 1
 
 
+def test_main_writes_reports_but_returns_one_when_a_rule_crashes(tmp_path: Path, monkeypatch):
+    from modules import threat_detector
+
+    def detect_broken(_ctx):
+        raise KeyError("x")
+
+    monkeypatch.setattr(threat_detector, "RULES", (detect_broken, *threat_detector.RULES))
+    monkeypatch.setattr("sys.argv", ["main.py", "-f", str(DEMO_CAPTURE), "--no-intel"])
+    monkeypatch.setattr(config, "LOGS_DIR", tmp_path)
+    monkeypatch.setattr(config, "REPORTS_DIR", tmp_path / "reports")
+
+    assert main_module.main() == 1
+    assert len(list((tmp_path / "reports").rglob("*.html"))) == 1
+
+    for handler in logging.getLogger().handlers[:]:
+        handler.close()
+        logging.getLogger().removeHandler(handler)
+
+
 # ======================================================================
 # Uçtan uca
 # ======================================================================
@@ -554,13 +601,14 @@ def test_main_end_to_end_on_demo_capture(tmp_path: Path, monkeypatch):
     unconfigured_provider = MagicMock()
     unconfigured_provider.name = "FakeProvider"
     unconfigured_provider.is_configured.return_value = False
-    monkeypatch.setattr(main_module, "build_default_providers", lambda _session: [unconfigured_provider])
+    monkeypatch.setattr(analysis, "build_default_providers", lambda _session: [unconfigured_provider])
 
     exit_code = main_module.main()
 
     assert exit_code == 0
 
-    report = tmp_path / "reports" / "malicious" / "demo_capture_report.html"
+    digest = hashlib.sha256(DEMO_CAPTURE.read_bytes()).hexdigest()[:8]
+    report = tmp_path / "reports" / "malicious" / f"demo_capture_{digest}_report.html"
     assert report.exists(), "rapor beklenen yola yazılmalı"
 
     html = report.read_text(encoding="utf-8")
@@ -678,18 +726,19 @@ def test_hostile_capture_produces_all_outputs_without_active_payloads(tmp_path: 
     unconfigured = MagicMock()
     unconfigured.name = "FakeProvider"
     unconfigured.is_configured.return_value = False
-    monkeypatch.setattr(main_module, "build_default_providers", lambda _s: [unconfigured])
+    monkeypatch.setattr(analysis, "build_default_providers", lambda _s: [unconfigured])
 
     exit_code = main_module.main()
     assert exit_code == 0, "düşmanca girdi aracı çökertmemeli"
 
+    digest = hashlib.sha256(capture.read_bytes()).hexdigest()[:8]
     out = tmp_path / "reports" / "clean"
-    html = (out / "hostile_report.html").read_text(encoding="utf-8")
-    pdf_bytes = (out / "hostile_report.pdf").read_bytes()
-    with (out / "hostile_findings.csv").open(encoding="utf-8-sig", newline="") as handle:
+    html = (out / f"hostile_{digest}_report.html").read_text(encoding="utf-8")
+    pdf_bytes = (out / f"hostile_{digest}_report.pdf").read_bytes()
+    with (out / f"hostile_{digest}_findings.csv").open(encoding="utf-8-sig", newline="") as handle:
         rows = list(csv_module.DictReader(handle))
 
-    assert (out / "hostile_report.json").exists()
+    assert (out / f"hostile_{digest}_report.json").exists()
     assert pdf_bytes.startswith(b"%PDF")
 
     # XSS: ham etiket gömülü olmamalı, kaçırılmış hâli bulunmalı.
@@ -714,6 +763,34 @@ def test_hostile_capture_produces_all_outputs_without_active_payloads(tmp_path: 
         logging.getLogger().removeHandler(handler)
 
 
+def test_same_named_captures_do_not_overwrite_each_other(tmp_path: Path, monkeypatch):
+    """Regresyon: `olay1/dump.pcap` raporu, `olay2/dump.pcapng` analizinde siliniyordu."""
+    from scapy.all import IP, UDP, Ether, wrpcap
+
+    monkeypatch.setattr(config, "LOGS_DIR", tmp_path)
+    monkeypatch.setattr(config, "REPORTS_DIR", tmp_path / "reports")
+    captures = [tmp_path / "olay1" / "dump.pcap", tmp_path / "olay2" / "dump.pcapng"]
+    for index, capture in enumerate(captures):
+        capture.parent.mkdir()
+        wrpcap(str(capture), [Ether() / IP(src="10.0.0.1", dst="10.0.0.2") / UDP(sport=1000 + index)])
+
+    # İlk kayıt ikinci kez analiz edilir: kendi çıktılarının üzerine yazmalı.
+    for capture in [*captures, captures[0]]:
+        monkeypatch.setattr("sys.argv", ["main.py", "-f", str(capture), "--no-intel", "--format", "all"])
+        assert main_module.main() == 0
+
+    names = {path.name for path in (tmp_path / "reports" / "clean").iterdir()}
+    for capture in captures:
+        digest = hashlib.sha256(capture.read_bytes()).hexdigest()[:8]
+        suffixes = ("report.html", "report.json", "report.pdf", "findings.csv", "threat_intel.csv", "statistics.csv")
+        assert {f"dump_{digest}_{suffix}" for suffix in suffixes} <= names
+    assert len(names) == 12
+
+    for handler in logging.getLogger().handlers[:]:
+        handler.close()
+        logging.getLogger().removeHandler(handler)
+
+
 def test_no_intel_flag_sends_nothing_to_providers(tmp_path: Path, monkeypatch):
     """--no-intel: anahtarlar tanımlı olsa bile hiçbir IP dışarı sorgulanmamalı."""
     from scapy.all import IP, TCP, Ether, wrpcap
@@ -726,7 +803,7 @@ def test_no_intel_flag_sends_nothing_to_providers(tmp_path: Path, monkeypatch):
     provider.name = "FakeProvider"
     provider.is_configured.return_value = True
     provider.query.return_value = None
-    monkeypatch.setattr(main_module, "build_default_providers", lambda _s: [provider])
+    monkeypatch.setattr(analysis, "build_default_providers", lambda _s: [provider])
     monkeypatch.setattr(config, "LOGS_DIR", tmp_path)
     monkeypatch.setattr(config, "REPORTS_DIR", tmp_path / "reports")
 

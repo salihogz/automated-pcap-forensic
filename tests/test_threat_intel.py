@@ -451,7 +451,7 @@ def test_query_handles_http_error_status(provider_cls):
 
     result = provider.query("1.2.3.4")
 
-    assert result.provider_error_code == ProviderErrorCode.HTTP_ERROR
+    assert result.provider_error_code == ProviderErrorCode.RATE_LIMITED
     assert result.is_malicious is None
     assert result.provider_error_message is not None
     assert "429" in result.provider_error_message or "too many requests" in result.provider_error_message.lower()
@@ -644,3 +644,64 @@ def test_build_default_providers_reads_env_vars(monkeypatch):
     assert provider_by_name[VirusTotalProvider.name].is_configured() is True
     assert provider_by_name[AbuseIPDBProvider.name].is_configured() is False
     assert provider_by_name[AlienVaultOTXProvider.name].is_configured() is False
+
+
+# ======================================================================
+# Kota ve bekleme sınırı
+# ======================================================================
+
+
+def test_long_retry_after_does_not_block_the_run(monkeypatch):
+    """Sunucu 6 saat beklenmesini isteyebilir; araç en çok config'teki kadar bekler."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from urllib3.util import retry as urllib3_retry
+
+    class _Limited(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(429)
+            self.send_header("Retry-After", "21600")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    slept: list[float] = []
+    monkeypatch.setattr(urllib3_retry.time, "sleep", slept.append)
+    server = HTTPServer(("127.0.0.1", 0), _Limited)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    monkeypatch.setattr(config, "VIRUSTOTAL_BASE_URL", f"http://127.0.0.1:{server.server_port}")
+    try:
+        with build_default_session() as session:
+            session.trust_env = False
+            result = VirusTotalProvider(session, "key").query("8.8.8.8")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result.provider_error_code == ProviderErrorCode.RATE_LIMITED
+    assert [s for s in slept if s > 1] == [config.THREAT_INTEL_RETRY_AFTER_MAX_SECONDS]
+
+
+def test_rate_limited_provider_is_not_asked_again_but_stays_visible():
+    """Kotası dolan sağlayıcı susar; yokluğu diğerinin "temiz" demesini tam uzlaşı yapmaz."""
+    limited, healthy = MagicMock(), MagicMock()
+    for provider, name in ((limited, "A"), (healthy, "B")):
+        provider.name = name
+        provider.is_configured.return_value = True
+        provider.query.return_value = None
+    limited.query.return_value = MagicMock(provider_error_code=ProviderErrorCode.RATE_LIMITED)
+    service = ThreatIntelService([limited, healthy])
+
+    service.enrich("8.8.8.8")
+    second = service.enrich("9.9.9.9")
+
+    assert limited.query.call_count == 1
+    assert healthy.query.call_count == 2
+    assert service.can_query()
+    assert service.rate_limited_providers == ("A",)
+    assert [(r.source, r.is_malicious, r.provider_error_code) for r in second] == [
+        ("A", None, ProviderErrorCode.RATE_LIMITED)
+    ]

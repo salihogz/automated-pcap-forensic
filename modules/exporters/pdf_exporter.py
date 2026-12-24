@@ -35,6 +35,10 @@ from modules.charts import ChartBuilder, build_chart_sections
 from modules.exporters.base import Exporter, ExportError, ExportPayload
 from modules.intel_consensus import CONSENSUS_SEVERITY_ORDER, summarize_threat_intel
 from modules.presentation import (
+    describe_failed_rules,
+    describe_intel_coverage,
+    describe_settings,
+    format_risk_level,
     group_recurring_findings,
     prepare_findings_for_template,
     prepare_statistics_for_template,
@@ -278,6 +282,7 @@ class PDFExporter(Exporter):
         story += self._traffic_section(payload, styles, width)
         story += self._findings_section(payload, styles, width)
         story += self._threat_intel_section(payload, styles, width)
+        story += self._settings_section(payload, styles, width)
         story += self._charts_section(payload, styles, width)
         return story
 
@@ -296,6 +301,7 @@ class PDFExporter(Exporter):
         ]
         # Eksik işlenmiş delil, belgenin en başındaki delil tablosunda yer alır.
         rows += [("UYARI: Eksik Delil", note) for note in payload.statistics.capture_notes]
+        rows += [("UYARI: Çalışmayan Kural", note) for note in describe_failed_rules(payload.details)]
         return [
             Paragraph("PCAP ADLİ ANALİZ RAPORU", styles["title"]),
             Paragraph(
@@ -336,12 +342,13 @@ class PDFExporter(Exporter):
             )
         )
 
+        risk_level = _esc(format_risk_level(summary.risk_level, payload.details))
         level_color = _RISK_CLASS_COLORS.get(summary.risk_class, _DEFAULT_TEXT_COLOR)
         return [
             Paragraph("2. Risk Özeti", styles["heading"]),
             self._key_value_table(
                 [
-                    ("Risk Seviyesi", f'<font color="{level_color}"><b>{_esc(summary.risk_level)}</b></font>'),
+                    ("Risk Seviyesi", f'<font color="{level_color}"><b>{risk_level}</b></font>'),
                     # Skor sınırsız bir ağırlıklı toplamdır (CRITICAL 30, HIGH 15,
                     # MEDIUM 5, LOW 1); 100'lük bir ölçek DEĞİLDİR. Belgede bu
                     # açıkça yazılmazsa "95" değeri yüzde sanılır.
@@ -489,6 +496,7 @@ class PDFExporter(Exporter):
     ) -> list[Any]:
         """Threat Intelligence uzlaşı tablosu."""
         story: list[Any] = [Paragraph("5. Threat Intelligence", styles["heading"])]
+        story += [Paragraph(_esc(line), styles["body"]) for line in describe_intel_coverage(payload.details)]
         summaries = summarize_threat_intel(payload.threat_intel)
 
         if not summaries:
@@ -561,6 +569,18 @@ class PDFExporter(Exporter):
         score = "" if result.raw_score is None else f" (ham skor: {_esc(result.raw_score)})"
         return f'<font color="{color}">{verdict}</font>{score}'
 
+    def _settings_section(
+        self, payload: ExportPayload, styles: dict[str, ParagraphStyle], width: float
+    ) -> list[Any]:
+        """Bulguların hangi eşiklerle üretildiği."""
+        rows = describe_settings(payload.details)
+        if not rows:
+            return []
+        return [
+            Paragraph("6. Kullanılan Eşikler", styles["heading"]),
+            self._key_value_table(rows, styles, width, label_width=80 * mm),
+        ]
+
     def _charts_section(
         self, payload: ExportPayload, styles: dict[str, ParagraphStyle], width: float
     ) -> list[Any]:
@@ -598,6 +618,7 @@ class PDFExporter(Exporter):
         styles: dict[str, ParagraphStyle],
         width: float,
         pre_escaped: bool = False,
+        label_width: float = 45 * mm,
     ) -> Table:
         """İki sütunlu "alan / değer" tablosu üretir.
 
@@ -614,7 +635,7 @@ class PDFExporter(Exporter):
                 ]
                 for label, value in rows
             ],
-            colWidths=[45 * mm, width - 45 * mm],
+            colWidths=[label_width, width - label_width],
         )
         table.setStyle(
             TableStyle(

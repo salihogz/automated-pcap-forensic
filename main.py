@@ -3,31 +3,19 @@ Automated PCAP Forensic Analysis Tool - CLI Entry Point
 """
 
 import argparse
-import ipaddress
 import logging
 import sys
 from collections.abc import Sequence
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from time import perf_counter
 
 from dotenv import load_dotenv
 
 load_dotenv()
 import config
+from modules.analysis import AnalysisResult, analyze
 from modules.exporters import EXPORTERS, ExportError, ExportPayload
-from modules.intel_findings import build_intel_findings
 from modules.output_paths import resolve_output_dir
-from modules.parser import PCAPParser
 from modules.reporter import Reporter
-from modules.statistics import build_general_statistics
-from modules.threat_detector import ThreatDetector
-from modules.threat_intel import (
-    NormalizedIOCResult,
-    ThreatIntelService,
-    build_default_providers,
-    build_default_session,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -38,15 +26,11 @@ HTML_FORMAT = "html"
 ALL_FORMATS_KEYWORD = "all"
 SUPPORTED_FORMATS: tuple[str, ...] = (HTML_FORMAT, *EXPORTERS)
 
-# Paralel Threat Intelligence sorgusu için üst sınır. Sağlayıcıların ücretsiz
-# katmanları oran sınırlıdır (ör. VirusTotal: dakikada 4 istek); worker sayısını
-# artırmak sorguyu hızlandırmaz, yalnızca 429 yanıtlarını çoğaltır.
-MAX_THREAT_INTEL_WORKERS = 10
-
 
 def setup_logging(verbose: bool = False) -> None:
     """Merkezi loglama yapılandırmasını başlatır."""
     log_level = logging.DEBUG if verbose else logging.INFO
+    config.LOGS_DIR.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
         level=log_level,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -62,33 +46,6 @@ def setup_logging(verbose: bool = False) -> None:
     logging.getLogger("scapy.runtime").setLevel(logging.ERROR)
 
 
-def _is_public_ip(ip_str: str) -> bool:
-    """IP, dış Threat Intel sağlayıcılarına sorgulamaya değer (genel/routable) mi?
-
-    Private (RFC1918), loopback, link-local, multicast ve diğer reserved
-    aralıklar dış TI servisleri için anlamlı bir sonuç üretmez: bazı
-    sağlayıcılar bunları HTTP 400 ile reddeder (bkz. OTX), bazıları ise
-    "veri yok" durumunu sessizce "temiz" ile karıştırılabilecek bir sonuca
-    çevirir. İkisi de raporu ya gereksiz hata satırlarıyla ya da yanıltıcı
-    "BAŞARILI/CLEAN" satırlarıyla kirletir. Bu yüzden private IP'ler dış
-    sorgudan tamamen hariç tutulur; iç ağ analizi zaten Threat Detector
-    kurallarının (port scan vb.) sorumluluğundadır.
-    """
-    try:
-        address = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return False
-
-    # `is_global` multicast adresleri için True döner (224.0.0.251 mDNS,
-    # 239.255.255.250 SSDP, 224.0.0.252 LLMNR, ff02::fb ...). Bu adresler
-    # neredeyse her yerel ağ capture'ında bulunduğu için, ayrıca elenmezlerse
-    # her analizde onlarca anlamsız TI sorgusu yapılır -- VirusTotal'ın ücretsiz
-    # kotası günde 500 istek olduğundan bu, gerçek IP'ler için kalan kotayı
-    # tüketir. Multicast bir hedef host değil, bir dağıtım grubudur; dış TI
-    # sağlayıcılarında karşılığı yoktur.
-    return address.is_global and not address.is_multicast
-
-
 def print_banner() -> None:
     banner = f"""
     ===============================================================
@@ -97,6 +54,14 @@ def print_banner() -> None:
     ===============================================================
     """
     print(banner)
+
+
+def _positive_int(value: str) -> int:
+    """argparse tipi: 1 ya da daha büyük tam sayı (sorguyu kapatmak için --no-intel var)."""
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("en az 1 olmalı; sorguyu kapatmak için --no-intel kullanın")
+    return number
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -120,6 +85,16 @@ def parse_arguments() -> argparse.Namespace:
         help=(
             "Threat Intelligence sorgularını kapatır: capture'daki hiçbir IP dış "
             "sağlayıcılara gönderilmez (gizli soruşturma / air-gapped kullanım)."
+        ),
+    )
+    arg_parser.add_argument(
+        "--intel-limit",
+        type=_positive_int,
+        default=config.THREAT_INTEL_MAX_IPS,
+        metavar="N",
+        help=(
+            "Threat Intelligence için sorgulanacak azami IP sayısı; bulgularda geçen "
+            f"ve en çok veri taşıyan IP'ler önce sorulur. Varsayılan: {config.THREAT_INTEL_MAX_IPS}"
         ),
     )
     return arg_parser.parse_args()
@@ -184,6 +159,61 @@ def resolve_target_path(args: argparse.Namespace) -> Path | None:
     return target_path
 
 
+def _print_verbose_details(result: AnalysisResult) -> None:
+    """`-v` ile istenen ayrıntıları ekrana yazar."""
+    print("\n--- THREAT INTELLIGENCE ---")
+    for ip, ip_results in result.threat_intel.items():
+        print(f"\nIP: {ip}")
+        for provider_result in ip_results:
+            print(
+                f"  {provider_result.source:<18} "
+                f"Malicious={provider_result.is_malicious} "
+                f"Score={provider_result.raw_score}"
+            )
+
+    if result.packets:
+        print("\n--- İLK 3 PAKET (Dataclass Örneği) ---")
+        for packet in result.packets[:3]:
+            print(packet)
+
+    if result.findings:
+        print("\n--- THREAT FINDINGS ---")
+        for finding in result.findings:
+            print(finding)
+
+
+def write_outputs(result: AnalysisResult, source_file: Path, formats: Sequence[str]) -> list[str]:
+    """İstenen çıktıları yazar; üretilemeyen biçimlerin adlarını döndürür."""
+    # Payload biçimlerden ÖNCE kurulur: SHA-256 özetini bir kez hesaplar ve
+    # aynı değeri hem HTML raporuna hem de export'lara verir. Aksi halde
+    # GB boyutundaki bir delil dosyası her çıktı için baştan sona okunurdu.
+    payload = ExportPayload.build(
+        statistics=result.statistics,
+        findings=result.findings,
+        threat_intel=result.threat_intel,
+        source_file=source_file,
+        analysis_duration=result.duration_seconds,
+        details=result.details,
+    )
+
+    if HTML_FORMAT in formats:
+        report_path = Reporter().generate(
+            statistics=result.statistics,
+            findings=result.findings,
+            threat_intel=result.threat_intel,
+            source_file=source_file,
+            analysis_duration=result.duration_seconds,
+            sha256=payload.sha256,
+            details=result.details,
+        )
+        logger.info("HTML raporu oluşturuldu: %s", report_path)
+
+    exported_paths, failed_formats = run_exporters(payload, formats)
+    for exported_path in exported_paths:
+        logger.info("Export oluşturuldu: %s", exported_path)
+    return failed_formats
+
+
 def main() -> int:
     args = parse_arguments()
     setup_logging(args.verbose)
@@ -195,135 +225,17 @@ def main() -> int:
 
     try:
         logger.info("Hedef dosya: %s", target_path)
-        start_time = perf_counter()
-
-        # 1. Parsing
-        pcap_parser = PCAPParser(target_path)
-        packets = pcap_parser.parse()
-
-        # 2. General Statistics Generation
-        stats = build_general_statistics(packets)
-        stats.capture_notes = list(pcap_parser.capture_notes)
-
-        # 3. Threat Detection Engine
-        detector = ThreatDetector(stats)
-        findings = detector.detect(packets)
-
-        # 4. Threat Intelligence
-        unique_ips = {
-            ip
-            for packet in packets
-            for ip in (packet.src_ip, packet.dst_ip)
-            if ip is not None
-        }
-
-        public_ips = sorted(ip for ip in unique_ips if _is_public_ip(ip))
-        skipped_ip_count = len(unique_ips) - len(public_ips)
-        if skipped_ip_count:
-            logger.info(
-                "Threat Intelligence: %d private/rezerve IP sorgu dışında bırakıldı "
-                "(dış TI sağlayıcıları için anlamlı değil).",
-                skipped_ip_count,
-            )
-
-        threat_intel_results: dict[str, list[NormalizedIOCResult]] = {}
-        if args.no_intel:
-            logger.info("Threat Intelligence --no-intel ile kapatıldı; dışarıya hiçbir IP gönderilmedi.")
-            public_ips = []
-
-        # Session bir context manager içinde açılır: bir sağlayıcı sorgusu
-        # beklenmedik bir hata fırlatsa dahi bağlantı havuzu kapatılır.
-        # (Önceki sürümde `session.close()` düz bir satırdı ve bu blokta
-        # oluşan herhangi bir istisnada hiç çalışmıyor, soketler process
-        # sonuna kadar açık kalıyordu.)
-        with build_default_session() as session:
-            providers = build_default_providers(session)
-            threat_intel = ThreatIntelService(providers)
-
-            # Threat Intelligence sorgularını ThreadPoolExecutor ile paralel çalıştırma
-            if public_ips:
-                max_workers = min(MAX_THREAT_INTEL_WORKERS, len(public_ips))
-                with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                    enrich_results = executor.map(threat_intel.enrich, public_ips)
-                    # strict=True: executor.map girdiyle birebir aynı sayıda sonuç
-                    # üretmeli; üretmiyorsa IP'ler sonuçlarla kayar ve yanlış IP'ye
-                    # yanlış TI verisi eşlenir. Sessizce kısalmaktansa hata versin.
-                    for ip, ip_results in zip(public_ips, enrich_results, strict=True):
-                        threat_intel_results[ip] = ip_results
-
-        findings.extend(build_intel_findings(threat_intel_results, packets))
-
-        duration = perf_counter() - start_time
+        result = analyze(target_path, use_intel=not args.no_intel, intel_limit=args.intel_limit)
+        failed_formats = write_outputs(result, target_path, resolve_export_formats(args.format))
 
         logger.info(
-            "Threat Intelligence sorgulanan benzersiz IP sayısı: %d",
-            len(threat_intel_results),
+            "İşlem %.2f saniyede tamamlandı. Ayrıştırılan paket sayısı: %d, bulgu: %d",
+            result.duration_seconds,
+            len(result.packets),
+            len(result.findings),
         )
-
-        reporter = Reporter()
-
         if args.verbose:
-            print("\n--- THREAT INTELLIGENCE ---")
-
-            for ip, ip_results in threat_intel_results.items():
-                print(f"\nIP: {ip}")
-
-                for result in ip_results:
-                    print(
-                        f"  {result.source:<18} "
-                        f"Malicious={result.is_malicious} "
-                        f"Score={result.raw_score}"
-                    )
-
-        # 5. Report / Export Generation
-        export_formats = resolve_export_formats(args.format)
-
-        # Payload biçimlerden ÖNCE kurulur: SHA-256 özetini bir kez hesaplar ve
-        # aynı değeri hem HTML raporuna hem de export'lara verir. Aksi halde
-        # GB boyutundaki bir delil dosyası her çıktı için baştan sona okunurdu.
-        payload = ExportPayload.build(
-            statistics=stats,
-            findings=findings,
-            threat_intel=threat_intel_results,
-            source_file=target_path,
-            analysis_duration=duration,
-        )
-
-        if HTML_FORMAT in export_formats:
-            report_path = reporter.generate(
-                statistics=stats,
-                findings=findings,
-                threat_intel=threat_intel_results,
-                source_file=target_path,
-                analysis_duration=duration,
-                sha256=payload.sha256,
-            )
-            logger.info("HTML raporu oluşturuldu: %s", report_path)
-
-        exported_paths, failed_formats = run_exporters(payload, export_formats)
-        for exported_path in exported_paths:
-            logger.info("Export oluşturuldu: %s", exported_path)
-
-        logger.info(
-            "İşlem %.2f saniyede tamamlandı. Ayrıştırılan paket sayısı: %d",
-            duration,
-            len(packets),
-        )
-        logger.info(
-            "Statistics oluşturuldu. Threat Findings: %d",
-            len(findings),
-        )
-
-        # 6. Console Outputs (Verbose modda hızlı debug çıktıları)
-        if packets and args.verbose:
-            print("\n--- İLK 3 PAKET (Dataclass Örneği) ---")
-            for pkt in packets[:3]:
-                print(pkt)
-
-        if findings and args.verbose:
-            print("\n--- THREAT FINDINGS ---")
-            for finding in findings:
-                print(finding)
+            _print_verbose_details(result)
 
         # Kısmi başarı sessizce "başarılı" sayılmaz: analistin ya da bir
         # betiğin, istediği çıktılardan birinin üretilmediğini çıkış kodundan
@@ -332,6 +244,14 @@ def main() -> int:
             logger.error(
                 "Şu export biçimleri üretilemedi: %s. Diğer çıktılar oluşturuldu.",
                 ", ".join(failed_formats),
+            )
+            return 1
+
+        # Raporlar yazıldı ama eksik; başarısız export'la aynı kural geçerli.
+        if result.details.failed_rules:
+            logger.error(
+                "Şu kurallar çalışmadı, rapor eksik: %s",
+                ", ".join(failure.rule for failure in result.details.failed_rules),
             )
             return 1
 

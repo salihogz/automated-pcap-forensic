@@ -77,7 +77,7 @@ ABUSEIPDB_API_KEY=your_abuseipdb_key
 OTX_API_KEY=your_otx_key
 ```
 
-A provider with no key configured is **skipped**, not treated as an error — the tool runs fine with no `.env` at all, it just won't enrich IPs. If keys *are* configured, every public IP in the capture is sent to those providers; pass `--no-intel` when the investigation is confidential. Free tiers are enough to try it: VirusTotal gives 500 lookups/day, AbuseIPDB 1000 checks/day.
+A provider with no key configured is **skipped**, not treated as an error — the tool runs fine with no `.env` at all, it just won't enrich IPs. If keys *are* configured, up to 100 public IPs per run (`--intel-limit`) are sent to those providers, IPs that appear in findings first, then the ones that moved the most data. The report states how many were not queried and why. A provider whose quota runs out is not asked again in that run; pass `--no-intel` when the investigation is confidential. Free tiers are enough to try it: VirusTotal gives 500 lookups/day, AbuseIPDB 1000 checks/day.
 
 Each provider has a **threshold** before its verdict counts as malicious (`config.py`: 3 VirusTotal engines, AbuseIPDB confidence 25, 3 OTX pulses). One or two engines flagging a CDN address is routine noise, so without thresholds ordinary infrastructure gets stamped malicious. The raw score is always reported either way — a below-threshold signal stays visible, it just doesn't become a verdict.
 
@@ -140,9 +140,12 @@ python main.py --format all
 | `-f`, `--file` | Path to the PCAP/PCAPNG file to analyze |
 | `-v`, `--verbose` | Enable DEBUG-level logging |
 | `--no-intel` | Never contact threat-intel providers, even if keys are configured |
+| `--intel-limit N` | Query at most N public IPs. Default: 100 |
 | `--format` | Output formats to produce: `html`, `json`, `csv`, `pdf`, or `all`. Multiple values allowed. Default: `html` |
 
-All outputs are written to `reports/<clean|malicious>/`. The subfolder is derived from the capture's parent directory name (`samples/malicious/x.pcapng` → `reports/malicious/`); anything else falls back to `clean/`.
+All outputs are written to `reports/<clean|malicious>/`. The subfolder is derived from the capture's parent directory name (`samples/malicious/x.pcapng` → `reports/malicious/`); anything else falls back to `clean/`. File names carry the first 8 digits of the capture's SHA-256 (`dump_3fa91c02_report.html`), so two captures with the same name never overwrite each other; re-analysing the same capture replaces its own files.
+
+The exit code is 1 if an output could not be produced or a detection rule crashed. In the latter case the reports are still written and name the rule that did not run.
 
 The HTML report is fully self-contained — charts are embedded as base64, so it has **no external references** and can be opened offline on an air-gapped forensic workstation.
 
@@ -152,10 +155,10 @@ The HTML report is fully self-contained — charts are embedded as base64, so it
 
 | `--format` | Files produced | Intended consumer |
 | --- | --- | --- |
-| `html` | `<capture>_report.html` | An analyst reading the full report |
-| `json` | `<capture>_report.json` | A machine — SIEM ingest, correlation, diffing two analyses |
-| `csv` | `<capture>_findings.csv`, `<capture>_threat_intel.csv`, `<capture>_statistics.csv` | Excel/pivot tables, IOC lists, timeline tools |
-| `pdf` | `<capture>_report.pdf` | A printed/signed document for a case file |
+| `html` | `<capture>_<sha8>_report.html` | An analyst reading the full report |
+| `json` | `<capture>_<sha8>_report.json` | A machine — SIEM ingest, correlation, diffing two analyses |
+| `csv` | `<capture>_<sha8>_findings.csv`, `…_threat_intel.csv`, `…_statistics.csv` | Excel/pivot tables, IOC lists, timeline tools |
+| `pdf` | `<capture>_<sha8>_report.pdf` | A printed/signed document for a case file |
 
 **Machine formats carry raw data; human formats carry presentation.** JSON and CSV keep every finding as its own record with raw epoch timestamps. HTML and PDF collapse repeated detections of the same rule into one row and format times for reading — a grouped row can't be un-grouped, so the lossless representation is the one that gets exported.
 
@@ -230,7 +233,7 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 | `SEC-EXFIL-001` | Large outbound data transfers to public IPs (for IPv6 the direction is inferred from who opened the flow, reported as HIGH) |
 | `SEC-INTEL-001` | Traffic with an IP that threat-intel providers call malicious |
 
-All thresholds and time windows are defined in `config.py`, which is the single source of truth for tunable values.
+All thresholds and time windows are defined in `config.py`, which is the single source of truth for tunable values. Every report lists the values it was produced with.
 
 ---
 
@@ -246,7 +249,7 @@ All thresholds and time windows are defined in `config.py`, which is the single 
 
 ```
 Automated-PCAP-Forensic/
-├── modules/                 # parser, statistics, threat_detector, threat_intel, models, fast_headers
+├── modules/                 # analysis, parser, statistics, threat_detector, threat_intel, models, fast_headers
 │   │                        # risk, integrity, intel_consensus, intel_findings, presentation, charts, reporter
 │   ├── rules/               # detection rules by family + shared helpers (RULES list)
 │   └── exporters/           # JSON / CSV / PDF export formats (shared ExportPayload)
@@ -262,7 +265,7 @@ Automated-PCAP-Forensic/
 ├── .dockerignore            # keeps evidence and .env out of the build context
 ├── .gitattributes           # LF for text, binary for captures (a CRLF rewrite would corrupt evidence)
 ├── config.py                # thresholds, windows, paths, API config
-├── main.py                  # CLI entry point / pipeline orchestration
+├── main.py                  # CLI entry point: arguments, outputs, exit code
 ├── pyproject.toml           # ruff / pytest / coverage configuration
 ├── requirements.txt         # runtime dependencies
 ├── requirements-dev.txt     # test & lint dependencies
@@ -275,7 +278,7 @@ Automated-PCAP-Forensic/
 
 ## Architecture
 
-The pipeline is orchestrated by `main.py` and is single-pass / streaming wherever possible:
+The pipeline is run by `modules/analysis.py` (callable without the CLI) and is single-pass / streaming wherever possible:
 
 ```
 PCAPParser.parse()           →  list[PacketInfo]
@@ -284,7 +287,7 @@ ThreatDetector.detect()      →  list[ThreatFinding]
 ThreatIntelService.enrich()  →  dict[str, list[NormalizedIOCResult]]   (parallel, public IPs only)
 build_intel_findings()       →  list[ThreatFinding]                   (known-bad IPs reach the risk level)
         │
-        ├─ Reporter.generate()   →  reports/<clean|malicious>/<name>_report.html
+        ├─ Reporter.generate()   →  reports/<clean|malicious>/<name>_<sha8>_report.html
         └─ Exporter.export()     →  ...json / ...csv / ...pdf     (--format)
 ```
 
@@ -335,7 +338,7 @@ pip-audit                                           # dependency vulnerability s
 
 Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency vulnerability scan (`pip-audit`, covering transitive dependencies) and the test suite on every push.
 
-**Current status:** 481 / 481 tests passing · **96%** total coverage (branch coverage enabled)
+**Current status:** 605 / 605 tests passing · **96%** total coverage (branch coverage enabled)
 
 | Module | Coverage |
 | --- | --- |
@@ -345,23 +348,24 @@ Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency v
 | `modules/integrity.py` | 100% |
 | `modules/fast_headers.py` | 100% |
 | `modules/intel_consensus.py` | 100% |
+| `modules/analysis.py` | 99% |
 | `modules/charts.py` | 99% |
 | `modules/risk.py` | 98% |
-| `modules/presentation.py` | 97% |
+| `modules/presentation.py` | 96% |
 | `modules/reporter.py` | 96% |
 | `modules/threat_detector.py` | 100% |
 | `modules/rules/` | 93–100% |
 | `main.py` | 97% |
-| `modules/exporters/pdf_exporter.py` | 96% |
-| `modules/models.py` | 94% |
+| `modules/exporters/pdf_exporter.py` | 97% |
+| `modules/models.py` | 96% |
 | `modules/statistics.py` | 96% |
-| `modules/exporters/csv_exporter.py` | 92% |
+| `modules/exporters/csv_exporter.py` | 93% |
 | `modules/parser.py` | 95% |
-| `modules/exporters/json_exporter.py` | 88% |
+| `modules/exporters/json_exporter.py` | 89% |
 | `modules/intel_findings.py` | 95% |
-| `modules/threat_intel.py` | 88% |
+| `modules/threat_intel.py` | 90% |
 
-`modules/threat_intel.py` is the lowest — its uncovered lines are mostly provider-specific HTTP error branches. The remaining gaps in `parser.py` are the module-level `ImportError` fallbacks for optional Scapy TLS/HTTP layers, which cannot be exercised without breaking the Scapy install.
+The uncovered lines in `modules/threat_intel.py` are mostly provider-specific HTTP error branches. The remaining gaps in `parser.py` are the module-level `ImportError` fallbacks for optional Scapy TLS/HTTP layers, which cannot be exercised without breaking the Scapy install.
 
 The reporter has a snapshot test against `tests/snapshots/report_snapshot.html`. When a template change is intentional, regenerate the baseline instead of hand-editing it, then review the diff:
 

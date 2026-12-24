@@ -100,6 +100,55 @@ class ThreatFinding:
         return asdict(self)
 
 
+@dataclass(frozen=True, slots=True)
+class RuleFailure:
+    """Çalışırken istisna atan, bu yüzden sonucu raporda BULUNMAYAN bir kural.
+
+    Yalnızca istisnanın türü taşınır: mesajı capture'dan gelen metin içerebilir,
+    ayrıntısı log'dadır.
+    """
+    rule: str
+    error_type: str
+
+
+class IntelSkipReason(str, Enum):
+    """Genel bir IP'nin dış sağlayıcılara neden sorulmadığı."""
+
+    DISABLED = "disabled"
+    NO_API_KEY = "no_api_key"
+    IP_LIMIT = "ip_limit"
+    TIME_BUDGET = "time_budget"
+    QUOTA = "quota"
+
+
+@dataclass(frozen=True, slots=True)
+class IntelCoverage:
+    """Genel IP'lerin kaçının sorgulandığı.
+
+    Sorgulanmayan IP hakkında hüküm yoktur; sayısı yazılmazsa okuyan kişi
+    listede olmayan bir IP'yi "soruldu, temiz çıktı" sanabilir.
+    """
+
+    public_ip_count: int
+    queried_ip_count: int
+    skipped: tuple[tuple[IntelSkipReason, int], ...] = ()
+    rate_limited_providers: tuple[str, ...] = ()
+
+    @property
+    def skipped_ip_count(self) -> int:
+        return self.public_ip_count - self.queried_ip_count
+
+
+@dataclass(frozen=True, slots=True)
+class AnalysisDetails:
+    """Sonuçların nasıl ve ne kadar eksiksiz üretildiği; her çıktıya yazılır."""
+
+    failed_rules: tuple[RuleFailure, ...] = ()
+    intel: IntelCoverage | None = None
+    # Analizde kullanılan eşikler (config.current_settings).
+    settings: dict[str, Any] = field(default_factory=dict)
+
+
 @dataclass(slots=True)
 class GeneralStatistics:
     """

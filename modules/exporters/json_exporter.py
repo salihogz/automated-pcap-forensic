@@ -28,6 +28,7 @@ from typing import Any, ClassVar, Final
 
 from modules.exporters.base import Exporter, ExportError, ExportPayload
 from modules.intel_consensus import summarize_threat_intel
+from modules.models import IntelCoverage
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,19 @@ def _serialize_provider_result(result: Any) -> dict[str, Any]:
     }
 
 
+def _serialize_coverage(coverage: IntelCoverage | None) -> dict[str, Any] | None:
+    """Sorgulanan/sorgulanmayan IP sayılarını JSON'a hazır dict'e çevirir."""
+    if coverage is None:
+        return None
+    return {
+        "public_ip_count": coverage.public_ip_count,
+        "queried_ip_count": coverage.queried_ip_count,
+        "skipped_ip_count": coverage.skipped_ip_count,
+        "skipped_by_reason": {reason.value: count for reason, count in coverage.skipped},
+        "rate_limited_providers": list(coverage.rate_limited_providers),
+    }
+
+
 class JSONExporter(Exporter):
     """Analiz sonucunun tamamını tek bir makine-okunur JSON dosyasına yazar."""
 
@@ -133,7 +147,12 @@ class JSONExporter(Exporter):
                 "sha256": payload.sha256,
                 "generated_at": payload.generated_at,
                 "duration_seconds": payload.analysis_duration_seconds,
+                # Boş değilse risk seviyesi eksik bulgudan hesaplanmıştır.
+                "failed_rules": [asdict(failure) for failure in payload.details.failed_rules],
+                "threat_intel_coverage": _serialize_coverage(payload.details.intel),
             },
+            # Sonucu belirleyen eşikler (config.py adlarıyla).
+            "settings": payload.details.settings,
             "risk_summary": {
                 "total_findings": payload.risk_summary.total_findings,
                 "severity_counts": payload.risk_summary.severity_counts,

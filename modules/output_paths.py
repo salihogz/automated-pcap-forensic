@@ -1,6 +1,6 @@
 # modules/output_paths.py
 """
-Automated PCAP Forensic Analysis Tool - Çıktı dizini çözümleme.
+Automated PCAP Forensic Analysis Tool - Çıktı dizini ve dosya adı çözümleme.
 
 Bir capture'ın ürettiği TÜM adli çıktılar (HTML raporu, JSON/CSV/PDF
 export'ları) aynı klasörde toplanmalıdır; analist tek bir capture'ın
@@ -13,6 +13,7 @@ capture'ın HTML raporu ile JSON çıktısı FARKLI klasörlere düşerdi -- pro
 daha önce `TOOL_VERSION`'ın üç ayrı yere kopyalanıp birbirinden sapmasıyla
 aynı hata sınıfı (bkz. config.TOOL_VERSION).
 """
+import hashlib
 import logging
 from pathlib import Path
 from typing import Final
@@ -43,3 +44,22 @@ def resolve_output_dir(source_file: Path) -> Path:
     parent_folder_name = source_file.parent.name.lower()
     category = parent_folder_name if parent_folder_name in _CATEGORY_DIR_NAMES else _DEFAULT_CATEGORY_DIR
     return config.REPORTS_DIR / category
+
+
+# Dosya adına eklenen SHA-256 öneki. 8 hane (32 bit) aynı adlı birkaç kaydı
+# ayırmaya fazlasıyla yeter; tam özet raporun içindedir.
+_DIGEST_PREFIX_LENGTH: Final[int] = 8
+
+
+def resolve_output_stem(source_file: Path, sha256: str | None) -> str:
+    """Bir capture'ın bütün çıktılarının paylaştığı ad kökü: `<ad>_<özet>`.
+
+    Yalnız dosya adı kullanıldığında `olay1/dump.pcap` ile `olay2/dump.pcapng`
+    aynı yola yazıyor, ikinci analiz ilkinin raporunu sessizce eziyordu. Ek,
+    yalnız çakışınca değil HER ZAMAN konur: aksi halde bir raporun adı, hangi
+    kaydın önce analiz edildiğine bağlı olurdu. Aynı kayıt yeniden analiz
+    edilince kendi raporunun üzerine yazar.
+    """
+    # Özet hesaplanamadıysa dosyanın yolu ayırt edici olarak yeterlidir.
+    digest = sha256 or hashlib.sha256(str(source_file.resolve()).encode("utf-8", "surrogateescape")).hexdigest()
+    return f"{source_file.stem}_{digest[:_DIGEST_PREFIX_LENGTH]}"

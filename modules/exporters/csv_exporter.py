@@ -8,9 +8,9 @@ NEDEN ÜÇ DOSYA: CSV tek bir düz tablodur; farklı şekilli üç veri kümesin
 ki bu, dosyayı hem CSV ayrıştırıcıları hem de Excel için bozar. Bu yüzden
 her tablo kendi dosyasına, TEK ve TUTARLI bir şema ile yazılır:
 
-    <capture>_findings.csv       bulgu başına bir satır
-    <capture>_threat_intel.csv   (IP x sağlayıcı) başına bir satır
-    <capture>_statistics.csv     metrik başına bir satır (uzun/tidy biçim)
+    <capture>_<özet>_findings.csv       bulgu başına bir satır
+    <capture>_<özet>_threat_intel.csv   (IP x sağlayıcı) başına bir satır
+    <capture>_<özet>_statistics.csv     metrik başına bir satır (uzun/tidy biçim)
 
 İstatistikler "uzun biçimde" (category, key, value) yazılır çünkü içerdiği
 alanların şekli birbirinden farklıdır: skaler toplamlar, protokol dağılımı,
@@ -33,7 +33,7 @@ from typing import Any, ClassVar, Final
 from modules.exporters.base import Exporter, ExportError, ExportPayload
 from modules.exporters.json_exporter import _json_default
 from modules.intel_consensus import summarize_threat_intel
-from modules.models import GeneralStatistics, ThreatFinding
+from modules.models import AnalysisDetails, GeneralStatistics, ThreatFinding
 
 logger = logging.getLogger(__name__)
 
@@ -183,7 +183,7 @@ class CSVExporter(Exporter):
             self._write_csv(
                 self._target_path(payload, output_dir, "_statistics.csv"),
                 _STATISTICS_HEADER,
-                self._statistics_rows(payload.statistics),
+                self._detail_rows(payload.details) + self._statistics_rows(payload.statistics),
             ),
         ]
 
@@ -262,6 +262,26 @@ class CSVExporter(Exporter):
                         result.provider_error_message or "",
                     )
                 )
+        return rows
+
+    @staticmethod
+    def _detail_rows(details: AnalysisDetails) -> list[tuple[str, str, Any]]:
+        """Analizin eksiksizliğini, istatistiklerden önce gelecek satırlara çevirir."""
+        rows: list[tuple[str, str, Any]] = [
+            ("failed_rule", failure.rule, failure.error_type) for failure in details.failed_rules
+        ]
+        if details.intel is not None:
+            rows += [
+                ("intel_coverage", "public_ip_count", details.intel.public_ip_count),
+                ("intel_coverage", "queried_ip_count", details.intel.queried_ip_count),
+                ("intel_coverage", "skipped_ip_count", details.intel.skipped_ip_count),
+            ]
+            rows += [("intel_skipped", reason.value, count) for reason, count in details.intel.skipped]
+            rows += [("intel_rate_limited", name, "") for name in details.intel.rate_limited_providers]
+        rows += [
+            ("setting", name, "; ".join(map(str, value)) if isinstance(value, (list, tuple)) else value)
+            for name, value in details.settings.items()
+        ]
         return rows
 
     @staticmethod

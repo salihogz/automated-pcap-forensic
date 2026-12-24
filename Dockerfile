@@ -83,7 +83,7 @@ COPY --chown=forensic:forensic modules/ ./modules/
 COPY --chown=forensic:forensic templates/ ./templates/
 COPY --chown=forensic:forensic samples/ ./samples/
 
-# config.py import edildiğinde bu dizinleri kendisi oluşturmayı dener; önceden
+# logs/ klasörünü main.setup_logging, reports/ klasörünü rapor katmanı açar; önceden
 # ve doğru sahiplikle yaratmak, root olmayan kullanıcının /app altında yazma
 # denemesinin başarısız olmasını engeller.
 #

@@ -12,6 +12,7 @@ Addresses deep production contract details:
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from datetime import UTC, datetime
@@ -819,7 +820,8 @@ def test_reports_are_written_under_configured_reports_dir(
         analysis_duration=1.0,
     )
 
-    assert output_report == isolated_reports_dir / "malicious" / "izolasyon_report.html"
+    digest = hashlib.sha256(pcap_source.read_bytes()).hexdigest()[:8]
+    assert output_report == isolated_reports_dir / "malicious" / f"izolasyon_{digest}_report.html"
     assert output_report.is_relative_to(tmp_path)
 
 
