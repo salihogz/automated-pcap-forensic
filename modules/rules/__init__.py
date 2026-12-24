@@ -19,6 +19,7 @@ from modules.rules.failed_connections import detect_failed_tcp_connections, dete
 from modules.rules.floods import detect_icmp_flood, detect_syn_flood, detect_udp_flood
 from modules.rules.logins import detect_login_bursts
 from modules.rules.port_scans import detect_port_scan, detect_syn_scan
+from modules.rules.spam import detect_spam_sender
 
 type Rule = Callable[[DetectionContext], list[ThreatFinding]]
 
@@ -38,4 +39,5 @@ RULES: Final[tuple[Rule, ...]] = (
     detect_udp_flood,
     detect_login_bursts,
     detect_beaconing,
+    detect_spam_sender,
 )

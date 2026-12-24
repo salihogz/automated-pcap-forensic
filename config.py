@@ -148,6 +148,15 @@ BEACON_KNOWN_SERVICES: tuple[str, ...] = (
     "connectivity-check.ubuntu.com",
 )
 
+# --------------------------------------------------------------------
+# Threat Detection: Spam gönderimi
+# --------------------------------------------------------------------
+# CTU-13'te spam gönderen dört makine 300 saniyede en çok 93-163 farklı sunucu
+# denedi; normal kayıtların hiçbirinde dışarıya giden 25. port denemesi yok.
+# Eşik, yavaş gönderen bir bot için 3 kat pay bırakır.
+SPAM_TIME_WINDOW_SECONDS: int = 300
+SPAM_SERVER_THRESHOLD: int = 30
+
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
 DNS_TUNNEL_QUERY_COUNT_THRESHOLD: int = 30
 # Alt alan adı bu uzunluktaysa veri taşıyor olabilir. Olağan alt alanlar
@@ -424,6 +433,8 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "BEACON_MIN_REGULAR_RATIO": "Düzenli bağlantı: en az düzenli aralık oranı",
     "BEACON_PARALLEL_SECONDS": "Düzenli bağlantı: paralel sayılma süresi (sn)",
     "BEACON_KNOWN_SERVICES": "Düzenli bağlantı: bilinen servisler (INFO)",
+    "SPAM_SERVER_THRESHOLD": "Spam gönderimi: farklı posta sunucusu sayısı",
+    "SPAM_TIME_WINDOW_SECONDS": "Spam gönderimi: zaman penceresi (sn)",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",
