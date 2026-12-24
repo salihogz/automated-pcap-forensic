@@ -42,6 +42,7 @@ _EVIDENCE_LABELS: Final[dict[str, str]] = {
     "reply_count": "Hedefin Yanıt Sayısı",
     "connection_count": "Bağlantı Sayısı",
     "established_count": "Kurulan Bağlantı Sayısı",
+    "scan_types": "Tarama Türleri",
     "destination_names": "Hedefin Alan Adları",
     "median_interval_seconds": "Ortanca Aralık (sn)",
     "regular_interval_ratio": "Düzenli Aralık Oranı",

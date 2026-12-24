@@ -157,6 +157,15 @@ BEACON_KNOWN_SERVICES: tuple[str, ...] = (
 SPAM_TIME_WINDOW_SECONDS: int = 300
 SPAM_SERVER_THRESHOLD: int = 30
 
+# --------------------------------------------------------------------
+# Threat Detection: Gizli tarama (FIN, NULL, XMAS)
+# --------------------------------------------------------------------
+# Ölçülen 51 kaydın hiçbirinde bu paketler yok; eşik yine de birkaç bozuk
+# paketin alarm vermeyeceği kadar yüksektir. Pencere uzun tutuldu: portlar
+# arasında 15 saniye bekleyen bir tarama (nmap -T1) 300 saniyede 20 port dener.
+STEALTH_SCAN_TIME_WINDOW_SECONDS: int = 300
+STEALTH_SCAN_PORT_THRESHOLD: int = 10
+
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
 DNS_TUNNEL_QUERY_COUNT_THRESHOLD: int = 30
 # Alt alan adı bu uzunluktaysa veri taşıyor olabilir. Olağan alt alanlar
@@ -435,6 +444,8 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "BEACON_KNOWN_SERVICES": "Düzenli bağlantı: bilinen servisler (INFO)",
     "SPAM_SERVER_THRESHOLD": "Spam gönderimi: farklı posta sunucusu sayısı",
     "SPAM_TIME_WINDOW_SECONDS": "Spam gönderimi: zaman penceresi (sn)",
+    "STEALTH_SCAN_PORT_THRESHOLD": "Gizli tarama: farklı port sayısı",
+    "STEALTH_SCAN_TIME_WINDOW_SECONDS": "Gizli tarama: zaman penceresi (sn)",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",
