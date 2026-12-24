@@ -57,7 +57,9 @@ HOST_SWEEP_TIME_WINDOW_SECONDS: int = 60
 HOST_SWEEP_HOST_THRESHOLD: int = 20
 
 ICMP_FLOOD_TIME_WINDOW_SECONDS: int = 10
-ICMP_FLOOD_PACKET_THRESHOLD: int = 100
+# Gerçek flood (CTU-13 Rbot) 10 saniyede 933 paket gönderdi. Yol izleme aracı `mtr`
+# durak başına saniyede bir ping atar: ölçülen değer 153, 30 durakta en çok 300.
+ICMP_FLOOD_PACKET_THRESHOLD: int = 400
 
 FAILED_TCP_TIME_WINDOW_SECONDS: int = 60
 FAILED_TCP_ATTEMPT_THRESHOLD: int = 20

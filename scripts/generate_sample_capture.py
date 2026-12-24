@@ -154,12 +154,12 @@ def port_and_syn_scan(packets: list[Packet], start: float) -> None:
 
 
 def icmp_flood(packets: list[Packet], start: float) -> None:
-    """SEC-ICMP-FLOOD-001: 10 saniyelik pencerede 100'den fazla ICMP paketi."""
-    for i in range(150):
+    """SEC-ICMP-FLOOD-001: 10 saniyelik pencerede 400'den fazla ICMP paketi."""
+    for i in range(600):
         packets.append(
             _frame(
                 IP(src=COMPROMISED_HOST, dst=INTERNAL_SERVER) / ICMP(type=8, seq=i) / (b"\x00" * 56),
-                start + i * 0.05,
+                start + i * 0.0125,
             )
         )
 

@@ -177,15 +177,39 @@ def _icmp(offset, src, dst, icmp_type, protocol="ICMP"):
 
 
 def test_icmp_flood_does_not_blame_the_replying_victim():
-    packets = [_icmp(i * 0.01, CLIENT, RESOLVER, 8) for i in range(150)]
-    packets += [_icmp(i * 0.01, RESOLVER, CLIENT, 0) for i in range(150)]
+    packets = [_icmp(i * 0.01, CLIENT, RESOLVER, 8) for i in range(450)]
+    packets += [_icmp(i * 0.01, RESOLVER, CLIENT, 0) for i in range(450)]
     assert {f.source for f in _findings(packets, "SEC-ICMP-FLOOD-001")} == {CLIENT}
 
 
 def test_unsolicited_replies_and_icmpv6_floods_are_detected():
-    assert _findings([_icmp(i * 0.01, RESOLVER, CLIENT, 0) for i in range(150)], "SEC-ICMP-FLOOD-001")
-    v6 = [_icmp(i * 0.01, "fe80::1", "fe80::2", 128, "ICMPv6") for i in range(150)]
+    assert _findings([_icmp(i * 0.01, RESOLVER, CLIENT, 0) for i in range(450)], "SEC-ICMP-FLOOD-001")
+    v6 = [_icmp(i * 0.01, "fe80::1", "fe80::2", 128, "ICMPv6") for i in range(450)]
     assert _findings(v6, "SEC-ICMP-FLOOD-001")
+
+
+def test_path_monitoring_is_not_an_icmp_flood():
+    """`mtr` 30 durağın her birine saniyede bir ping atar."""
+    probes = [_icmp(second + hop * 0.03, CLIENT, RESOLVER, 8) for second in range(60) for hop in range(30)]
+    assert not _findings(probes, "SEC-ICMP-FLOOD-001")
+
+
+def test_icmp_errors_count_only_when_the_target_did_not_cause_them():
+    gateway = "192.168.1.1"
+    errors = [_icmp(i * 0.01, gateway, CLIENT, 3) for i in range(450)]
+    causes = [_packet(i * 0.01, src=CLIENT, dst=f"198.51.100.{i % 250}", dport=80) for i in range(450)]
+    assert not _findings(errors + causes, "SEC-ICMP-FLOOD-001")
+    assert _findings(errors + causes[:449], "SEC-ICMP-FLOOD-001")
+    # Ölü adreslere atılan ping de hata doğurur; hedefin yanıtları ve hata mesajları doğurmaz.
+    pings = [_icmp(i * 0.01, CLIENT, f"198.51.100.{i % 250}", 8) for i in range(450)]
+    assert not _findings(errors + pings, "SEC-ICMP-FLOOD-001")
+    for useless in (0, 3):
+        answers = [_icmp(i * 0.01, CLIENT, f"198.51.100.{i % 250}", useless) for i in range(450)]
+        assert _findings(errors + answers, "SEC-ICMP-FLOOD-001")
+    # Elenen hata mesajları, aynı kaynaktan aynı anda gelen gerçek ping flood'unu gizlemez.
+    echoes = [_icmp(i * 0.01, gateway, CLIENT, 8) for i in range(450)]
+    findings = _findings(errors + causes + echoes, "SEC-ICMP-FLOOD-001")
+    assert [f.evidence["packet_count"] for f in findings] == [450]
 
 
 # --- IPv6 sızdırma ---
@@ -244,7 +268,7 @@ def test_every_rule_evidence_key_has_a_report_label():
     ]
     packets += [_dns(i, f"{i:02d}{'ab' * 25}.evil.com", "TXT") for i in range(40)]
     packets += [_dns(0, "xk3j9q7zv2mwp8.com"), _dns(0, "d3a7k9x2qbz8mf.cloudfront.net")]
-    packets += [_icmp(i * 0.01, CLIENT, RESOLVER, 8) for i in range(150)]
+    packets += [_icmp(i * 0.01, CLIENT, RESOLVER, 8) for i in range(450)]
     packets += [_packet(i, dst="8.8.8.8", length=1024 * 1024, tcp_flags="A") for i in range(60)]
     findings = ThreatDetector().detect(packets)
     assert len({f.rule_id for f in findings}) == 11
