@@ -205,6 +205,17 @@ ICMP_TUNNEL_REPLY_THRESHOLD: int = 20
 ICMP_TUNNEL_REPLY_TIMEOUT_SECONDS: int = 5
 
 # --------------------------------------------------------------------
+# Threat Detection: İç ağda yayılma
+# --------------------------------------------------------------------
+# Laboratuvar kaydında tek makine 40 iç hedefe SMB bağlantısı kurdu. Normal
+# kayıtlarda en yüksek değer 1, CTU-13'te bulaşmış bir makinede 7'dir. Eşik, birkaç
+# dosya, yazıcı ve etki alanı sunucusuna birden bağlanan istemciye pay bırakır.
+LATERAL_TIME_WINDOW_SECONDS: int = 300
+LATERAL_HOST_THRESHOLD: int = 10
+# NetBIOS, SMB, RDP, WinRM
+LATERAL_PORTS: tuple[int, ...] = (139, 445, 3389, 5985, 5986)
+
+# --------------------------------------------------------------------
 # Threat Detection: DNS tüneli
 # --------------------------------------------------------------------
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
@@ -498,6 +509,9 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "ICMP_TUNNEL_REPLY_THRESHOLD": "ICMP tüneli: uyumsuz yanıt sayısı",
     "ICMP_TUNNEL_TIME_WINDOW_SECONDS": "ICMP tüneli: zaman penceresi (sn)",
     "ICMP_TUNNEL_REPLY_TIMEOUT_SECONDS": "ICMP tüneli: yanıt bekleme süresi (sn)",
+    "LATERAL_HOST_THRESHOLD": "İç ağda yayılma: farklı iç makine sayısı",
+    "LATERAL_TIME_WINDOW_SECONDS": "İç ağda yayılma: zaman penceresi (sn)",
+    "LATERAL_PORTS": "İç ağda yayılma: izlenen portlar",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",
