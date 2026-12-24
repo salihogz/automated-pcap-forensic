@@ -176,6 +176,37 @@ STEALTH_SCAN_PORT_THRESHOLD: int = 10
 PING_SWEEP_TIME_WINDOW_SECONDS: int = 60
 PING_SWEEP_HOST_THRESHOLD: int = 20
 
+# --------------------------------------------------------------------
+# Threat Detection: Eşler arası (P2P) trafik
+# --------------------------------------------------------------------
+# CTU-13 senaryo 12'deki (NSIS) üç bulaşmış makine 60 saniyede en çok 224-335
+# farklı dış adres aradı: 157-276 farklı port, adreslerin %35-56'sı yanıtsız.
+# Normal 13 kayıtta en yüksek değer 1, bütün diğer kayıtlarda 14 adresti.
+P2P_TIME_WINDOW_SECONDS: int = 60
+P2P_HOST_THRESHOLD: int = 100
+# Hep aynı portu kullanan botnet'ler bu yüzden kaçar; onları UDP taramasından
+# ve oyun sunucusu listesinden ayıran bir iz başlıklarda yoktur.
+P2P_PORT_THRESHOLD: int = 20
+P2P_MIN_UNANSWERED_RATIO: float = 0.10
+# DNS, NTP, QUIC: sıradan istemci de bunlarla çok sayıda adres arar.
+P2P_IGNORED_PORTS: tuple[int, ...] = (53, 123, 443)
+
+# --------------------------------------------------------------------
+# Threat Detection: ICMP tüneli
+# --------------------------------------------------------------------
+# Boyu istekle uyuşmayan ping yanıtı: tünel kaydında 60 saniyede 9-10 farklı boy
+# ve 88 yanıt; ölçülen öbür kayıtların hiçbirinde istekli tek uyumsuz yanıt yoktu.
+# 5 boy, kısaltılmış ve 60 bayta tamamlanmış yanıtlara (birer boy) pay bırakır.
+ICMP_TUNNEL_TIME_WINDOW_SECONDS: int = 60
+ICMP_TUNNEL_SIZE_THRESHOLD: int = 5
+ICMP_TUNNEL_REPLY_THRESHOLD: int = 20
+# Yanıt en geç bu süre önceki istekle eşleştirilir. Süresiz olsaydı uzun bir
+# tünelde her boy er geç bir istekte de görülür ve tünel gizlenirdi.
+ICMP_TUNNEL_REPLY_TIMEOUT_SECONDS: int = 5
+
+# --------------------------------------------------------------------
+# Threat Detection: DNS tüneli
+# --------------------------------------------------------------------
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
 DNS_TUNNEL_QUERY_COUNT_THRESHOLD: int = 30
 # Alt alan adı bu uzunluktaysa veri taşıyor olabilir. Olağan alt alanlar
@@ -458,6 +489,15 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "STEALTH_SCAN_TIME_WINDOW_SECONDS": "Gizli tarama: zaman penceresi (sn)",
     "PING_SWEEP_HOST_THRESHOLD": "Ping ile keşif: farklı host sayısı",
     "PING_SWEEP_TIME_WINDOW_SECONDS": "Ping ile keşif: zaman penceresi (sn)",
+    "P2P_HOST_THRESHOLD": "P2P: farklı dış adres sayısı",
+    "P2P_PORT_THRESHOLD": "P2P: farklı hedef port sayısı",
+    "P2P_MIN_UNANSWERED_RATIO": "P2P: en az yanıtsız adres oranı",
+    "P2P_TIME_WINDOW_SECONDS": "P2P: zaman penceresi (sn)",
+    "P2P_IGNORED_PORTS": "P2P: sayılmayan portlar",
+    "ICMP_TUNNEL_SIZE_THRESHOLD": "ICMP tüneli: farklı yanıt boyu sayısı",
+    "ICMP_TUNNEL_REPLY_THRESHOLD": "ICMP tüneli: uyumsuz yanıt sayısı",
+    "ICMP_TUNNEL_TIME_WINDOW_SECONDS": "ICMP tüneli: zaman penceresi (sn)",
+    "ICMP_TUNNEL_REPLY_TIMEOUT_SECONDS": "ICMP tüneli: yanıt bekleme süresi (sn)",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",
