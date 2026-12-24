@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Final
 
 from modules.models import ThreatFinding
+from modules.rules.amplification import detect_amplification
 from modules.rules.beaconing import detect_beaconing
 from modules.rules.context import DetectionContext
 from modules.rules.dns import detect_dga_domains, detect_dns_tunneling, detect_long_domains
@@ -47,4 +48,5 @@ RULES: Final[tuple[Rule, ...]] = (
     detect_ping_sweep,
     detect_peer_to_peer,
     detect_icmp_tunnel,
+    detect_amplification,
 )

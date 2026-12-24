@@ -205,6 +205,22 @@ ICMP_TUNNEL_REPLY_THRESHOLD: int = 20
 ICMP_TUNNEL_REPLY_TIMEOUT_SECONDS: int = 5
 
 # --------------------------------------------------------------------
+# Threat Detection: Yansıtma (amplification) saldırısı
+# --------------------------------------------------------------------
+# İstenmemiş yanıt gönderen farklı sunucu sayısı: iki gerçek saldırıda 69 (DNS) ve
+# 4028 (SNMP), ikisi de 1 MB üstü; 51 kayıtta tekil bir hedefe en çok 3 sunucu, 4 KB.
+AMPLIFICATION_TIME_WINDOW_SECONDS: int = 10
+AMPLIFICATION_SERVER_THRESHOLD: int = 10
+AMPLIFICATION_MIN_BYTES: int = 50_000
+# Servis portundan servis portuna giden küçük paket istek olabilir (NTP isteği 90 bayt).
+AMPLIFICATION_SAME_PORT_MIN_BYTES: int = 200
+# QOTD, CHARGEN, DNS, Portmap, NTP, NetBIOS, SNMP, CLDAP, MSSQL, SSDP, ARMS,
+# WS-Discovery, mDNS, Memcached
+AMPLIFICATION_PORTS: tuple[int, ...] = (
+    17, 19, 53, 111, 123, 137, 161, 389, 1434, 1900, 3283, 3702, 5353, 11211,
+)
+
+# --------------------------------------------------------------------
 # Threat Detection: DNS tüneli
 # --------------------------------------------------------------------
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
@@ -498,6 +514,11 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "ICMP_TUNNEL_REPLY_THRESHOLD": "ICMP tüneli: uyumsuz yanıt sayısı",
     "ICMP_TUNNEL_TIME_WINDOW_SECONDS": "ICMP tüneli: zaman penceresi (sn)",
     "ICMP_TUNNEL_REPLY_TIMEOUT_SECONDS": "ICMP tüneli: yanıt bekleme süresi (sn)",
+    "AMPLIFICATION_SERVER_THRESHOLD": "Yansıtma: farklı sunucu sayısı",
+    "AMPLIFICATION_MIN_BYTES": "Yansıtma: en az toplam bayt",
+    "AMPLIFICATION_TIME_WINDOW_SECONDS": "Yansıtma: zaman penceresi (sn)",
+    "AMPLIFICATION_SAME_PORT_MIN_BYTES": "Yansıtma: aynı porttan gelen en küçük yanıt (bayt)",
+    "AMPLIFICATION_PORTS": "Yansıtma: izlenen kaynak portlar",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",
