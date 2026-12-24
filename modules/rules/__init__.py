@@ -15,6 +15,7 @@ from modules.rules.beaconing import detect_beaconing
 from modules.rules.context import DetectionContext
 from modules.rules.dns import detect_dga_domains, detect_dns_tunneling, detect_long_domains
 from modules.rules.exfiltration import detect_exfiltration
+from modules.rules.exposed_services import detect_exposed_database, detect_exposed_remote_access
 from modules.rules.failed_connections import detect_failed_tcp_connections, detect_host_sweep
 from modules.rules.floods import detect_icmp_flood, detect_syn_flood, detect_udp_flood
 from modules.rules.icmp_tunnel import detect_icmp_tunnel
@@ -47,4 +48,6 @@ RULES: Final[tuple[Rule, ...]] = (
     detect_ping_sweep,
     detect_peer_to_peer,
     detect_icmp_tunnel,
+    detect_exposed_database,
+    detect_exposed_remote_access,
 )
