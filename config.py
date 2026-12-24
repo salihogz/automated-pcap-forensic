@@ -217,6 +217,51 @@ EXPOSED_DATABASE_PORTS: tuple[int, ...] = (1433, 1521, 3306, 5432, 5984, 6379, 9
 EXPOSED_REMOTE_PORTS: tuple[int, ...] = (139, 445, 3389, 5900, 5901, 5985, 5986)
 
 # --------------------------------------------------------------------
+# Threat Detection: İç ağda yayılma
+# --------------------------------------------------------------------
+# Laboratuvar kaydında tek makine 40 iç hedefe SMB bağlantısı kurdu. Normal
+# kayıtlarda en yüksek değer 1, CTU-13'te bulaşmış bir makinede 7'dir. Eşik, birkaç
+# dosya, yazıcı ve etki alanı sunucusuna birden bağlanan istemciye pay bırakır.
+LATERAL_TIME_WINDOW_SECONDS: int = 300
+LATERAL_HOST_THRESHOLD: int = 10
+# NetBIOS, SMB, RDP, WinRM
+LATERAL_PORTS: tuple[int, ...] = (139, 445, 3389, 5985, 5986)
+
+# --------------------------------------------------------------------
+# Threat Detection: Kısa ve dağıtık oturum denemesi
+# --------------------------------------------------------------------
+# Ölçülen parola denemelerinde SSH bağlantısı en çok 19, Telnet 15 saniye sürdü;
+# kalabalık bir SSH sunucusunun olağan oturumları 23-58 saniyeydi.
+LOGIN_ATTEMPT_MAX_DURATION_SECONDS: int = 20
+# Kısa SSH parola listesi: iki kayıtta bir saniyede 7 ve 14 bağlantı, her biri
+# 1947-2729 bayt gönderdi (uzun listede en çok 2911). `ssh host true` gibi en kısa
+# başarılı oturum yaklaşık 3400 bayttır; portu yoklayan izleme aracı birkaç yüz.
+# Kuantum sonrası anahtar değişimi yapan bir deneme aracı üst sınırı aşar ve kaçar;
+# sınır yükseltilseydi sık bağlanan bir yönetim betiği alarm verirdi.
+SSH_BURST_TIME_WINDOW_SECONDS: int = 60
+SSH_BURST_CONNECTION_THRESHOLD: int = 5
+SSH_ATTEMPT_MIN_SENT_BYTES: int = 1500
+SSH_ATTEMPT_MAX_SENT_BYTES: int = 3200
+# Dağıtık deneme: laboratuvar kaydında 40 kaynak üçer kez denedi. Öbür kayıtlarda
+# kısa bağlantı kuran en çok 1 kaynak, olağan kalabalık sunucuda 12 istemci vardı.
+LOGIN_SPRAY_SOURCE_THRESHOLD: int = 15
+# RDP denemeleri 5963 bayta kadar gönderdi. SSH'ta sınır daha düşüktür: güncel bir
+# istemcinin başarılı kısa oturumu (ör. git) yaklaşık 4900 bayttan başlar.
+LOGIN_SPRAY_MAX_SENT_BYTES: int = 6000
+LOGIN_SPRAY_SSH_MAX_SENT_BYTES: int = 4500
+
+# --------------------------------------------------------------------
+# Threat Detection: Uzun süreye yayılmış veri sızdırma
+# --------------------------------------------------------------------
+# Hacim SEC-EXFIL-001 ile aynıdır, süre 5 dakika yerine 6 saattir. Laboratuvar
+# kaydı 120 MB gönderdi, oran 825'ti; normal kayıtlarda tek dış adrese bu oranla
+# giden en yüksek hacim 0.8 MB. Hiç veri dönmese de TCP onayları gidenin %2-4'ü
+# kadar yer tutar, bu yüzden oran 10'dan çok yükseltilemez.
+SLOW_EXFIL_TIME_WINDOW_SECONDS: int = 21600
+SLOW_EXFIL_THRESHOLD_BYTES: int = 50 * 1024 * 1024
+SLOW_EXFIL_MIN_SENT_RATIO: int = 10
+
+# --------------------------------------------------------------------
 # Threat Detection: DNS tüneli
 # --------------------------------------------------------------------
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
@@ -512,6 +557,20 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "ICMP_TUNNEL_REPLY_TIMEOUT_SECONDS": "ICMP tüneli: yanıt bekleme süresi (sn)",
     "EXPOSED_DATABASE_PORTS": "Dışarıya açık veritabanı: izlenen portlar",
     "EXPOSED_REMOTE_PORTS": "Dışarıya açık uzak erişim: izlenen portlar",
+    "LATERAL_HOST_THRESHOLD": "İç ağda yayılma: farklı iç makine sayısı",
+    "LATERAL_TIME_WINDOW_SECONDS": "İç ağda yayılma: zaman penceresi (sn)",
+    "LATERAL_PORTS": "İç ağda yayılma: izlenen portlar",
+    "LOGIN_ATTEMPT_MAX_DURATION_SECONDS": "Oturum denemesi: kısa sayılan en uzun bağlantı (sn)",
+    "SSH_BURST_CONNECTION_THRESHOLD": "Kısa SSH denemesi: bağlantı sayısı",
+    "SSH_BURST_TIME_WINDOW_SECONDS": "Kısa SSH denemesi: zaman penceresi (sn)",
+    "SSH_ATTEMPT_MIN_SENT_BYTES": "Kısa SSH denemesi: en az giden bayt",
+    "SSH_ATTEMPT_MAX_SENT_BYTES": "Kısa SSH denemesi: en çok giden bayt",
+    "LOGIN_SPRAY_SOURCE_THRESHOLD": "Dağıtık oturum denemesi: farklı kaynak sayısı",
+    "LOGIN_SPRAY_MAX_SENT_BYTES": "Dağıtık oturum denemesi: en çok giden bayt",
+    "LOGIN_SPRAY_SSH_MAX_SENT_BYTES": "Dağıtık oturum denemesi: SSH'ta en çok giden bayt",
+    "SLOW_EXFIL_THRESHOLD_BYTES": "Yavaş veri sızdırma: gönderilen bayt",
+    "SLOW_EXFIL_TIME_WINDOW_SECONDS": "Yavaş veri sızdırma: zaman penceresi (sn)",
+    "SLOW_EXFIL_MIN_SENT_RATIO": "Yavaş veri sızdırma: en az giden/gelen oranı",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",

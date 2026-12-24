@@ -66,6 +66,7 @@ _EVIDENCE_LABELS: Final[dict[str, str]] = {
     "sampled_queries": "Örneklenen Sorgular",
     "total_bytes": "Toplam Byte",
     "total_megabytes": "Toplam MB",
+    "total_received_bytes": "Karşılığında Alınan Byte",
     "threshold_bytes": "Eşik (Byte)",
     "total_long_domains": "Uzun Alan Adı Sayısı",
     "total_dga_domains": "DGA Şüpheli Alan Adı Sayısı",
