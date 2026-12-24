@@ -239,6 +239,17 @@ LOGIN_SPRAY_MAX_SENT_BYTES: int = 6000
 LOGIN_SPRAY_SSH_MAX_SENT_BYTES: int = 4500
 
 # --------------------------------------------------------------------
+# Threat Detection: Uzun süreye yayılmış veri sızdırma
+# --------------------------------------------------------------------
+# Hacim SEC-EXFIL-001 ile aynıdır, süre 5 dakika yerine 6 saattir. Laboratuvar
+# kaydı 120 MB gönderdi, oran 825'ti; normal kayıtlarda tek dış adrese bu oranla
+# giden en yüksek hacim 0.8 MB. Hiç veri dönmese de TCP onayları gidenin %2-4'ü
+# kadar yer tutar, bu yüzden oran 10'dan çok yükseltilemez.
+SLOW_EXFIL_TIME_WINDOW_SECONDS: int = 21600
+SLOW_EXFIL_THRESHOLD_BYTES: int = 50 * 1024 * 1024
+SLOW_EXFIL_MIN_SENT_RATIO: int = 10
+
+# --------------------------------------------------------------------
 # Threat Detection: DNS tüneli
 # --------------------------------------------------------------------
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
@@ -543,6 +554,9 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "LOGIN_SPRAY_SOURCE_THRESHOLD": "Dağıtık oturum denemesi: farklı kaynak sayısı",
     "LOGIN_SPRAY_MAX_SENT_BYTES": "Dağıtık oturum denemesi: en çok giden bayt",
     "LOGIN_SPRAY_SSH_MAX_SENT_BYTES": "Dağıtık oturum denemesi: SSH'ta en çok giden bayt",
+    "SLOW_EXFIL_THRESHOLD_BYTES": "Yavaş veri sızdırma: gönderilen bayt",
+    "SLOW_EXFIL_TIME_WINDOW_SECONDS": "Yavaş veri sızdırma: zaman penceresi (sn)",
+    "SLOW_EXFIL_MIN_SENT_RATIO": "Yavaş veri sızdırma: en az giden/gelen oranı",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",
