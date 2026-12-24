@@ -74,6 +74,7 @@ _EVIDENCE_LABELS: Final[dict[str, str]] = {
     "distinct_reply_size_count": "Farklı Yanıt Boyu Sayısı",
     "smallest_reply_bytes": "En Küçük Yanıt (Byte)",
     "largest_reply_bytes": "En Büyük Yanıt (Byte)",
+    "service_sent_bytes": "Servisin Gönderdiği Byte",
     "domains": "Alan Adları",
     "tekrar_sayisi": "Tekrar Sayısı",
     # "İlk/Son Görülme" (yukarıda) son pencerenin kendi sınırlarıdır; aynı ad

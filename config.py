@@ -205,6 +205,16 @@ ICMP_TUNNEL_REPLY_THRESHOLD: int = 20
 ICMP_TUNNEL_REPLY_TIMEOUT_SECONDS: int = 5
 
 # --------------------------------------------------------------------
+# Threat Detection: Dışarıya açık servisler
+# --------------------------------------------------------------------
+# Sayı eşiği yoktur: dış adresten özel adresli makineye kurulup veriyle yanıtlanan
+# TEK bağlantı alarmdır. İki laboratuvar saldırısında birer adres çifti çıktı, normal
+# kayıtların hiçbirinde çıkmadı; ama o kayıtlarda dışarıdan özel adrese kurulan bağlantı
+# neredeyse hiç yok, yani yanlış alarm oranı gerçek bir ağda ölçülmüş değildir.
+# HTTP gibi dışarıya açılması olağan portlar ve bilerek açılan SSH burada yoktur.
+EXPOSED_DATABASE_PORTS: tuple[int, ...] = (1433, 1521, 3306, 5432, 5984, 6379, 9042, 9200, 11211, 27017)
+
+# --------------------------------------------------------------------
 # Threat Detection: DNS tüneli
 # --------------------------------------------------------------------
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
@@ -498,6 +508,7 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "ICMP_TUNNEL_REPLY_THRESHOLD": "ICMP tüneli: uyumsuz yanıt sayısı",
     "ICMP_TUNNEL_TIME_WINDOW_SECONDS": "ICMP tüneli: zaman penceresi (sn)",
     "ICMP_TUNNEL_REPLY_TIMEOUT_SECONDS": "ICMP tüneli: yanıt bekleme süresi (sn)",
+    "EXPOSED_DATABASE_PORTS": "Dışarıya açık veritabanı: izlenen portlar",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",
