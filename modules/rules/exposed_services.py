@@ -1,5 +1,5 @@
 # modules/rules/exposed_services.py
-"""Dışarıya açık servis kuralı: SEC-EXPOSED-DB-001."""
+"""Dışarıya açık servis kuralları: SEC-EXPOSED-DB-001 ve SEC-EXPOSED-REMOTE-001."""
 import logging
 from collections import defaultdict
 from typing import Final
@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 _SERVICE_NAMES: Final[dict[int, str]] = {
     1433: "MSSQL", 1521: "Oracle", 3306: "MySQL", 5432: "PostgreSQL", 5984: "CouchDB", 6379: "Redis",
     9042: "Cassandra", 9200: "Elasticsearch", 11211: "Memcached", 27017: "MongoDB",
+    139: "SMB", 445: "SMB", 3389: "RDP", 5900: "VNC", 5901: "VNC", 5985: "WinRM", 5986: "WinRM",
 }
 
 
@@ -104,4 +105,37 @@ def detect_exposed_database(ctx: DetectionContext) -> list[ThreatFinding]:
         ).items()
     ]
     logger.info("Dışarıya açık veritabanı kuralı tamamlandı. %d bulgu üretildi.", len(findings))
+    return findings
+
+
+def detect_exposed_remote_access(ctx: DetectionContext) -> list[ThreatFinding]:
+    """İnternetten iç ağdaki bir uzak erişim servisiyle yapılan iki yönlü görüşmeyi tespit eder.
+
+    Önem MEDIUM'dur: uzaktan çalışan bir yönetici de aynı izi bırakır.
+
+    SEC-LOGIN-BURST-001'den FARKI: o kural bağlantı SAYISINA bakar ve kaynağın
+    içeride mi dışarıda mı olduğunu ayırmaz; ele geçirilmiş bir parolayla
+    kurulan tek bağlantıyı görmez.
+    """
+    logger.info("Dışarıya açık uzak erişim kuralı çalıştırılıyor...")
+    findings = [
+        ThreatFinding(
+            rule_id="SEC-EXPOSED-REMOTE-001",
+            title="Dışarıya Açık Uzak Erişim Tespiti",
+            severity=ThreatSeverity.MEDIUM,
+            description=(
+                f"Dış adres {src_ip}, iç ağdaki {dst_ip} makinesinin uzak erişim servisiyle iki yönlü veri "
+                f"alışverişi yaptı: {_service_list(flows)}. Servis internetten erişilebilir durumda; bağlantının "
+                "yetkili olup olmadığı ağ kaydından anlaşılamaz."
+            ),
+            evidence=_evidence(flows),
+            source=src_ip,
+            destination=dst_ip,
+            timestamp=flows[0].first_seen,
+        )
+        for (src_ip, dst_ip), flows in _inbound_connections(
+            ctx, config.EXPOSED_REMOTE_PORTS, client_must_send=True
+        ).items()
+    ]
+    logger.info("Dışarıya açık uzak erişim kuralı tamamlandı. %d bulgu üretildi.", len(findings))
     return findings

@@ -1,14 +1,15 @@
 # tests/test_exposed_services.py
-"""Dışarıya açık servis kuralı: SEC-EXPOSED-DB-001."""
+"""Dışarıya açık servis kuralları: SEC-EXPOSED-DB-001 ve SEC-EXPOSED-REMOTE-001."""
 import pytest
 
+import config
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
 from modules.threat_detector import ThreatDetector
 
 T0 = 1_700_000_000.0
 OUTSIDE, INSIDE = "93.184.216.34", "10.0.0.5"
-DB = "SEC-EXPOSED-DB-001"
-BOTH_RULES = pytest.mark.parametrize(("rule", "port"), [(DB, 3306)])
+DB, REMOTE = "SEC-EXPOSED-DB-001", "SEC-EXPOSED-REMOTE-001"
+BOTH_RULES = pytest.mark.parametrize(("rule", "port"), [(DB, 3306), (REMOTE, 3389)])
 
 
 def _packet(offset, src, sport, dst, dport, flags, length=60, **overrides) -> PacketInfo:
@@ -44,21 +45,23 @@ def _findings(packets, rule) -> list[ThreatFinding]:
 
 @pytest.mark.parametrize(
     ("rule", "port"),
-    [(DB, p) for p in (3306, 1433, 5432, 1521, 27017, 6379, 9200, 5984, 9042, 11211)],
+    [(DB, p) for p in (3306, 1433, 5432, 1521, 27017, 6379, 9200, 5984, 9042, 11211)]
+    + [(REMOTE, p) for p in (3389, 445, 139, 5985, 5986, 5900, 5901)],
 )
 def test_single_answered_connection_from_outside_is_reported(rule, port):
     packets = _connection(port)
 
     assert len(_findings(packets, rule)) == 1
+    assert _findings(packets, REMOTE if rule == DB else DB) == []
 
 
 @pytest.mark.parametrize("port", [22, 80, 443, 8080])
 def test_other_services_are_silent(port):
-    assert _findings(_connection(port), DB) == []
+    assert _findings(_connection(port), DB) == _findings(_connection(port), REMOTE) == []
 
 
 @pytest.mark.parametrize(
-    ("rule", "port", "severity"), [(DB, 6379, ThreatSeverity.HIGH)]
+    ("rule", "port", "severity"), [(DB, 6379, ThreatSeverity.HIGH), (REMOTE, 445, ThreatSeverity.MEDIUM)]
 )
 def test_finding_carries_full_evidence(rule, port, severity):
     [finding] = _findings([*_connection(port), *_connection(port, start=100, sport=40001)], rule)
@@ -74,8 +77,8 @@ def test_finding_carries_full_evidence(rule, port, severity):
 
 def test_last_seen_is_the_latest_end_not_the_last_started():
     """Uzun süren ilk bağlantı, sonradan açılıp hemen kapananın gerisinde bitmeyebilir."""
-    long_one = [*_connection(3306)[:-1], _packet(900, OUTSIDE, 40000, INSIDE, 3306, "FA")]
-    [finding] = _findings([*long_one, *_connection(3306, start=100, sport=40001)], DB)
+    long_one = [*_connection(3389)[:-1], _packet(900, OUTSIDE, 40000, INSIDE, 3389, "FA")]
+    [finding] = _findings([*long_one, *_connection(3389, start=100, sport=40001)], REMOTE)
 
     assert finding.evidence["last_seen_epoch"] == T0 + 900
 
@@ -121,8 +124,9 @@ def test_request_the_service_never_answers_is_silent(rule, port):
     assert _findings(_connection(port, server=False), rule) == []
 
 
-def test_greeting_alone_is_enough_for_database():
+def test_greeting_alone_is_enough_for_database_but_not_for_remote_access():
     assert len(_findings(_connection(3306, client=False), DB)) == 1
+    assert _findings(_connection(5900, client=False), REMOTE) == []
 
 
 @BOTH_RULES
@@ -181,3 +185,8 @@ def test_udp_on_the_same_port_is_silent():
     packets = _connection(11211, transport_protocol="UDP", tcp_flags=None)
 
     assert _findings(packets, DB) == []
+
+
+def test_port_lists_do_not_overlap():
+    """Aynı bağlantı iki kuraldan birden raporlanmamalıdır."""
+    assert not set(config.EXPOSED_DATABASE_PORTS) & set(config.EXPOSED_REMOTE_PORTS)

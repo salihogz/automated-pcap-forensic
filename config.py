@@ -213,6 +213,8 @@ ICMP_TUNNEL_REPLY_TIMEOUT_SECONDS: int = 5
 # neredeyse hiç yok, yani yanlış alarm oranı gerçek bir ağda ölçülmüş değildir.
 # HTTP gibi dışarıya açılması olağan portlar ve bilerek açılan SSH burada yoktur.
 EXPOSED_DATABASE_PORTS: tuple[int, ...] = (1433, 1521, 3306, 5432, 5984, 6379, 9042, 9200, 11211, 27017)
+# SMB, RDP, VNC ve WinRM.
+EXPOSED_REMOTE_PORTS: tuple[int, ...] = (139, 445, 3389, 5900, 5901, 5985, 5986)
 
 # --------------------------------------------------------------------
 # Threat Detection: DNS tüneli
@@ -509,6 +511,7 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "ICMP_TUNNEL_TIME_WINDOW_SECONDS": "ICMP tüneli: zaman penceresi (sn)",
     "ICMP_TUNNEL_REPLY_TIMEOUT_SECONDS": "ICMP tüneli: yanıt bekleme süresi (sn)",
     "EXPOSED_DATABASE_PORTS": "Dışarıya açık veritabanı: izlenen portlar",
+    "EXPOSED_REMOTE_PORTS": "Dışarıya açık uzak erişim: izlenen portlar",
     "FAILED_TCP_ATTEMPT_THRESHOLD": "Başarısız TCP: deneme sayısı",
     "FAILED_TCP_TIME_WINDOW_SECONDS": "Başarısız TCP: zaman penceresi (sn)",
     "FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS": "Başarısız TCP: SYN-ACK bekleme süresi (sn)",
