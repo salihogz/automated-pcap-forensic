@@ -24,7 +24,7 @@ from modules.app_layer.message_streams import Check
 from modules.app_layer.reader import AppMessage, AppReader
 from modules.app_layer.segments import has_valid_checksum
 from modules.capture_stream import CaptureStream
-from modules.fast_headers import HeaderFields, HeaderReader
+from modules.fast_headers import HeaderFields, HeaderReader, as_ethernet
 from modules.ip_fragments import FragmentAssembler
 from modules.mirror_copies import CopyDetector
 from modules.models import PacketInfo, build_packet
@@ -183,14 +183,25 @@ class PCAPParser:
             self._snapped += 1
 
         is_copy = epoch_time is not None and self._copies.feed(raw, linktype, apps.messages.position, epoch_time)
-        if linktype == _LINKTYPE_ETHERNET and epoch_time is not None:
+        if epoch_time is not None and (frame := as_ethernet(raw, linktype)) is not None:
+            fragment = None
             try:
-                fields = headers.read(raw)
+                fields = headers.read(frame)
+                if fields is None and (fragment := headers.read_fragment(frame)) is not None:
+                    fields = fragment.fields
             except Exception as err:
                 logger.debug("Paket #%d hızlı yolda okunamadı, Scapy'ye bırakılıyor: %s", index, err)
                 fields = None
             if fields is not None:
-                return self._from_headers(fields, raw, metadata, epoch_time, index, apps)
+                length = _plausible_wire_length(len(raw), metadata.wirelen)
+                info = self._from_headers(fields, frame, length, epoch_time, index, apps)
+                if fragment is not None and not is_copy:
+                    key = (info.src_ip, info.dst_ip, fragment.protocol, fragment.identity)
+                    self._join_fragment(
+                        key, fragment.offset, fragment.data, fragment.more, frame[_ETHERNET_HEADER:], False,
+                        apps.messages.position, epoch_time,
+                    )
+                return info
 
         packet = dissect(raw, metadata, linktype)
         if epoch_time is not None:
@@ -224,19 +235,27 @@ class PCAPParser:
             data = raw[len(raw) - len(header.original) + 8 : 40 + int.from_bytes(raw[4:6])]
         if not offset and not more:
             return False
-        joined = self._fragments.feed(
-            (network.src, network.dst, protocol, identity), offset, data, more, position, epoch_time
-        )
+        # `str`: Scapy'nin adres sınıfı, hızlı yoldan gelen aynı adrese eşit sayılmayabilir.
+        key = (str(network.src), str(network.dst), protocol, identity)
+        self._join_fragment(key, offset, data, more, raw, isinstance(network, IPv6), position, epoch_time)
+        return True
+
+    def _join_fragment(
+        self, key: tuple[str, str, int, int], offset: int, data: bytes, more: bool, raw: bytes, is_ipv6: bool,
+        position: int, epoch_time: float,
+    ) -> None:
+        """Parçayı biriktirir; datagram tamamlandıysa `raw`ın IP adresleriyle bütün bir çerçeve kurar."""
+        joined = self._fragments.feed(key, offset, data, more, position, epoch_time)
         if joined is None:
-            return True
+            return
+        protocol = key[2]
         first, whole = joined
-        if isinstance(network, IPv6):
+        if is_ipv6:
             header = b"\x60\0\0\0" + len(whole).to_bytes(2) + bytes((protocol, 64)) + raw[8:40]
             self._joined = first, bytes(12) + b"\x86\xdd" + header + whole
         elif len(whole) <= 0xFFFF - 20:
             header = b"\x45\0" + (20 + len(whole)).to_bytes(2) + bytes(4) + bytes((64, protocol, 0, 0)) + raw[12:20]
             self._joined = first, bytes(12) + b"\x08\0" + header + whole
-        return True
 
     def _apply_joined(self, parsed: list[PacketInfo], headers: HeaderReader, apps: AppReader) -> None:
         """Birleşen datagramın taşıma ve uygulama bilgisini ilk parçasının paketine yazar.
@@ -246,23 +265,12 @@ class PCAPParser:
         (position, frame), self._joined = self._joined, None
         first = parsed[position]
         here, apps.messages.position = apps.messages.position, position
-        metadata = SimpleNamespace(wirelen=len(frame))
         try:
             fields = headers.read(frame)
-            if fields is None and (first.transport_protocol, first.application_protocol) == ("UDP", "SNMP"):
-                # Portlar ilk parçada okundu, gerisini `read_udp` veriyor. Scapy bütünü ASN.1 olarak bir
-                # daha çözseydi 161. porta giden çöp selinde ayrıştırma süresi ikiye katlanırdı. Öbür
-                # portlara genişletilemez: 5353'te DNS alanları ancak bütünden okunur.
-                payload = frame[_ETHERNET_HEADER + (40 if first.is_ipv6 else 20) + 8 :]
-                app = self._read_app(
-                    apps, "UDP", first.src_ip, first.src_port, first.dst_ip, first.dst_port, 0, payload
-                )
-                parsed[position] = replace(first, app=app)
-                return
             if fields is not None:
-                whole = self._from_headers(fields, frame, metadata, first.epoch_time, first.id, apps)
+                whole = self._from_headers(fields, frame, first.length, first.epoch_time, first.id, apps)
             else:
-                packet = dissect(frame, metadata, _LINKTYPE_ETHERNET)
+                packet = dissect(frame, SimpleNamespace(wirelen=len(frame)), _LINKTYPE_ETHERNET)
                 packet.time = first.epoch_time
                 whole = self._parse_single_packet(packet, first.id, apps)
         finally:
@@ -270,7 +278,7 @@ class PCAPParser:
         parsed[position] = replace(whole, length=first.length)
 
     def _from_headers(
-        self, fields: HeaderFields, raw: bytes, metadata: Any, epoch_time: float, index: int,
+        self, fields: HeaderFields, raw: bytes, length: int, epoch_time: float, index: int,
         apps: AppReader,
     ) -> PacketInfo:
         """Hızlı yolda okunan alanlardan PacketInfo kurar."""
@@ -299,7 +307,7 @@ class PCAPParser:
         # Sıra PacketInfo'nun alan sırasıdır.
         header = (
             index, epoch_time, src_ip, dst_ip, is_ipv6, "IPv6" if is_ipv6 else "IPv4", transport, application,
-            _plausible_wire_length(len(raw), metadata.wirelen), src_port, dst_port, flags,
+            length, src_port, dst_port, flags,
         )
         if dns is None:
             return build_packet(*header, (), None, None, False, icmp_type, None, None, app)
@@ -423,7 +431,8 @@ class PCAPParser:
             network_protocol=_intern(network_protocol),
             transport_protocol=_intern(transport_protocol),
             application_protocol=_intern(application_protocol),
-            length=_plausible_wire_length(len(packet), getattr(packet, "wirelen", None)),
+            # `len(packet)` paketi yeniden kurar: bozuk içerikte gerçek boydan farklı çıkıyordu.
+            length=_plausible_wire_length(len(packet.original) or len(packet), getattr(packet, "wirelen", None)),
             src_port=src_port,
             dst_port=dst_port,
             tcp_flags=_intern(tcp_flags),

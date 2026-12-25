@@ -494,13 +494,13 @@ def test_first_copy_is_kept_when_neither_checksum_is_valid(tmp_path):
 
 
 def test_joined_snmp_is_not_dissected_again(tmp_path, monkeypatch):
-    """161. porta giden parçalı çöp selinde her datagram Scapy'de iki kez çözülüyor, süre ikiye katlanıyordu."""
+    """161. porta giden parçalı çöp selinin her parçası Scapy'de ASN.1 olarak çözülüyor, kayıt dakikalar sürüyordu."""
     dissected = []
     monkeypatch.setattr("modules.parser.dissect", lambda *a: dissected.append(a) or dissect(*a))
     datagram = UDP(sport=40000, dport=161) / Raw(b"\x0b" * 100)
     parts = [ETHER / part for part in fragment(IP(src=CLIENT, dst=SERVER, id=9) / datagram, 48)]
     _parse(tmp_path, parts)
-    assert len(dissected) == len(parts) == 3
+    assert len(parts) == 3 and not dissected
 
 
 @pytest.mark.parametrize("version", [4, 6])

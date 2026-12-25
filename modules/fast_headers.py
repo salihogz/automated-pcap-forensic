@@ -5,7 +5,7 @@ Automated PCAP Forensic Analysis Tool - Hızlı başlık okuma.
 Scapy her paketi en içteki katmana kadar çözer. Gerçek bir capture'da
 paketlerin %98'i TCP/443'tü ve sürenin büyük bölümü, raporda yalnızca "TLS" diye
 geçen şifreli içeriğin çözülmesine gidiyordu. Burada sıradan TCP/UDP paketlerinin
-ve ping mesajlarının başlığı doğrudan bayttan okunur; 53. porttaki yükü
+ve ping mesajlarının başlığı doğrudan bayttan okunur; 53. ve 5353. porttaki yükü
 `fast_dns` çözer.
 
 DEĞİŞMEZ KURAL: `HeaderReader.read` ya Scapy yoluyla BİREBİR aynı sonucu verir ya
@@ -29,7 +29,7 @@ _VLAN_TAG = 4
 # 802.1Q, 802.1ad ve eski QinQ türü 0x9100; son ikisi sağlayıcı ağlarında dış etikettir.
 _VLAN_TYPES = frozenset({b"\x81\x00", b"\x88\xa8", b"\x91\x00"})
 _MAX_VLAN_TAGS = 2
-_DNS_PORT = 53
+_DNS_PORT, _MDNS_PORT = 53, 5353
 # Scapy bundan kısa bir TCP/DNS mesajını reddeder.
 _MIN_TCP_DNS_LENGTH = 14
 _IPV4_HEADER = 20
@@ -51,7 +51,13 @@ _TIMESTAMP_ONLY_LENGTH = 12
 # Scapy bu portlarda içeriği de çözer, ama sonuç etiketi değiştirmez: içerik ne
 # olursa olsun 443 "TLS", 80/8080 "HTTP" çıkar. Karşı port da Scapy'nin tanıdığı
 # bir portsa hangi katmanın seçileceği belirsizdir ve paket Scapy'ye bırakılır.
-_CONTENT_INDEPENDENT_TCP_PORTS = frozenset({80, 443, 8080})
+# SMB ve RPC (135, 139, 445) içeriği de etiketi değiştirmez, ama çözmesi pahalıdır.
+_CONTENT_INDEPENDENT_TCP_PORTS = frozenset({80, 135, 139, 443, 445, 8080})
+# UDP'de aynı durumdakiler ve içerik ne olursa olsun çıkan etiket. 161. porta giden 1500 baytlık çöp,
+# ASN.1 diye çözüldüğü için sıradan bir paketin 20 katı sürüyordu.
+_CONTENT_INDEPENDENT_UDP_PORTS = {
+    67: "DHCP", 68: "DHCP", 123: "NTP", 137: None, 138: None, 161: "SNMP", 162: "SNMP",
+}
 
 _IPV4_FIELDS = struct.Struct("!H2xHxB")  # toplam uzunluk, parçalanma, protokol
 _PORTS = struct.Struct("!HH")
@@ -102,6 +108,36 @@ def _dissected_ports(layer: type) -> frozenset[int] | None:
             return None
         ports |= matched
     return frozenset(ports)
+
+
+class Fragment(NamedTuple):
+    """Bir IPv4 parçasının birleştirme için gereken alanları."""
+
+    fields: HeaderFields
+    protocol: int
+    identity: int
+    offset: int
+    more: bool
+    data: bytes
+
+
+# Bağlantı türü -> (IP türünün yeri, başlığın uzunluğu): `tcpdump -i any`nin iki biçimi.
+_COOKED_LAYOUTS = {113: (14, 16), 276: (0, 20)}
+_RAW_IP_LINKTYPES = frozenset({12, 101, 228, 229})
+_IP_TYPES = {4: b"\x08\x00", 6: b"\x86\xdd"}
+
+
+def as_ethernet(raw: bytes, linktype: int) -> bytes | None:
+    """IP taşıyan kaydı Ethernet çerçevesi biçimine getirir; biçim tanınmıyorsa None."""
+    if linktype == 1:
+        return raw
+    if linktype in _COOKED_LAYOUTS:
+        at, header = _COOKED_LAYOUTS[linktype]
+        ether_type = raw[at : at + 2]
+        return bytes(12) + ether_type + raw[header:] if ether_type in _IP_TYPES.values() else None
+    if linktype in _RAW_IP_LINKTYPES and raw and (ether_type := _IP_TYPES.get(raw[0] >> 4)):
+        return bytes(12) + ether_type + raw
+    return None
 
 
 class HeaderReader:
@@ -167,7 +203,7 @@ class HeaderReader:
         elif protocol == _UDP_NUMBER:
             if available < _UDP_HEADER:
                 return None
-            name, dissected, harmless = "UDP", self._udp_ports, frozenset()
+            name, dissected, harmless = "UDP", self._udp_ports, _CONTENT_INDEPENDENT_UDP_PORTS
         elif protocol == _ICMP_NUMBER and not is_ipv6:
             if available < _ICMP_HEADER or frame[transport] not in _ICMP_ECHO_TYPES:
                 return None
@@ -182,9 +218,12 @@ class HeaderReader:
         if dissected is None:
             return None
         dns: DnsFields | None = None
-        if _DNS_PORT in (src_port, dst_port):
-            other = dst_port if src_port == _DNS_PORT else src_port
-            if other in dissected and other != _DNS_PORT:
+        application = application_from_ports(src_port, dst_port, name)
+        is_mdns = protocol == _UDP_NUMBER and _MDNS_PORT in (src_port, dst_port)
+        if _DNS_PORT in (src_port, dst_port) or is_mdns:
+            dns_port = _MDNS_PORT if is_mdns else _DNS_PORT
+            other = dst_port if src_port == dns_port else src_port
+            if other in dissected and other != dns_port:
                 return None
             # Uzunluk alanı yakalanan yükle uyuşmuyorsa (kırpılmış, bozuk ya da
             # birden çok TCP parçasına bölünmüş mesaj) nerede bittiği belirsizdir.
@@ -200,6 +239,12 @@ class HeaderReader:
                 dns = read_dns(frame[start : transport + available]) if complete else None
                 if dns is None:
                     return None
+                application = "DNS"
+        elif protocol == _UDP_NUMBER:
+            for port in (src_port, dst_port):
+                # İki portun etiketi farklıysa sonucu Scapy'nin seçtiği katman belirler.
+                if port in dissected and (port not in harmless or harmless[port] != application):
+                    return None
         elif src_port in dissected:
             if src_port not in harmless or dst_port in dissected:
                 return None
@@ -211,7 +256,7 @@ class HeaderReader:
             _address(destination),
             is_ipv6,
             name,
-            application_from_ports(src_port, dst_port, name),
+            application,
             src_port,
             dst_port,
             flags,
@@ -221,6 +266,27 @@ class HeaderReader:
             transport + available,
             transport,
         )
+
+    def read_fragment(self, frame: bytes) -> Fragment | None:
+        """Seçeneksiz IPv4 başlıklı TCP/UDP/ICMP parçasını okur; başka her şeyde None (Scapy çözmeli)."""
+        if frame[12:14] != b"\x08\x00" or len(frame) < _ETHERNET_HEADER + _IPV4_HEADER or frame[14] != 0x45:
+            return None
+        total_length, position, protocol = _IPV4_FIELDS.unpack_from(frame, _ETHERNET_HEADER + 2)
+        if not position & 0x3FFF or protocol not in (_ICMP_NUMBER, _TCP_NUMBER, _UDP_NUMBER):
+            return None
+        offset = (position & 0x1FFF) * 8
+        if offset:
+            # Taşıma başlığı ilk parçadadır; bu parçanın portu bilinmez.
+            fields = HeaderFields(
+                _address(frame[26:30]), _address(frame[30:34]), False, config.PROTOCOL_MAP[protocol],
+                None, None, None, None,
+            )
+        else:
+            fields = self.read(frame[:20] + bytes((frame[20] & 0xDF,)) + frame[21:])
+            if fields is None:
+                return None
+        data = frame[_ETHERNET_HEADER + _IPV4_HEADER : _ETHERNET_HEADER + total_length]
+        return Fragment(fields, protocol, frame[18] << 8 | frame[19], offset, bool(position & 0x2000), data)
 
 
 # Bir bağlantının bütün paketleri aynı port çiftini taşır.
