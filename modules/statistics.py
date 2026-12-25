@@ -154,9 +154,6 @@ def build_general_statistics(packets: Iterable[PacketInfo]) -> GeneralStatistics
             bucket_time = timeline_reference_time + (bucket_index * config.TIMELINE_BUCKET_SECONDS)
             timeline_counter[bucket_time] += 1
 
-    if total_packets == 0:
-        return _empty_statistics()
-
     has_valid_time_data = first_time is not None and last_time is not None
 
     ip_hostname_map = {
@@ -222,25 +219,3 @@ def _increment_port(counter: Counter[int], port: int | None) -> None:
     """
     if port is not None:
         counter[port] += 1
-
-
-def _empty_statistics() -> GeneralStatistics:
-    """Boş paket akışı için güvenli varsayılan değerler."""
-    return GeneralStatistics(
-        total_packets=0,
-        total_bytes=0,
-        first_packet_time=None,
-        last_packet_time=None,
-        capture_duration=0.0,
-        protocol_distribution={},
-        network_protocol_distribution={},
-        transport_protocol_distribution={},
-        application_protocol_distribution={},
-        top_bandwidth_hosts=[],
-        top_source_ips=[],
-        top_destination_ips=[],
-        top_tcp_ports=[],
-        top_udp_ports=[],
-        timeline={},
-        ip_hostname_map={},
-    )
