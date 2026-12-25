@@ -171,6 +171,25 @@ def event_key(finding: ThreatFinding) -> tuple[Any, ...]:
     )
 
 
+# Aynı taramanın üç ayrı izi: denenen port, yarım bağlantı ve yanıtsız SYN. Tek `nmap -sS`
+# üçünden de puan alıp 35 (KRİTİK) ediyor, bir SSH parola denemesi ise 5'te kalıyordu.
+_SCAN_RULES: Final[frozenset[str]] = frozenset({"SEC-PORT-SCAN-001", "SEC-SYN-SCAN-001", "SEC-FAILED-TCP-001"})
+
+
+def _compute_score(findings: Sequence[ThreatFinding]) -> int:
+    """Ayrı olayların ağırlık toplamı; bir kaynağın bir hedefi taraması tek olaydır.
+
+    Taramada yalnız en ağır bulgunun puanı sayılır. Öteki bulgular raporda kalır:
+    her biri taramanın başka bir özelliğini kanıtlar.
+    """
+    events: dict[tuple[Any, ...], int] = {}
+    for finding in findings:
+        is_scan = finding.rule_id in _SCAN_RULES
+        key = ("scan", finding.source, finding.destination) if is_scan else event_key(finding)
+        events[key] = max(events.get(key, 0), _SEVERITY_WEIGHT[finding.severity])
+    return sum(events.values())
+
+
 def compute_risk_summary(findings: Sequence[ThreatFinding]) -> RiskSummary:
     """Ağırlıklı risk skorunu ve severity dağılımını hesaplar.
 
@@ -192,8 +211,7 @@ def compute_risk_summary(findings: Sequence[ThreatFinding]) -> RiskSummary:
     severity_counts: dict[str, int] = {s.value: 0 for s in ThreatSeverity}
     for finding in findings:
         severity_counts[finding.severity.value] += 1
-    distinct_events = {event_key(finding): finding.severity for finding in findings}
-    risk_score = sum(_SEVERITY_WEIGHT[severity] for severity in distinct_events.values())
+    risk_score = _compute_score(findings)
 
     risk_level = _RISK_THRESHOLDS[0][1]
     risk_class = _RISK_THRESHOLDS[0][2]
