@@ -7,7 +7,7 @@ from typing import Final
 
 import config
 from modules.app_layer.kerberos import KerberosMessage
-from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
+from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.windows import slide_count_windows, slide_distinct_windows
 
@@ -33,23 +33,18 @@ class _Attempt:
 type _ByClient = dict[str, list[_Attempt]]
 
 
-def _collect(packets: list[PacketInfo]) -> tuple[_ByClient, dict[tuple[str, str], float]]:
+def _collect(ctx: DetectionContext) -> tuple[_ByClient, dict[tuple[str, str], float]]:
     """(istemci -> başarısız denemeler, (istemci, kullanıcı) -> son başarılı oturum açma).
 
     Windows hata yanıtına kullanıcı adını çoğu kez yazmaz; ad aynı bağlantıdaki son
     istekten alınır. Adı hiç bilinmeyen hata sayılmaz: NAT arkasındaki farklı
     kullanıcıların yanlış parolaları tek hesaba yapılan deneme gibi görünürdü.
     """
-    messages = [
-        packet for packet in packets
-        if isinstance(packet.app, KerberosMessage) and packet.epoch_time > 0 and packet.src_ip and packet.dst_ip
-    ]
-    messages.sort(key=lambda packet: packet.epoch_time)
     failures: _ByClient = defaultdict(list)
     successes: dict[tuple[str, str], float] = {}
     asked: dict[tuple[str, int | None, str], str] = {}
     guessed: set[tuple[str, str]] = set()  # en az bir kez yanlış parola girilmiş hesaplar
-    for packet in messages:
+    for packet in ctx.messages(KerberosMessage):
         message = packet.app
         if message.message_type == "AS-REQ" and packet.dst_port == _KERBEROS_PORT:
             asked[packet.src_ip, packet.src_port, packet.dst_ip] = message.client_name.lower()
@@ -150,7 +145,7 @@ def detect_kerberos_bruteforce(ctx: DetectionContext) -> list[ThreatFinding]:
     girdiği yine bilinemez; bu yüzden önem MEDIUM'dur.
     """
     logger.info("Kerberos parola denemesi kuralı çalıştırılıyor...")
-    failures, successes = _collect(ctx.app_packets)
+    failures, successes = _collect(ctx)
     findings: list[ThreatFinding] = []
     for client, attempts in failures.items():
         spray = _find_spray(attempts)

@@ -73,16 +73,11 @@ def _read_event(command: SmbCommand, packet: PacketInfo) -> _FileEvent | None:
     )
 
 
-def _collect_events(packets: list[PacketInfo]) -> dict[str, list[_FileEvent]]:
+def _collect_events(ctx: DetectionContext) -> dict[str, list[_FileEvent]]:
     """İstemci -> paylaşımlardaki dosya değişiklikleri; reddedilenler hariç, zaman sırasında."""
     events: dict[str, list[_FileEvent]] = defaultdict(list)
     pending: dict[tuple[str, int | None, str, int], _FileEvent] = {}
-    messages = [
-        packet for packet in packets
-        if isinstance(packet.app, SmbMessage) and packet.epoch_time > 0 and packet.src_ip and packet.dst_ip
-    ]
-    messages.sort(key=lambda packet: packet.epoch_time)
-    for packet in messages:
+    for packet in ctx.messages(SmbMessage):
         for command in packet.app.commands:
             if command.is_response:
                 key = (packet.dst_ip, packet.dst_port, packet.src_ip, command.message_id)
@@ -165,7 +160,7 @@ def detect_smb_ransomware(ctx: DetectionContext) -> list[ThreatFinding]:
     """
     logger.info("Paylaşımda fidye yazılımı kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []
-    for client, events in _collect_events(ctx.app_packets).items():
+    for client, events in _collect_events(ctx).items():
         by_extension: dict[str, list[_FileEvent]] = defaultdict(list)
         for event in events:
             if event.extension:

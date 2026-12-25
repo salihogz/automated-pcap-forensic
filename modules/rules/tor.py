@@ -12,7 +12,9 @@ from modules.app_layer.tls import CertificateInfo
 from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.connections import ConnectionKey, connection_key, is_external_host
 from modules.rules.context import DetectionContext
-from modules.rules.dns_names import dns_client, looks_generated
+from modules.rules.dns_names import looks_generated
+from modules.rules.machine_traces import MachineTrace, names_asked
+from modules.rules.peers import collect_peers
 
 logger = logging.getLogger(__name__)
 
@@ -43,23 +45,19 @@ class _Link(NamedTuple):
 
 
 @dataclass(slots=True)
-class _Activity:
+class _Activity(MachineTrace):
     """Tek bir makinenin Tor izleri."""
 
     traces: set[str] = field(default_factory=set)
-    names: set[str] = field(default_factory=set)
     peers: set[str] = field(default_factory=set)
     ports: set[int] = field(default_factory=set)
     connections: int = 0
     accepted: int = 0
-    first_seen: float = float("inf")
-    last_seen: float = 0.0
 
     def add(self, trace: str, name: str, moment: float) -> None:
         self.traces.add(trace)
         self.names.add(name[:_MAX_NAME])
-        self.first_seen = min(self.first_seen, moment)
-        self.last_seen = max(self.last_seen, moment)
+        self.seen(moment)
 
 
 def _is_tor_certificate(certificate: CertificateInfo) -> bool:
@@ -118,12 +116,7 @@ def _add_links(links: list[_Link], machines: dict[str, _Activity]) -> None:
     ayrı bulgu olmasın diye bağlantı o zaman aktarıcıya yazılır. İki uç da genel
     adresteyse çok karşı tarafı olan seçilir, eşitlikte istemci.
     """
-    clients: dict[str, set[str]] = defaultdict(set)
-    servers: dict[str, set[str]] = defaultdict(set)
-    for link in links:
-        clients[link.server].add(link.client)
-        servers[link.client].add(link.server)
-
+    clients, servers = collect_peers(links)
     for link in links:
         accepted = is_external_host(link.client) and (
             not is_external_host(link.server) or len(clients[link.server]) > len(servers[link.client])
@@ -138,16 +131,8 @@ def _add_links(links: list[_Link], machines: dict[str, _Activity]) -> None:
 
 def _add_onion_queries(ctx: DetectionContext, machines: dict[str, _Activity]) -> None:
     """`.onion` adları yalnız Tor içinde çözülür; DNS'e düşmesi bir programın onları açmaya çalıştığını gösterir."""
-    # DNS sunucusu istemcinin sorusunu yineler; asıl soran istemcidir.
-    resolvers = ctx.resolvers
-    for raw_name, packets in ctx.query_domains.items():
-        name = raw_name.rstrip(".")
-        if not name.endswith(".onion"):
-            continue
-        for packet in packets:
-            client = dns_client(packet)
-            if client is not None and client not in resolvers and packet.epoch_time > 0:
-                machines[client].add(_ONION_TRACE, name, packet.epoch_time)
+    for client, name, moment in names_asked(ctx, lambda name: name.endswith(".onion")):
+        machines[client].add(_ONION_TRACE, name, moment)
 
 
 def detect_tor(ctx: DetectionContext) -> list[ThreatFinding]:

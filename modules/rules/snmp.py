@@ -7,7 +7,7 @@ from typing import Final
 
 import config
 from modules.app_layer.snmp import SnmpMessage
-from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
+from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.windows import slide_distinct_windows
 
@@ -27,20 +27,16 @@ class _Access:
     device: str
 
 
-def _collect(packets: list[PacketInfo]) -> tuple[list[_Access], list[_Access], list[_Access]]:
+def _collect(ctx: DetectionContext) -> tuple[list[_Access], list[_Access], list[_Access]]:
     """(kabul edilen okumalar, kabul edilen değişiklikler, istekler), zaman sırasında."""
-    messages = [
-        packet for packet in packets
-        if isinstance(packet.app, SnmpMessage) and packet.app.is_default_community
-        and packet.epoch_time > 0 and packet.src_ip and packet.dst_ip
-    ]
-    messages.sort(key=lambda packet: packet.epoch_time)
     reads: list[_Access] = []
     changes: list[_Access] = []
     requests: list[_Access] = []
     pending_sets: set[tuple[str, int | None, str, int | None]] = set()
-    for packet in messages:
+    for packet in ctx.messages(SnmpMessage):
         message = packet.app
+        if not message.is_default_community:
+            continue
         if packet.dst_port == _SNMP_PORT and message.operation in _REQUESTS:
             requests.append(_Access(packet.epoch_time, packet.src_ip, packet.dst_ip))
             key = (packet.src_ip, packet.src_port, packet.dst_ip, message.request_id)
@@ -143,7 +139,7 @@ def detect_default_snmp(ctx: DetectionContext) -> list[ThreatFinding]:
     Topluluk adı rapora yazılmaz, okuyucu onu zaten saklamaz.
     """
     logger.info("Varsayılan SNMP parolası kuralı çalıştırılıyor...")
-    reads, changes, requests = _collect(ctx.app_packets)
+    reads, changes, requests = _collect(ctx)
     findings: list[ThreatFinding] = []
     if changes:
         findings.append(_accepted_finding(changes, is_change=True))

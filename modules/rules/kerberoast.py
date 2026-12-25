@@ -7,7 +7,7 @@ from typing import Final
 
 import config
 from modules.app_layer.kerberos import KerberosMessage
-from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
+from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.windows import slide_distinct_windows
 
@@ -42,21 +42,16 @@ def _is_user_service(service: str) -> bool:
     return bool(service) and not service.endswith("$") and service.partition("/")[0] not in _MACHINE_SERVICES
 
 
-def _collect(packets: list[PacketInfo]) -> tuple[_ByClient, _ByClient]:
+def _collect(ctx: DetectionContext) -> tuple[_ByClient, _ByClient]:
     """(istemci -> RC4 servis biletleri, istemci -> ön kimliksiz verilen RC4 oturum yanıtları).
 
     İsteğe değil YANITA bakılır: RC4 istemek zararsızdır, sunucunun RC4 bilet vermesi
     kırılacak malzemeyi saldırgana ulaştırır.
     """
-    messages = [
-        packet for packet in packets
-        if isinstance(packet.app, KerberosMessage) and packet.epoch_time > 0 and packet.src_ip and packet.dst_ip
-    ]
-    messages.sort(key=lambda packet: packet.epoch_time)
     services: _ByClient = defaultdict(list)
     users: _ByClient = defaultdict(list)
     without_preauth: set[tuple[str, int | None, str]] = set()
-    for packet in messages:
+    for packet in ctx.messages(KerberosMessage):
         message = packet.app
         if message.message_type == "AS-REQ" and packet.dst_port == _KERBEROS_PORT:
             key = (packet.src_ip, packet.src_port, packet.dst_ip)
@@ -133,7 +128,7 @@ def detect_kerberoasting(ctx: DetectionContext) -> list[ThreatFinding]:
     hesapların çokluğudur. Yine de kesin değildir ve önem bu yüzden MEDIUM'dur.
     """
     logger.info("Kerberoasting kuralı çalıştırılıyor...")
-    services, users = _collect(ctx.app_packets)
+    services, users = _collect(ctx)
     findings: list[ThreatFinding] = []
     for collected, threshold, is_service in (
         (services, config.KERBEROAST_SERVICE_THRESHOLD, True),

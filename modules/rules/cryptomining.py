@@ -4,15 +4,15 @@ import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
 from ipaddress import ip_address
+from itertools import chain
 from typing import Final
 
 import config
-from modules.app_layer.reader import TlsHandshake
 from modules.app_layer.stratum import RESULT, StratumMessage
 from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
-from modules.rules.dns_names import dns_client
 from modules.rules.flows import Flow
+from modules.rules.machine_traces import MachineTrace, names_asked, names_contacted
 
 logger = logging.getLogger(__name__)
 
@@ -24,20 +24,13 @@ _WEBSITE_LABELS: Final[frozenset[str]] = frozenset({"", "www", "blog", "docs", "
 
 
 @dataclass(slots=True)
-class _Activity:
+class _Activity(MachineTrace):
     """Tek bir makinenin havuzlarla ilgili izleri."""
 
-    names: set[str] = field(default_factory=set)
     connections: list[Flow] = field(default_factory=list)
     # Stratum konuşulan (sunucu, port) çiftleri; havuzun adı bilinmese de kanıttır.
     pools: set[tuple[str, int]] = field(default_factory=set)
     stratum_count: int = 0
-    first_seen: float = float("inf")
-    last_seen: float = 0.0
-
-    def seen(self, moment: float) -> None:
-        self.first_seen = min(self.first_seen, moment)
-        self.last_seen = max(self.last_seen, moment)
 
 
 def _pool_domain(name: str, pools: frozenset[str]) -> str | None:
@@ -62,27 +55,12 @@ def _is_mining_host(name: str, pools: frozenset[str]) -> bool:
 
 def _collect_names(ctx: DetectionContext, pools: frozenset[str], machines: dict[str, _Activity]) -> None:
     """Havuz sunucusu adını soran ya da o adla TLS bağlantısı açan makineler."""
-    # Kurumun DNS sunucusu istemcilerin sorularını kendi adına yineler. Yanıt
-    # veren adres bu yüzden sorgu sahibi sayılmaz; asıl soran istemci sayılır.
-    resolvers = ctx.resolvers
-    for raw_name, packets in ctx.query_domains.items():
-        name = raw_name.rstrip(".")
-        if not _is_mining_host(name, pools):
-            continue
-        for packet in packets:
-            client = dns_client(packet)
-            if client is not None and client not in resolvers and packet.epoch_time > 0:
-                machines[client].names.add(name)
-                machines[client].seen(packet.epoch_time)
+    def matches(name: str) -> bool:
+        return _is_mining_host(name, pools)
 
-    for packet in ctx.app_packets:
-        app = packet.app
-        if not isinstance(app, TlsHandshake) or app.client_hello is None or not app.client_hello.sni:
-            continue
-        name = app.client_hello.sni.lower().rstrip(".")
-        if packet.src_ip is not None and packet.epoch_time > 0 and _is_mining_host(name, pools):
-            machines[packet.src_ip].names.add(name)
-            machines[packet.src_ip].seen(packet.epoch_time)
+    for client, name, moment in chain(names_asked(ctx, matches), names_contacted(ctx, matches)):
+        machines[client].names.add(name)
+        machines[client].seen(moment)
 
 
 def _collect_connections(ctx: DetectionContext, pools: frozenset[str], machines: dict[str, _Activity]) -> None:

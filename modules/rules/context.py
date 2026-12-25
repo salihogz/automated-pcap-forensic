@@ -34,11 +34,24 @@ class DetectionContext:
 
     def __init__(self, packets: list[PacketInfo]) -> None:
         self.packets = packets
+        self._messages: dict[type, list[PacketInfo]] = {}
 
     @cached_property
     def app_packets(self) -> list[PacketInfo]:
         """Uygulama bilgisi okunmuş paketler. İçeriğe bakan 20 kadar kural bütün kaydı dolaşmasın."""
         return [packet for packet in self.packets if packet.app is not None]
+
+    def messages(self, kind: type) -> list[PacketInfo]:
+        """İki ucu ve zamanı bilinen, uygulama bilgisi `kind` türünde olan paketler; zaman sırasında."""
+        if kind not in self._messages:
+            self._messages[kind] = sorted(
+                (
+                    packet for packet in self.app_packets
+                    if isinstance(packet.app, kind) and packet.epoch_time > 0 and packet.src_ip and packet.dst_ip
+                ),
+                key=lambda packet: packet.epoch_time,
+            )
+        return self._messages[kind]
 
     @cached_property
     def dns_packets(self) -> list[PacketInfo]:
