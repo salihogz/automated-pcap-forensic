@@ -9,12 +9,12 @@ tek tek olaylar geri getirilemez.
 """
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Final
 
 import config
-from modules.app_layer.http import MAX_BODY
+from modules.app_layer.http import MAX_BODY, escape_text
 from modules.models import AnalysisDetails, GeneralStatistics, IntelSkipReason, ThreatFinding
 from modules.risk import event_key
 
@@ -463,6 +463,58 @@ def group_recurring_findings(findings: Sequence[ThreatFinding]) -> list[ThreatFi
         )
 
     return result
+
+
+@dataclass(frozen=True, slots=True)
+class ReportTable:
+    """HTML ve PDF'in aynı başlık, not ve satırlarla bastığı düz tablo."""
+
+    identifier: str
+    title: str
+    note: str
+    header: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...]
+
+
+def _format_endpoint(ip: str, port: int) -> str:
+    return f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+
+
+def build_traffic_tables(stats: GeneralStatistics) -> list[ReportTable]:
+    """En büyük bağlantılar ve TLS ile gidilen adlar; boş olan tablo hiç üretilmez."""
+    tables = []
+    if stats.top_connections:
+        tables.append(ReportTable(
+            "top_connections", "En Büyük Bağlantılar",
+            f"En çok veri taşıyan {len(stats.top_connections)} bağlantı. (*) işaretlide kayıt bağlantının "
+            "başını görmedi ya da bağlantı UDP'dir; başlatan, ilk paketi görülen uçtur.",
+            ("Protokol", "Başlatan", "Hedef", "Giden", "Gelen", "Paket", "Başlangıç", "Süre"),
+            tuple(
+                (
+                    c.protocol, _format_endpoint(c.src_ip, c.src_port) + ("" if c.saw_start else " (*)"),
+                    _format_endpoint(c.dst_ip, c.dst_port), format_bytes(c.sent_bytes),
+                    format_bytes(c.received_bytes), f"{c.packets:,}", _format_timestamp_value(c.first_seen),
+                    f"{c.duration:.1f} sn",
+                )
+                for c in stats.top_connections
+            ),
+        ))
+    if stats.tls_sites:
+        tables.append(ReportTable(
+            "tls_sites", "TLS ile Bağlanılan Adlar",
+            f"{stats.tls_site_count} farklı ad ve parmak izinden en çok bağlanılan {len(stats.tls_sites)} tanesi. "
+            "Adı istemci yazar, doğrulanmamıştır. JA4 bağlanan programın kütüphanesini tanıtır; tek başına suç "
+            "kanıtı değildir. QUIC (HTTP/3) bağlantıları bu tabloda yoktur.",
+            ("Ad (SNI)", "JA4", "Bağlantı", "İstemci", "Sunucu"),
+            tuple(
+                (
+                    escape_text(s.name) if s.name else "(ad yok)", s.ja4 or "—", f"{s.connections:,}",
+                    f"{s.clients:,}", f"{s.servers:,}",
+                )
+                for s in stats.tls_sites
+            ),
+        ))
+    return tables
 
 
 def prepare_statistics_for_template(stats: GeneralStatistics) -> dict[str, Any]:

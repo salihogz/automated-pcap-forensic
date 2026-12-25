@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from modules.app_layer.ja4 import build_ja4
 from modules.app_layer.tls import (
     CertificateInfo,
     ClientHello,
@@ -85,7 +86,7 @@ def epoch(*parts: int) -> int:
 
 def test_client_hello_fields_from_message_and_record():
     hello = client_hello(extension(10, b"\x00\x00"), server_name(b"a.example"), supported(0x0A0A, 0x0304, 0x0303))
-    expected = ClientHello(sni="a.example", version="TLS 1.3", offers_tls13=True)
+    expected = ClientHello("a.example", "TLS 1.3", True, build_ja4(0x0304, [0x1301, 0x2F], [10, 0, 43], [], b""))
 
     assert read_client_hello(hello) == expected
     assert read_client_hello(record(hello)) == expected
@@ -96,7 +97,8 @@ def test_client_hello_fields_from_message_and_record():
     (0x0300, "SSL 3.0"), (0x0301, "TLS 1.0"), (0x0302, "TLS 1.1"), (0x0303, "TLS 1.2"),
 ])
 def test_version_without_extensions(legacy: int, expected: str):
-    assert read_client_hello(client_hello(legacy=legacy, session=b"")) == ClientHello(None, expected, False)
+    hello = read_client_hello(client_hello(legacy=legacy, session=b""))
+    assert (hello.sni, hello.version, hello.offers_tls13) == (None, expected, False)
     assert read_server_hello(server_hello(legacy=legacy)) == ServerHello(expected)
 
 

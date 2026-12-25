@@ -139,6 +139,7 @@ def analyze_packets(
 
     detector = ThreatDetector(statistics)
     findings = detector.detect(packets)
+    statistics.top_connections = detector.top_connections
     failed_rules = list(detector.failed_rules)
 
     threat_intel, intel_coverage = _query_threat_intel(

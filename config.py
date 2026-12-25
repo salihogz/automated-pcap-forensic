@@ -28,6 +28,8 @@ TOOL_VERSION = "1.5.0"
 TOP_N_TALKERS = 10
 TOP_N_IPS = 10
 TOP_N_PORTS = 10
+TOP_N_CONNECTIONS = 20
+TOP_N_TLS_SITES = 20
 
 # --------------------------------------------------------------------
 # Threat Detection: Port Scan

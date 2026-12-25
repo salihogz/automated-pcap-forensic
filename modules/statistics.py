@@ -30,13 +30,15 @@ etmeye çalışır ve raporlama verisini sessizce bozar.
 
 from __future__ import annotations
 
+import heapq
 from collections import Counter
 from collections.abc import Iterable
 
 import config
 from modules.app_layer.http import HttpMessage
 from modules.app_layer.http_streams import split_messages
-from modules.models import GeneralStatistics, PacketInfo
+from modules.app_layer.reader import TlsHandshake
+from modules.models import GeneralStatistics, PacketInfo, TlsSite
 
 
 def build_general_statistics(packets: Iterable[PacketInfo]) -> GeneralStatistics:
@@ -73,6 +75,7 @@ def build_general_statistics(packets: Iterable[PacketInfo]) -> GeneralStatistics
     ip_hostname_counters: dict[str, Counter[str]] = {}
 
     partly_read_requests = 0
+    tls_sites: dict[tuple[str | None, str | None], _TlsSiteCount] = {}
 
     for packet in packets:
         total_packets += 1
@@ -131,6 +134,9 @@ def build_general_statistics(packets: Iterable[PacketInfo]) -> GeneralStatistics
 
         if isinstance(packet.app, HttpMessage):
             partly_read_requests += sum(message.body_cut for message in split_messages(packet.app))
+        elif isinstance(packet.app, TlsHandshake) and (hello := packet.app.client_hello) is not None:
+            site = (hello.sni.lower().rstrip(".") if hello.sni else None, hello.ja4)
+            tls_sites.setdefault(site, _TlsSiteCount()).add(packet)
 
         # --- DNS tabanlı IP -> hostname eşlemesi ---
         for ip, hostname in packet.dns_answers:
@@ -177,7 +183,34 @@ def build_general_statistics(packets: Iterable[PacketInfo]) -> GeneralStatistics
         timeline=dict(sorted(timeline_counter.items())),
         ip_hostname_map=ip_hostname_map,
         partly_read_requests=partly_read_requests,
+        tls_sites=_largest_sites(tls_sites),
+        tls_site_count=len(tls_sites),
     )
+
+
+class _TlsSiteCount:
+    """Tek bir (ad, parmak izi) için bağlantı sayısı ve görülen uçlar."""
+
+    __slots__ = ("clients", "connections", "servers")
+
+    def __init__(self) -> None:
+        self.connections = 0
+        self.clients: set[str | None] = set()
+        self.servers: set[str | None] = set()
+
+    def add(self, packet: PacketInfo) -> None:
+        self.connections += 1
+        self.clients.add(packet.src_ip)
+        self.servers.add(packet.dst_ip)
+
+
+def _largest_sites(counts: dict[tuple[str | None, str | None], _TlsSiteCount]) -> list[TlsSite]:
+    """En çok bağlanılan adlar; eşitlikte kayıttaki sıra korunur."""
+    largest = heapq.nlargest(config.TOP_N_TLS_SITES, counts.items(), key=lambda item: item[1].connections)
+    return [
+        TlsSite(name, ja4, count.connections, len(count.clients), len(count.servers))
+        for (name, ja4), count in largest
+    ]
 
 
 def _increment_port(counter: Counter[int], port: int | None) -> None:

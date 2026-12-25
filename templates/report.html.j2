@@ -680,9 +680,24 @@
         </div>
     </section>
 
+    {% for table in traffic_tables %}
+    <section id="{{ table.identifier }}">
+        <h2>{{ charts|length + 4 + loop.index }}. {{ table.title }}</h2>
+        <p class="chart-desc">{{ table.note }}</p>
+        <table>
+            <thead><tr>{% for name in table.header %}<th scope="col">{{ name }}</th>{% endfor %}</tr></thead>
+            <tbody>
+            {% for row in table.rows %}
+            <tr>{% for value in row %}<td style="overflow-wrap:anywhere;">{{ value }}</td>{% endfor %}</tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </section>
+    {% endfor %}
+
     {% if settings_rows %}
     <section id="settings">
-        <h2>{{ charts|length + 5 }}. Kullanılan Eşikler</h2>
+        <h2>{{ charts|length + traffic_tables|length + 5 }}. Kullanılan Eşikler</h2>
         <p class="chart-desc">Bulgular bu değerlere göre üretildi; aynı kayıt farklı eşiklerle farklı sonuç verebilir.</p>
         <table>
             <thead><tr><th scope="col">Ayar</th><th scope="col">Değer</th></tr></thead>

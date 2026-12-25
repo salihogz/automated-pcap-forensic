@@ -51,6 +51,8 @@ from modules.intel_consensus import ThreatIntelSummary, summarize_threat_intel
 from modules.models import AnalysisDetails, GeneralStatistics, ThreatFinding
 from modules.output_paths import display_name, resolve_output_dir, resolve_output_stem
 from modules.presentation import (
+    ReportTable,
+    build_traffic_tables,
     describe_changed_settings,
     describe_failed_rules,
     describe_intel_coverage,
@@ -202,6 +204,7 @@ class Reporter:
             threat_intel=summarize_threat_intel(threat_intel),
             risk_summary=risk_summary,
             charts=charts_list,
+            traffic_tables=build_traffic_tables(statistics),
             details=details,
         )
         self._write(html, output_path)
@@ -228,6 +231,7 @@ class Reporter:
         threat_intel: list[ThreatIntelSummary],
         risk_summary: RiskSummary,
         charts: list[ChartSection],
+        traffic_tables: Sequence[ReportTable] = (),
         details: AnalysisDetails | None = None,
     ) -> str:
         """Hazırlanan verileri Jinja2 şablonuna aktararak HTML metnini oluşturur."""
@@ -245,6 +249,7 @@ class Reporter:
                 failed_rule_notes=describe_failed_rules(details),
                 intel_coverage_notes=describe_intel_coverage(details),
                 partly_read_note=describe_partly_read(statistics.get("partly_read_requests", 0)),
+                traffic_tables=traffic_tables,
                 settings_rows=describe_settings(details),
                 changed_settings_note=describe_changed_settings(details),
                 risk_level_text=format_risk_level(

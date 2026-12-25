@@ -230,6 +230,7 @@ class _PipelinePatches:
         parser.duplicate_packets = 0
         detector = MagicMock()
         detector.detect.return_value = self.findings
+        detector.top_connections = []
 
         patches = [
             patch.object(analysis, "PCAPParser", return_value=parser),

@@ -27,6 +27,7 @@ import json
 import logging
 import re
 from collections.abc import Iterable, Sequence
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar, Final
@@ -343,6 +344,15 @@ class CSVExporter(Exporter):
         for category, entries in top_lists:
             for key, value in entries:
                 rows.append((category, str(key), value))
+
+        for position, connection in enumerate(stats.top_connections, 1):
+            rows += [("top_connection", f"{position}.{key}", value) for key, value in asdict(connection).items()]
+        rows.append(("summary", "tls_site_count", stats.tls_site_count))
+        for position, site in enumerate(stats.tls_sites, 1):
+            rows += [
+                ("tls_site", f"{position}.{key}", "" if value is None else value)
+                for key, value in asdict(site).items()
+            ]
 
         # Zaman çizelgesi ham çözünürlükte (bucket başına bir satır) yazılır.
         # Rapordaki tablo okunabilirlik için yeniden örneklenir; CSV'de bu

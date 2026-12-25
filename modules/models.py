@@ -177,6 +177,40 @@ class AnalysisDetails:
     changed_settings: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class ConnectionSummary:
+    """En çok veri taşıyan bağlantılar tablosunun bir satırı (bkz. rules/flows.py `Flow`)."""
+
+    protocol: str
+    src_ip: str
+    src_port: int
+    dst_ip: str
+    dst_port: int
+    sent_bytes: int
+    received_bytes: int
+    packets: int
+    first_seen: float
+    duration: float
+    # False ise kayıt bağlantının ortasında başlamıştır ya da bağlantı UDP'dir:
+    # `src`, bağlantıyı açan değil ilk paketi görülen uçtur.
+    saw_start: bool
+
+    @property
+    def total_bytes(self) -> int:
+        return self.sent_bytes + self.received_bytes
+
+
+@dataclass(frozen=True, slots=True)
+class TlsSite:
+    """TLS ile bağlanılan bir ad ve bağlanan programın parmak izi. Yalnız bilgidir."""
+
+    name: str | None
+    ja4: str | None
+    connections: int
+    clients: int
+    servers: int
+
+
 @dataclass(slots=True)
 class GeneralStatistics:
     """
@@ -229,6 +263,12 @@ class GeneralStatistics:
     # Gövdesinin yalnız başı okunan HTTP istekleri. Delil eksik değildir, ama saldırı izi
     # okunmayan kısımda olabilir; okuyan bunu bilmelidir.
     partly_read_requests: int = 0
+
+    # En çok bayt taşıyan bağlantılar (tespit adımının akışlarından) ve TLS ile gidilen adlar.
+    top_connections: list[ConnectionSummary] = field(default_factory=list)
+    tls_sites: list[TlsSite] = field(default_factory=list)
+    # Tabloya sığmayanlar dahil farklı (ad, parmak izi) sayısı.
+    tls_site_count: int = 0
 
     def __post_init__(self) -> None:
         if self.ip_hostname_map is None:

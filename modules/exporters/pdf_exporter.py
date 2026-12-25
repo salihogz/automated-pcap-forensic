@@ -36,6 +36,7 @@ from modules.exporters.base import Exporter, ExportError, ExportPayload
 from modules.intel_consensus import CONSENSUS_SEVERITY_ORDER, summarize_threat_intel
 from modules.output_paths import display_name
 from modules.presentation import (
+    build_traffic_tables,
     describe_changed_settings,
     describe_failed_rules,
     describe_intel_coverage,
@@ -60,6 +61,7 @@ try:
     from reportlab.pdfbase.ttfonts import TTFError, TTFont
     from reportlab.pdfgen import canvas as pdf_canvas
     from reportlab.platypus import (
+        CondPageBreak,
         Image,
         KeepTogether,
         PageBreak,
@@ -286,6 +288,7 @@ class PDFExporter(Exporter):
         story += self._findings_section(payload, styles, width)
         story += self._threat_intel_section(payload, styles, width)
         story += self._settings_section(payload, styles, width)
+        story += self._traffic_tables(payload, styles, width)
         story += self._charts_section(payload, styles, width)
         return story
 
@@ -577,6 +580,30 @@ class PDFExporter(Exporter):
         color = _SEVERITY_COLORS["CRITICAL"] if result.is_malicious else _SEVERITY_COLORS["LOW"]
         score = "" if result.raw_score is None else f" (ham skor: {_esc(result.raw_score)})"
         return f'<font color="{color}">{verdict}</font>{score}'
+
+    def _traffic_tables(
+        self, payload: ExportPayload, styles: dict[str, ParagraphStyle], width: float
+    ) -> list[Any]:
+        """En büyük bağlantılar ve TLS adları; HTML raporla aynı satırlar."""
+        story: list[Any] = []
+        for table in build_traffic_tables(payload.statistics):
+            # Adres ve JA4 sütunu uzundur; genişlik en uzun hücreye göre, uçlar sınırlanarak dağıtılır.
+            weights = [
+                min(max(*map(len, column), 6) + 4, 32) for column in zip(table.header, *table.rows, strict=True)
+            ]
+            cells = [[Paragraph(_esc(name), styles["cell_header"]) for name in table.header]]
+            cells += [[Paragraph(_esc(value), styles["cell"]) for value in row] for row in table.rows]
+            story += [
+                CondPageBreak(60 * mm),  # başlık, tablosundan ayrı sayfada kalmasın
+                Paragraph(f"EK: {_esc(table.title)}", styles["heading"]),
+                Paragraph(_esc(table.note), styles["muted"]),
+                Spacer(1, 4),
+                Table(
+                    cells, colWidths=[width * weight / sum(weights) for weight in weights], repeatRows=1,
+                    splitInRow=1, style=self._data_table_style(),
+                ),
+            ]
+        return story
 
     def _settings_section(
         self, payload: ExportPayload, styles: dict[str, ParagraphStyle], width: float
