@@ -12,6 +12,12 @@ IMAP_PORT = 143
 
 # Etiketi istemci seçer; yanıt aynı etiketi taşır (RFC 9051 2.2.1).
 _LOGIN = re.compile(rb"^([^\s(){%*\"\\]{1,64}) (?:LOGIN|AUTHENTICATE) ", re.IGNORECASE | re.MULTILINE)
+# Parolayı satırın içinde taşıyan komutlar. `LOGIN {5}` biçiminde değerler sonraki satırlardadır,
+# ama istemci onları da şifresiz gönderir.
+_INLINE = re.compile(
+    rb"^[^\s(){%*\"\\]{1,64} (?:LOGIN +\S+|AUTHENTICATE +PLAIN +[^\s=])", re.IGNORECASE | re.MULTILINE
+)
+_ASKING = re.compile(rb"^[^\s(){%*\"\\]{1,64} AUTHENTICATE +(?:PLAIN|LOGIN)\b", re.IGNORECASE | re.MULTILINE)
 _REFUSAL = re.compile(rb"^([^\s(){%*\"\\]{1,64}) NO\b([^\r\n]{0,64})", re.IGNORECASE | re.MULTILINE)
 _REFUSED_LOGIN = b"[AUTHENTICATIONFAILED]"  # RFC 5530
 _MAX_BYTES = 8192
@@ -22,6 +28,10 @@ class ImapLogin:
     """İstemcinin oturum açma komutları."""
 
     tags: tuple[bytes, ...]
+    # Parola bu pakette şifresiz gidiyor / sunucu isteyince gidecek. İkisi de False ise yöntem
+    # parolayı açık etmez (CRAM-MD5, GSSAPI).
+    sends_password: bool = False
+    awaits_continue: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +50,9 @@ def read_imap(payload: bytes, from_server: bool) -> ImapLogin | ImapRefusal | No
     data = payload[:_MAX_BYTES]
     if not from_server:
         tags = tuple(_LOGIN.findall(data))
-        return ImapLogin(tags) if tags else None
+        if not tags:
+            return None
+        is_inline = _INLINE.search(data) is not None
+        return ImapLogin(tags, is_inline, not is_inline and _ASKING.search(data) is not None)
     answers = tuple((tag, _REFUSED_LOGIN in text.upper()) for tag, text in _REFUSAL.findall(data))
     return ImapRefusal(answers) if answers else None

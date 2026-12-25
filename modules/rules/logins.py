@@ -122,7 +122,7 @@ def _find_repeated_passwords(ctx: DetectionContext, reported: set[_Service]) -> 
     """
     groups: dict[_Service, list[_Attempt]] = defaultdict(list)
     for packet in ctx.packets:
-        if isinstance(packet.app, LoginCommand) and packet.epoch_time > 0:
+        if isinstance(packet.app, LoginCommand) and packet.app.sends_password and packet.epoch_time > 0:
             groups[packet.src_ip, packet.dst_ip, packet.dst_port].append(
                 _Attempt(packet.epoch_time, packet.src_ip, packet.src_port)
             )

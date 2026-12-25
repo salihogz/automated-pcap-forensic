@@ -36,7 +36,8 @@ def _found(packets, rule_id) -> list:
 
 def test_only_the_password_command_is_a_login():
     assert read_login_command(b"PASS gizli\r\n") == read_login_command(b"pass gizli\r\n") == LoginCommand()
-    for line in (b"USER ali\r\n", b"PASV\r\n", b"PASSWORD x\r\n", b"PASS", b"", b"RETR a\r\n"):
+    assert not read_login_command(b"USER ali\r\n").sends_password
+    for line in (b"PASV\r\n", b"PASSWORD x\r\n", b"PASS", b"", b"RETR a\r\n"):
         assert read_login_command(line) is None
     assert {21, 110} == LOGIN_PORTS
 

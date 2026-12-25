@@ -14,6 +14,7 @@ from modules.app_layer.ftp import LOGIN_PORTS, LoginCommand, read_login_command
 from modules.app_layer.http import HttpMessage
 from modules.app_layer.http_streams import HTTP
 from modules.app_layer.kerberos import KerberosMessage, measure_kerberos, read_kerberos, starts_kerberos
+from modules.app_layer.login_steps import SMTP_PORTS, TELNET_PORTS, LoginStep, read_login_step
 from modules.app_layer.mail_login import IMAP_PORT, ImapLogin, ImapRefusal, read_imap
 from modules.app_layer.message_streams import Check, MessageAssembler, Protocol
 from modules.app_layer.nbns import NbnsMessage, read_nbns
@@ -49,7 +50,8 @@ _TCP_PROTOCOLS = (
     Protocol(read_stratum, starts_stratum, measure_stratum),
 )
 # Kerberos çerçevesi ve posta/dosya komutları her baytla başlayabilir ("pass x" küçük harfle de geçerli).
-_ANY_BYTE_PORTS = LOGIN_PORTS | {IMAP_PORT, _KERBEROS_PORT}
+_STEP_PORTS = LOGIN_PORTS | SMTP_PORTS | TELNET_PORTS | {IMAP_PORT}
+_ANY_BYTE_PORTS = _STEP_PORTS | {_KERBEROS_PORT}
 # İlk baytı bunlardan olan yük her bağlantıda okunur: HTTP yöntemi ya da "HTTP/", TLS el
 # sıkışması, Stratum'un "{" ile başlayan satırı.
 _FIRST_BYTES = frozenset({*range(65, 91), HANDSHAKE_RECORD, 0x7B})
@@ -66,7 +68,7 @@ class TlsHandshake:
 
 type AppMessage = (
     HttpMessage | TlsHandshake | DnsHeader | NbnsMessage | DhcpMessage | ArpMessage | RouterAdvert
-    | StratumMessage | SmbMessage | SnmpMessage | KerberosMessage | LoginCommand | ImapLogin | ImapRefusal
+    | StratumMessage | SmbMessage | SnmpMessage | KerberosMessage | LoginCommand | LoginStep | ImapLogin | ImapRefusal
 )
 
 
@@ -113,6 +115,10 @@ class AppReader:
             return None
         if dst_port in LOGIN_PORTS and (login := read_login_command(payload)) is not None:
             return login
+        if (dst_port in _STEP_PORTS or src_port in _STEP_PORTS) and (
+            step := read_login_step(payload, src_port, dst_port)
+        ) is not None:
+            return step
         if IMAP_PORT in (src_port, dst_port) and (mail := read_imap(payload, src_port == IMAP_PORT)) is not None:
             return mail
         key = (src_ip, src_port, dst_ip, dst_port)

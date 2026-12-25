@@ -132,7 +132,7 @@ def test_smb_status_codes():
 
 
 def test_imap_messages():
-    assert read_imap(b"a1 LOGIN ali gizli\r\nA2 authenticate PLAIN\r\n", False) == ImapLogin((b"a1", b"A2"))
+    assert read_imap(b"a1 LOGIN ali gizli\r\nA2 authenticate PLAIN\r\n", False) == ImapLogin((b"a1", b"A2"), True)
     assert read_imap(b"a1 SELECT INBOX\r\n", False) is None
     assert read_imap(b"* OK hazir\r\na1 NO kapali\r\n", True) == ImapRefusal(((b"a1", False),))
     assert read_imap(b"a1 NO [AUTHENTICATIONFAILED] x\r\n", True) == ImapRefusal(((b"a1", True),))
