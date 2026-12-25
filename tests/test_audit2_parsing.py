@@ -442,3 +442,55 @@ def test_clipped_leftover_frame_does_not_mark_the_report_incomplete(tmp_path):
     parser = PCAPParser(path)
     assert len(parser.parse()) == 51
     assert parser.capture_notes == []
+
+
+# --- Bilerek konan hataların bulduğu boşluklar ---
+
+
+def test_repeated_syn_does_not_cut_a_request_in_half(tmp_path):
+    # Kalan parçalar ters sırada: yeni bir bağlantı sanılırsa isteğin sonu kaybolur.
+    packets, notes = _parse(tmp_path, [
+        _syn(), _segment(0, ATTACK[:20]), _syn(), _segment(40, ATTACK[40:]), _segment(20, ATTACK[20:40]),
+    ])
+    assert _targets(packets) == [read_http(ATTACK).target] and notes == []
+
+
+def test_one_byte_probe_is_not_a_conflict(tmp_path):
+    """Bağlantıyı açık tutan sonda son baytı rastgele bir değerle yineler; delil notu gerektirmez."""
+    half = len(ATTACK) // 2
+    parts = [_syn(), _segment(0, ATTACK[:half]), _segment(half - 1, b"\0"), _segment(half, ATTACK[half:])]
+    packets, notes = _parse(tmp_path, parts)
+    assert _targets(packets) == [read_http(ATTACK).target] and notes == []
+    parts[2] = _segment(half - 2, b"\0\0")
+    assert len(_parse(tmp_path, parts)[1]) == 1
+
+
+def test_first_copy_is_kept_when_neither_checksum_is_valid(tmp_path):
+    """Sağlamayı ağ kartına bırakan makinede iki kopya da hatalı görünür; seçim yapılamaz."""
+    half = len(ATTACK) // 2
+    packets, notes = _parse(tmp_path, [
+        _syn(), _segment(0, ATTACK[:half], bad=True), _segment(0, b"X" * half, bad=True),
+        _segment(half, ATTACK[half:], bad=True),
+    ])
+    assert _targets(packets) == [read_http(ATTACK).target] and len(notes) == 1
+
+
+def test_fragments_that_do_not_fit_are_rejected():
+    def rejected(*parts):
+        assembler = FragmentAssembler()
+        results = [assembler.feed("a", *part, position, T0) for position, part in enumerate(parts)]
+        assembler.finish()
+        assert not any(results)
+        return assembler.rejected, assembler.incomplete
+    assert rejected((0, b"A" * 16, True), (8, b"B" * 16, False)) == (2, 0)  # farklı içerikle örtüşme
+    assert rejected((0, b"A" * 9, True), (16, b"B" * 8, False)) == (2, 0)  # son olmayan parça 8'in katı değil
+    assert rejected((0, b"A" * 8, True), (16, b"B" * 8, False)) == (0, 2)  # yalnız eksik
+
+
+def test_number_of_open_datagrams_is_bounded():
+    assembler = FragmentAssembler()
+    for i in range(1025):
+        assembler.feed(i, 0, b"A" * 8, True, i, T0)
+    assert assembler.rejected == 1
+    assembler.finish()
+    assert (assembler.rejected, assembler.incomplete) == (1, 1024)

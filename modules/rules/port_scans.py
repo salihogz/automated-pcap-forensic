@@ -160,8 +160,9 @@ def detect_port_scan(ctx: DetectionContext) -> list[ThreatFinding]:
 
     refused_pairs = _refused_sequential_pairs(ctx.packets)
     # Yansıtma saldırısında 8.8.8.8 gibi sunucular kurbanın sahte isteklerdeki rastgele portlarına
-    # yanıt verir. Yalnız AMPLIFICATION bulgusuna giren çiftin BÜYÜK paketleri sayılmaz: saldırıya
-    # karışıp kaynak portunu 53 yapan bir tarayıcının küçük yoklamaları görünür kalır.
+    # yanıt verir. Yalnız AMPLIFICATION bulgusuna giren çiftin yanıtları sayılmaz: büyük paketler ve
+    # isteği reddeden küçük DNS yanıtları. Saldırıya karışıp kaynak portunu 53 yapan bir tarayıcının
+    # küçük yoklamaları görünür kalır.
     reflected = {
         (server, reflection.victim, reflection.service_port)
         for reflection in ctx.reflections for server in reflection.servers
@@ -174,7 +175,7 @@ def detect_port_scan(ctx: DetectionContext) -> list[ThreatFinding]:
             and not _is_traceroute_probe(pkt)
             and not (
                 reflected and pkt.transport_protocol == "UDP"
-                and pkt.length >= config.AMPLIFICATION_SAME_PORT_MIN_BYTES
+                and (pkt.dns_is_response or pkt.length >= config.AMPLIFICATION_SAME_PORT_MIN_BYTES)
                 and (pkt.src_ip, pkt.dst_ip, pkt.src_port) in reflected
                 and (pkt.src_ip, pkt.dst_ip) not in refused_pairs
             )

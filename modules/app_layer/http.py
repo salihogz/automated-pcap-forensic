@@ -231,7 +231,7 @@ def _value_span(text: str, start: int, separator: str) -> tuple[int, int]:
 def _name_attacks(value: str) -> set[str]:
     """Gizlenecek değerin taşıdığı saldırı türleri."""
     plain = unquote(unquote(value.replace("+", " ")))
-    plain = _JSON_UNICODE.sub(lambda match: chr(int(match.group(1), 16)), plain).replace('\\"', '"')
+    plain = _JSON_UNICODE.sub(lambda match: chr(int(match.group(1), 16)), plain)
     plain = _SQL_COMMENT.sub(" ", plain)
     return {name for name, pattern in _MASKED_ATTACKS if pattern.search(plain)}
 

@@ -176,6 +176,13 @@ def test_masked_attack_never_leaks_the_value():
     assert findings and "Gizli123" not in str(findings)
 
 
+def test_attack_in_a_cookie_password_is_found_and_hidden():
+    raw = b"GET /p HTTP/1.1\r\nHost: a\r\nCookie: a=1; password=Gizli1' OR 1=1 -- \r\n\r\n"
+    message = read_http(raw)
+    assert "Gizli1" not in str(message) and not message.has_credentials
+    assert _found([_packet(0, OUTSIDE, 4, SERVER, 80, "PA", app=message)], "SEC-SQLI-001")
+
+
 # --- Kanıta sızan parolalar: H19 ---
 
 SECRET = "Giz!li%9z"
@@ -242,6 +249,17 @@ def test_reflectors_are_not_port_scanners():
     assert not _found(packets, "SEC-PORT-SCAN-001")
 
 
+def test_reflector_refusing_with_small_replies_is_not_a_scanner():
+    """8.8.8.8 "ANY" sorusuna küçük bir ret döner; boy tek başına ayırt etmez."""
+    small = [
+        _packet(i * 0.02, "93.184.216.1", 53, SERVER, 2000 + 37 * i, protocol="UDP", length=60,
+                application_protocol="DNS", dns_query_name="a.test", dns_is_response=True)
+        for i in range(100)
+    ]
+    assert not _found(_reflection() + small, "SEC-PORT-SCAN-001")
+    assert _found(small, "SEC-PORT-SCAN-001")
+
+
 def test_scan_from_port_53_is_visible_without_a_reflection():
     """Muafiyet yalnız AMPLIFICATION bulgusu varken geçerlidir; olay hiçbir zaman büsbütün kaybolmaz."""
     decoys = _reflection(length=60)
@@ -261,6 +279,17 @@ def test_scanner_hiding_inside_a_reflection_is_visible():
     late = [_packet(1000 + i * 0.02, OUTSIDE, 53, SERVER, 1 + i, protocol="UDP", length=900) for i in range(40)]
     assert {f.source for f in _found(_reflection() + late, "SEC-PORT-SCAN-001")} == {OUTSIDE}
     assert _found(outsider, "SEC-PORT-SCAN-001")
+
+
+def test_sequential_scan_refused_by_the_target_is_visible():
+    """Portları sırayla deneyip ret toplayan sunucu, büyük paket gönderse de tarayıcıdır."""
+    scanner, ports = "93.184.216.1", range(40000, 40040)
+    scan = [_packet(i * 0.02, scanner, 53, SERVER, p, protocol="UDP", length=900) for i, p in enumerate(ports)]
+    refusals = [
+        _packet(i * 0.02 + 0.001, SERVER, None, scanner, None, protocol="ICMP", icmp_type=3) for i in range(len(ports))
+    ]
+    assert not _found(_reflection() + scan, "SEC-PORT-SCAN-001")
+    assert {f.source for f in _found(_reflection() + scan + refusals, "SEC-PORT-SCAN-001")} == {scanner}
 
 
 def test_scan_of_other_ports_by_a_reflector_is_visible():
@@ -303,9 +332,15 @@ def test_finding_text_is_printable():
     assert not any("\x1b" in text or "\u202e" in text for text in texts)
     sampled = [q for f in findings for q in f.evidence.get("sampled_queries", ())]
     assert any("\\x1b[2J\\u202e" in query for query in sampled)
+    # Temel alan adı açıklama metnine de yazılır.
+    label = "ab3kz9q7xw" * 5
+    [finding] = _found(_queries(lambda _rng, i: f"a{i:04}{label}.ko\x1b[2Jtu.com", OUTSIDE), "SEC-DNS-TUNNEL-001")
+    assert "ko\\x1b[2jtu.com" in finding.description
 
 
-@pytest.mark.parametrize("name", ["x\x1b[31mK", "satır\nyeni", os.fsdecode(b"\xe7\xff"), "ç" * 124, "A" * 240])
+@pytest.mark.parametrize("name", [
+    "x\x1b[31mK", "satır\nyeni", os.fsdecode(b"\xe7\xff"), "ç" * 124, "a" + "ç" * 120, "A" * 240,
+])
 def test_report_is_written_for_any_file_name(name, tmp_path):
     stem = resolve_output_stem(Path(f"{name}.pcap"), "ab" * 32)
     assert stem.isprintable() and stem.endswith("_abababab")

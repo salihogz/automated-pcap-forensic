@@ -222,6 +222,13 @@ def _kept(tmp_path, packets, times=None):
     return len(kept)
 
 
+@pytest.mark.parametrize(("pairs", "kept"), [(9, 18), (10, 10)])
+def test_a_few_identical_packets_do_not_prove_a_mirror(tmp_path, pairs, kept):
+    single = [Ether() / IP(src=OUTSIDE, dst=SERVER, id=i) / UDP() / bytes([i]) for i in range(pairs)]
+    packets = [p for packet in single for p in (packet, packet.copy())]
+    assert _kept(tmp_path, packets, [i / 5000 for i in range(len(packets))]) == kept
+
+
 def test_what_is_not_a_mirror_copy_is_kept(tmp_path):
     base = Ether() / IP(src=OUTSIDE, dst=SERVER, id=7)
     # Aynı paketi basan sel aracı: kopya sayılsaydı sel yarıya inerdi.
