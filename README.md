@@ -85,7 +85,7 @@ Each provider has a **threshold** before its verdict counts as malicious (`confi
 
 ### Docker
 
-No Python setup needed — the image pins the interpreter and every dependency, which also means an analysis can be reproduced later with exactly the same toolchain:
+No Python setup needed — the image brings the interpreter, and `requirements.txt` pins the direct dependencies. The base image digest and transitive dependencies (numpy, pillow, ...) are not pinned; keep the built image if an analysis must be reproduced later with exactly the same toolchain:
 
 ```bash
 docker build -t pcap-forensic .
@@ -237,14 +237,14 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 
 | Rule ID | Detects |
 | --- | --- |
-| `SEC-PORT-SCAN-001` | Many distinct destination ports contacted within a time window |
+| `SEC-PORT-SCAN-001` | Many distinct destination ports contacted within a time window — HIGH. LOW (MEDIUM for non-DNS data sent from port 53) when the packets look like unrequested replies from a service port, when they stay in the traceroute range without any router answering, or when unanswered SYNs are spread over an hour (30 ports) or over 5 or more sources (50 ports a minute) |
 | `SEC-SYN-SCAN-001` | TCP SYN scanning at the flag level (one source → many ports) |
 | `SEC-HOST-SWEEP-001` | Horizontal scanning: one source trying the same port on many hosts that never answer (worm spread, network discovery) |
-| `SEC-SYN-FLOOD-001` | Volumetric TCP SYN flood against one service, or spread over the ports of one host from 50 or more sources (grouped by target, since flood sources are usually spoofed; connections that both sides really used are not counted) |
+| `SEC-SYN-FLOOD-001` | Volumetric TCP SYN flood against one service, or spread over the ports of one host from 50 or more sources (grouped by target, since flood sources are usually spoofed; connections that both sides really used are not counted). LOW when, below ten times the threshold, the SYNs are explained by health checks or a one-way capture |
 | `SEC-UDP-FLOOD-001` | UDP flooding: heavy traffic to one host that goes *unanswered* (under 2% replies per source), whatever the port or source — MEDIUM, LOW for a single stream or log-collection ports |
 | `SEC-ICMP-FLOOD-001` | ICMP / ICMPv6 flooding, from 400 packets in 10 seconds, from one host or from 50 or more spoofed sources (echo replies and error messages the target caused itself are not counted) |
 | `SEC-FAILED-TCP-001` | Bursts of TCP SYNs that were never answered by a SYN-ACK (RST-refused connections count as failed) |
-| `SEC-LOGIN-BURST-001` | Many *accepted* connections from one host to a login service (FTP, SSH, Telnet, POP3, MSSQL, MySQL, RDP, VNC) in 5 minutes, as many passwords *refused* by an SMB or IMAP server, 20 FTP/POP3 passwords inside one connection, or 5 short SSH attempts within a minute: possible password guessing — MEDIUM |
+| `SEC-LOGIN-BURST-001` | Many *accepted* connections from one host to a login service (FTP, SSH, Telnet, POP3, MSSQL, MySQL, RDP, VNC) in 5 minutes, as many passwords *refused* by an SMB, IMAP or SMTP server, 20 FTP/POP3 passwords inside one connection, or 5 short SSH attempts within a minute: possible password guessing — MEDIUM |
 | `SEC-LOGIN-SPRAY-001` | Short logins to one service from 15 or more different sources: a password list split over many addresses — MEDIUM |
 | `SEC-LATERAL-001` | One internal host *connecting* to 10 or more internal hosts over SMB, RDP or WinRM within 5 minutes — MEDIUM |
 | `SEC-EXPOSED-DB-001` | An internal database answering a connection from the internet — HIGH |
@@ -258,19 +258,19 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 | `SEC-PING-SWEEP-001` | One host pinging many different hosts within a minute — LOW, because monitoring software does it too |
 | `SEC-P2P-001` | One host calling many outside addresses over UDP on scattered ports, part of them silent, as peer-to-peer botnets do — LOW, because BitTorrent looks the same |
 | `SEC-ICMP-TUNNEL-001` | Data carried inside ping: replies whose size matches no recent request, in several sizes — HIGH |
-| `SEC-DNS-TUNNEL-001` | DNS tunneling: many *distinct* data-carrying names (CRITICAL) or heavy TXT/NULL/CNAME polling (HIGH) per client and base domain; LOW when the names are mostly readable words, reversed IP addresses or one file hash each (multi-tenant services, blocklists, antivirus lookups), or when data may be split into short labels |
+| `SEC-DNS-TUNNEL-001` | DNS tunneling: many *distinct* data-carrying names (CRITICAL) or heavy TXT/NULL/CNAME polling (HIGH) per client and base domain; LOW when the names are mostly readable words, reversed IP addresses or one file hash each (multi-tenant services, blocklists, antivirus lookups), when data may be split into short labels, or when 60 such names a minute are spread over many domains. DNS is also recognised on other UDP ports |
 | `SEC-LONG-DOMAIN-001` | Abnormally long domain names |
 | `SEC-DGA-001` | Algorithmically generated (DGA) registrable domains — MEDIUM, HIGH from 3 distinct names |
 | `SEC-DGA-002` | Random-looking *sub*domains (INFO, no effect on the risk score; normal for CDNs and cloud services) |
-| `SEC-EXFIL-001` | Large outbound data transfers to public IPs (for IPv6 the direction is inferred from who opened the flow, reported as HIGH). Data served to a client that connected from outside is LOW |
-| `SEC-SLOW-EXFIL-001` | The same volume spread over up to 6 hours, almost entirely one-way — MEDIUM |
+| `SEC-EXFIL-001` | Large outbound data transfers to public IPs — CRITICAL (for IPv6 the direction is inferred from who opened the flow, reported as HIGH). MEDIUM when at least 90% goes to port 443 or 22, where uploads and backups are ordinary; data served to a client that connected from outside is LOW |
+| `SEC-SLOW-EXFIL-001` | The same volume spread over up to 6 hours, almost entirely one-way — MEDIUM. LOW when 10 to 25% as much data comes back, or when only the total over several destinations reaches the volume |
 | `SEC-SQLI-001` | SQL injection in the address, body, cookies or other headers of a plain HTTP request — MEDIUM, HIGH when 3 different attempts got a 2xx answer |
 | `SEC-XSS-001` | Script code sent to a web server — MEDIUM, LOW when it got no 2xx answer |
 | `SEC-CMDI-001` | Operating-system commands sent to a web server — MEDIUM, HIGH with a 2xx answer |
 | `SEC-TRAVERSAL-001` | `../` paths and reads of sensitive files — MEDIUM, HIGH with a 2xx answer |
 | `SEC-LOG4SHELL-001` | Log4Shell (`${jndi:...}`), hidden forms included — MEDIUM, HIGH when the server then looks up the attacker's name, CRITICAL when it connects back |
 | `SEC-WEBSHELL-001` | Commands sent to a script on the server, or a known web shell name — MEDIUM, HIGH with a 2xx answer |
-| `SEC-WEB-SCAN-001` | One client trying 30 or more missing paths within a minute — MEDIUM |
+| `SEC-WEB-SCAN-001` | One client trying 30 or more missing paths within a minute, also when the answers can only be counted and not matched to requests — MEDIUM |
 | `SEC-WEB-LOGIN-001` | 20 or more password attempts on one login page within a minute — MEDIUM |
 | `SEC-WEB-TOOL-001` | A client that names itself as an attack tool (sqlmap, Nikto, Hydra...) — MEDIUM; scanners such as Nmap LOW |
 | `SEC-EXE-DOWNLOAD-001` | A program downloaded over plain HTTP — MEDIUM or LOW, INFO from known update services |
@@ -288,7 +288,7 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 | `SEC-BAD-CERT-001` | Expired or self-signed certificates — LOW or INFO |
 | `SEC-SMBV1-001` | A file server that accepts SMBv1 — LOW, a weakness and not an attack |
 | `SEC-REMOTE-EXEC-001` | Commands run on another machine over SMB (PsExec, atexec) — MEDIUM, administrators do it too |
-| `SEC-RANSOMWARE-SMB-001` | 20 shared documents given the same unknown extra extension within a minute — HIGH; a different unknown extension per document, documents renamed to one unknown extension, or 100 overwritten in place — MEDIUM |
+| `SEC-RANSOMWARE-SMB-001` | 20 shared documents given the same unknown extra extension within a minute — HIGH; a different unknown extension per document, documents renamed to one unknown extension, or 100 overwritten in place — MEDIUM; 20 documents given a common suffix such as `.lock` or `.old` — MEDIUM if they were also opened for writing, otherwise LOW |
 | `SEC-SNMP-DEFAULT-001` | A device accepting the factory SNMP password — LOW, HIGH when a setting was changed with it |
 | `SEC-KERBEROS-BRUTE-001` | Password guessing or spraying against Kerberos — MEDIUM |
 | `SEC-KERBEROAST-001` | Weakly encrypted tickets collected for many accounts (Kerberoasting, AS-REP roasting) — MEDIUM |
@@ -380,7 +380,7 @@ Every capability the project set out to build is implemented, tested and running
 - CSV Export
 - PDF Export
 - Docker Support
-- Test suite (3208 tests, 98% coverage)
+- Test suite (3458 tests, 98% coverage)
 - Environment-based Configuration
 - Comprehensive Error Handling
 
@@ -404,7 +404,7 @@ pip-audit                                           # dependency vulnerability s
 
 Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency vulnerability scan (`pip-audit`, covering transitive dependencies) and the test suite on every push.
 
-**Current status:** 2775 / 3208 tests passing · **98%** total coverage (branch coverage enabled)
+**Current status:** 3458 tests passing, 1 skipped · **98%** total coverage (branch coverage enabled)
 
 | Module | Coverage |
 | --- | --- |
@@ -422,7 +422,7 @@ Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency v
 | `modules/reporter.py` | 96% |
 | `modules/threat_detector.py` | 99% |
 | `modules/rules/` | 90–100% |
-| `main.py` | 83% |
+| `main.py` | 80% |
 | `modules/app_layer/` | 93–100% |
 | `modules/atomic_write.py` | 87% |
 | `modules/capture_stream.py` | 100% |
@@ -439,7 +439,7 @@ Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency v
 | `modules/exporters/csv_exporter.py` | 94% |
 | `modules/parser.py` | 98% |
 | `modules/exporters/json_exporter.py` | 90% |
-| `modules/intel_findings.py` | 95% |
+| `modules/intel_findings.py` | 98% |
 | `modules/threat_intel.py` | 92% |
 
 The start-up and shutdown code in `main.py` (closed pipe, Ctrl+C, unusable log folder) is tested by running the program, which coverage does not see. The uncovered lines in `modules/threat_intel.py` are mostly provider-specific HTTP error branches. The remaining gaps in `parser.py` are the module-level `ImportError` fallbacks for optional Scapy TLS/HTTP layers, which cannot be exercised without breaking the Scapy install.
@@ -502,7 +502,7 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
 
   Known misses: Impacket `smbexec` (its service call does not travel over SMB), encrypted SMB3, web attacks over HTTPS, and attack text after the first 1,024 bytes of a request body or 8 KB of an address (the report counts such requests).
 - **What those 13 rules confuse or miss.** A busy mail server (60 servers in 4 minutes) triggers the spam rule, and a monitoring host that pings 40 machines triggers the ping rule. Management and backup servers look like lateral movement, and backups look like slow exfiltration; the findings say so. The normal captures contain no inbound connection from the internet to a private address, so the false alarm rate of the two exposed-service rules is unknown. Networks that use public addresses internally are not covered by those two. Slowloris over HTTPS or from many sources, reflection from fewer than 10 servers, P2P botnets on TCP or one fixed port, and ICMP tunnels with constant-size replies are missed.
-- **An independent audit found 35 defects in the 60-rule version**: missed attacks, false alarms and two reporting failures. 33 are fixed and covered by `tests/test_audit_regressions.py`. Not changed: a scan that lasts for an hour still gives one JSON/CSV finding per minute (the HTML and PDF reports merge them, and the risk score counts it once). The audit also lists attacks that remain out of reach: beacons with random timing, over UDP or inside one connection; tunnels split over many domains or kept slow; short or dictionary-based DGA names; a forged virtual-router MAC address.
+- **An independent audit found 35 defects in the 60-rule version**: missed attacks, false alarms and two reporting failures. 33 are fixed and covered by `tests/test_audit_regressions.py`. Not changed: a scan that lasts for an hour still gives one JSON/CSV finding per minute (the HTML and PDF reports merge them, and the risk score counts it once). The audit also lists attacks that remain out of reach: beacons with random timing, over UDP or inside one connection; tunnels kept slow; short or dictionary-based DGA names; a forged virtual-router MAC address.
 - **A second independent audit found 25 more defects**, all fixed and covered by `tests/test_audit2_*.py`: attacks split over TCP segments or IP fragments, sent out of order or hidden behind exemptions, false alarms on office and Windows domain traffic, and passwords leaking into evidence. What it left out of reach:
   - *Copied packets* (mirror ports) are removed by comparing IP headers. Copies taken on both sides of a NAT device differ and are still counted twice. IPv6 packets carry no ID, so identical packets really sent within 5 ms of each other can be taken for copies.
   - *Password guessing over SMB and IMAP* is counted by refused logins. It is invisible when the login is encrypted (IMAPS, Kerberos inside SMB) or the capture holds only the client's side. POP3 is still counted by connections.
@@ -515,10 +515,19 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
   - *DNS over TCP* is not read when the two length bytes travel in their own segment, and nothing in the report says so.
   - *A tunnel made of dictionary words* only appears as long names (LOW).
   - *Video-call-like traffic* (UDP, at most 8 Mbit/s, a quarter of the volume coming back) lowers exfiltration to LOW, which an attacker who controls the other end can imitate.
-  - *Shell and SQL disguises* that are not decoded: a quoted or escaped command letter (`c\at`, `'c'at`), `dig`/`host` callbacks, ``select`a` ``, `union values row(...)`, XML-RPC `system.multicall`.
+  - *Shell and SQL disguises* that are not decoded: a quoted command letter (`'c'at`), `dig`/`host` callbacks, ``select`a` ``, `union values row(...)`, XML-RPC `system.multicall`.
   - *Ransomware that renames a file first and writes it afterwards* under a new extension is not reported.
   - *Search text shaped exactly like a condition* (`2 and 2 = 4`) or a command (`` `ls` ``) is still reported.
   - *A few legitimate habits reach MEDIUM:* an application that opens a new MySQL connection per query, SSH automation, a monitor that polls FTP or RDP, a page with 35 missing images, a client that retries a closed port every two seconds, and a fast one-way QUIC download.
+- **A fifth independent audit found 33 defects** in version 1.6.0; the fixes are covered by `tests/test_audit5_*.py`. What it left as it is:
+  - *Exit code:* a capture that could only be read in part is marked as incomplete in every output, but the exit code stays 0. Code 1 means that an output or a rule failed.
+  - *Short database connections* (a new MySQL connection per query) still count as a login burst, MEDIUM. *Beacons* whose interval varies by 20% are not reported.
+  - *Reflection from 9 or fewer servers* appears only as a UDP flood.
+  - *Report folder:* `clean/` or `malicious/` repeats the folder of the capture, not the verdict. Reports get the default file permissions of the user.
+  - *An upload of any size over port 443 or 22* is MEDIUM at most, because volume alone cannot tell a backup from a theft.
+  - *A flood that repeats every packet exactly twice* cannot be told from a mirror port; the report states how many copies were removed.
+  - *Scans slower than 30 ports an hour*, and ransomware that uses `.gz` or `.part` without opening the documents for writing first, are not reported.
+  - *Request bodies compressed with Brotli or Zstandard* are not decoded; the report counts them as not fully read.
 - **Compressed captures** may expand to 100 times their size (at least 100 MB); reading stops there and the report says so.
 - **Cleartext logins are recognised step by step.** An SMTP login sent in one packet with its password, an FTP command typed one byte at a time and a Telnet prompt split over two packets are not reported.
 - **Slowloris can be made to look idle.** An attacker who first completes a request and then holds half of the next one, or who sends one byte at a time without the PSH flag, is reported as LOW instead of MEDIUM.
@@ -584,17 +593,17 @@ These 22 rules found nothing in the labelled captures, because no capture contai
 
 Parsing streams the file (`RawPcapReader`, never `rdpcap`), but the resulting `PacketInfo` objects are all held in memory, because the detection rules need to see the whole capture.
 
-Measured on two real captures of 440k packets: roughly **420 bytes per packet**, detection included (the process itself starts at about 100 MB). So roughly:
+Measured on two real captures of 440k packets: roughly **420 bytes per packet**, detection included; a botnet capture of 793k packets needed about 510 (the process itself starts at about 100 MB). So roughly:
 
 | Capture | Approx. memory |
 | --- | --- |
-| 300k packets | ~130 MB |
-| 1M packets | ~420 MB |
-| 10M packets | ~4.2 GB |
+| 300k packets | ~130–150 MB |
+| 1M packets | ~420–510 MB |
+| 10M packets | ~4.2–5.1 GB |
 
 Memory scales with *packet count*, not file size — a capture of small packets holds far more packets per MB. The spread is wide enough that a single number would mislead: a 1.3 GB capture of 5.7 KB packets measured **269 MB** peak RSS with all four output formats (0.21× the file size, 7 seconds), while the same 1.3 GB made of minimum-size 64-byte packets would need roughly 5× the file size. Captures above 500 MB therefore log a warning giving that *range*, not one figure. The analysis is **not** refused, since refusing to process a large piece of evidence would be unacceptable in a forensic tool.
 
-The planned fix is chunked processing: every detection rule has a bounded time window (the largest is exfiltration's 300s), so the capture can be split into time slices with an overlap of at least that window, with findings deduplicated across the overlap. This is deferred rather than rushed — getting the overlap or deduplication wrong would produce *silent false negatives*, which is the worst possible failure mode for a forensic tool.
+The planned fix is chunked processing: every detection rule has a bounded time window (5 minutes or less for most, one hour for slow port scans, name poisoning and rogue DHCP, six hours for slow exfiltration), so the capture can be split into time slices with an overlap of at least that window, with findings deduplicated across the overlap. This is deferred rather than rushed — getting the overlap or deduplication wrong would produce *silent false negatives*, which is the worst possible failure mode for a forensic tool.
 
 ---
 
