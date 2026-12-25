@@ -164,3 +164,13 @@ def test_stratum_to_an_unknown_pool_blames_the_miner(from_miner):
     assert (finding.evidence["sampled_hosts"], finding.evidence["sampled_ports"]) == ([POOL], [9999])
     assert finding.evidence["last_seen_epoch"] == T0 + 2
     assert _findings([_packet(0, *ends, app=message, epoch_time=0.0)]) == []
+
+
+def test_unencrypted_pool_website_is_not_mining():
+    [finding] = _findings([_query(), _answer(), *_connection(port=80)])
+    assert finding.severity is ThreatSeverity.LOW
+
+
+def test_last_seen_is_the_latest_trace_whatever_the_order():
+    [finding] = _findings([_query(50), _query(3), _query(20)])
+    assert (finding.evidence["first_seen_epoch"], finding.evidence["last_seen_epoch"]) == (T0 + 3, T0 + 50)

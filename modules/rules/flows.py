@@ -16,7 +16,12 @@ from itertools import pairwise
 
 import config
 from modules.models import PacketInfo
-from modules.rules.connections import ConnectionKey, connection_key, is_initial_syn
+from modules.rules.connections import (
+    ConnectionKey,
+    collect_tcp_receivers,
+    connection_key,
+    is_initial_syn,
+)
 
 
 @dataclass(slots=True)
@@ -37,7 +42,7 @@ class Flow:
     # False ise kayıt bağlantının ortasında başlamıştır; `first_seen` o zaman
     # bağlantının değil kaydın başlangıcını gösterir. UDP'de hep False'tur.
     saw_start: bool = False
-    # SYN'e SYN-ACK ile yanıt verildi mi?
+    # SYN'e SYN-ACK ile yanıt verildi mi? Tek yönlü kayıtta istemcinin sürdürmesinden çıkarılır.
     established: bool = False
     # FIN ya da RST görüldü mü?
     closed: bool = False
@@ -50,6 +55,23 @@ class Flow:
     def epoch_time(self) -> float:
         """Kayan pencere yardımcıları (`windows.py`) olayın zamanını bu adla okur."""
         return self.first_seen
+
+    @property
+    def key(self) -> ConnectionKey:
+        """`connection_key` ile aynı, yönden bağımsız kimlik."""
+        source, target = (self.src_ip, self.src_port), (self.dst_ip, self.dst_port)
+        return (source, target) if source <= target else (target, source)
+
+    @property
+    def served(self) -> bool:
+        """Kurulup karşılıklı kullanılmış bağlantı mı?
+
+        Tarama ve sel bağlantıları kurulsa bile sunucu SYN-ACK'ten başka paket
+        göndermez; gerçek oturumda iki taraf da el sıkışmadan sonra konuşur.
+        Yanıtı görünmeyen bağlantı burada sayılmaz: sahte SYN'in ardından sahte
+        ACK de gönderen sel, tek yönlü kayda benzer ve gizlenirdi.
+        """
+        return self.established and self.sent_packets >= 3 and self.received_packets >= 2
 
     @property
     def duration(self) -> float:
@@ -103,6 +125,8 @@ def build_flows(packets: list[PacketInfo]) -> list[Flow]:
     """
     flows: list[Flow] = []
     current: dict[tuple[str, ConnectionKey], Flow] = {}
+    # İstemcinin SYN dışındaki paketleri; yanıtı hiç yakalanmayan akışlarda gerekir.
+    follow_ups: dict[int, int] = {}
 
     for packet in _in_time_order(packets):
         if (
@@ -120,10 +144,16 @@ def build_flows(packets: list[PacketInfo]) -> list[Flow]:
             flow = current[key] = _open_flow(packet, flags)
             flows.append(flow)
 
+        elif not flow.saw_start and not flow.sent_packets and flow.received_packets and is_initial_syn(packet):
+            # Aynı zaman damgalı SYN ile SYN-ACK dosyaya ters sırada yazılmış.
+            flow.saw_start = flow.established = True
+
         flow.last_seen = packet.epoch_time
         if (packet.src_ip, packet.src_port) == (flow.src_ip, flow.src_port):
             flow.sent_packets += 1
             flow.sent_bytes += packet.length
+            if flow.saw_start and "S" not in flags and "R" not in flags:
+                follow_ups[id(flow)] = follow_ups.get(id(flow), 0) + 1
         else:
             flow.received_packets += 1
             flow.received_bytes += packet.length
@@ -132,4 +162,9 @@ def build_flows(packets: list[PacketInfo]) -> list[Flow]:
         if "F" in flags or "R" in flags:
             flow.closed = True
 
+    silent = [f for f in flows if f.saw_start and not f.received_packets and follow_ups.get(id(f), 0) >= 2]
+    if silent:
+        heard = collect_tcp_receivers(packets)
+        for flow in silent:
+            flow.established = flow.src_ip not in heard
     return flows

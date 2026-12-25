@@ -108,6 +108,19 @@ UDP_FLOOD_PACKET_THRESHOLD: int = 1000
 # QUIC indirmesinde onaylar seyrektir (kabaca 10 pakette 1); oran bunun
 # belirgin biçimde altında tutulur ki hızlı bir indirme flood sayılmasın.
 UDP_FLOOD_MAX_REPLY_RATIO: float = 0.02
+# Syslog, SNMP trap, NetFlow/sFlow/IPFIX: tasarım gereği yanıtsız toplama portları.
+UDP_ONE_WAY_PORTS: tuple[int, ...] = (162, 514, 2055, 4739, 6343, 9995, 9996)
+# Tek akıştan (RTP, kamera) ya da yalnız bu portlara gelen trafik bu sayıya kadar LOW kalır.
+UDP_ONE_WAY_PACKET_LIMIT: int = 5000
+
+# Sahte kaynaklı sel, her kaynak (ICMP) ya da her port (SYN) ayrı ayrı sayılınca eşiğe
+# ulaşmaz. Hedef başına toplam sayım en az bu kadar farklı kaynak görürse yapılır; daha az
+# kaynakla çok porta giden SYN zaten port taramasıdır.
+SPOOFED_FLOOD_MIN_SOURCES: int = 50
+
+# traceroute her sondada UDP hedef portunu bir artırır; bu aralık port taraması sayılmaz.
+TRACEROUTE_UDP_FIRST_PORT: int = 33434
+TRACEROUTE_UDP_LAST_PORT: int = 33534
 
 # --------------------------------------------------------------------
 # Akışlar (rules/flows.py)
@@ -125,7 +138,7 @@ FLOW_UDP_IDLE_SECONDS: int = 60
 LOGIN_BURST_TIME_WINDOW_SECONDS: int = 300
 LOGIN_BURST_CONNECTION_THRESHOLD: int = 20
 # FTP, SSH, Telnet, MSSQL, MySQL, RDP, VNC
-LOGIN_BURST_PORTS: tuple[int, ...] = (21, 22, 23, 1433, 3306, 3389, 5900)
+LOGIN_BURST_PORTS: tuple[int, ...] = (21, 22, 23, 110, 143, 445, 1433, 2222, 3306, 3389, 5900, 22222)
 
 # --------------------------------------------------------------------
 # Threat Detection: Düzenli aralıklı bağlantı (beaconing)
@@ -338,6 +351,10 @@ DNS_SPOOF_WRONG_ID_THRESHOLD: int = 20
 # süreyle artmaz; pencere bu yüzden uzun, sakin ağdaki seyrek sorular da toplanır.
 NAME_POISON_TIME_WINDOW_SECONDS: int = 3600
 NAME_POISON_NAME_THRESHOLD: int = 4
+# mDNS'te bir sunucunun birkaç takma adı olabilir; eşik bu yüzden daha yüksektir.
+NAME_POISON_MDNS_NAME_THRESHOLD: int = 15
+# Tek ada (wpad) yanıt vererek vekil ayarını ele geçiren araç için kurban sayısı.
+NAME_POISON_WPAD_VICTIMS: int = 3
 
 # --------------------------------------------------------------------
 # Threat Detection: ARP sahteciliği
@@ -347,6 +364,10 @@ NAME_POISON_NAME_THRESHOLD: int = 4
 ARP_SPOOF_IDLE_SECONDS: int = 300
 # Yedek sunucunun devreye girip geri çekilmesi 2 değişimdir; 3 gidip gelmedir.
 ARP_SPOOF_MIN_CHANGES: int = 3
+# Kimsenin sormadığı, tek makineye gönderilen ARP yanıtı. arpspoof bunu 1-2 saniyede bir
+# yineler; meşru cihaz kendini duyuracaksa genel duyuru (gratuitous) yapar.
+ARP_SPOOF_MIN_UNSOLICITED: int = 10
+ARP_REQUEST_ANSWER_SECONDS: int = 5
 
 # --------------------------------------------------------------------
 # Threat Detection: Sahte IPv6 yönlendirici duyurusu
@@ -542,6 +563,15 @@ DNS_TUNNEL_QUERY_COUNT_THRESHOLD: int = 30
 # Alt alan adı bu uzunluktaysa veri taşıyor olabilir. Olağan alt alanlar
 # ("www", "api", RBL sorgusundaki ters IP) bunun altında kalır.
 DNS_TUNNEL_MIN_SUBDOMAIN_LENGTH: int = 20
+# Bu uzunlukta kesintisiz bir parça (nokta ve tire arası) kodlanmış veri sayılır. EC2 adları
+# ("ec2-52-1-2-3"), IPv6 kara liste sorguları ve okunur sunucu adları kısa parçalardan oluşur.
+DNS_TUNNEL_MIN_CHUNK_LENGTH: int = 16
+# Alt adlarını yalnız sağlayıcının yönettiği alanlar: saldırgan burada yetkili sunucu
+# kuramaz, dolayısıyla veri alamaz.
+DNS_TUNNEL_PROVIDER_DOMAINS: tuple[str, ...] = (
+    "akadns.net", "akamaiedge.net", "akamaihd.net", "amazonaws.com", "cloudfront.net", "edgekey.net",
+    "edgesuite.net", "fbcdn.net", "googleusercontent.com", "googlevideo.com", "gvt1.com", "spamhaus.org",
+)
 DNS_TUNNEL_SUSPICIOUS_QTYPES: tuple[str, ...] = ("TXT", "NULL", "CNAME")
 
 # Çok parçalı public suffix'ler ("com.tr", "co.uk"). Tam bir Public Suffix
@@ -697,7 +727,11 @@ TIMELINE_TABLE_MAX_ROWS = 40
 # Zaman grafiğindeki azami nokta sayısı; daha uzun capture'larda dilim genişler.
 TIMELINE_CHART_MAX_POINTS = 600
 
-SUPPORTED_EXTENSIONS = (".pcap", ".pcapng")
+SUPPORTED_EXTENSIONS = (".pcap", ".pcapng", ".cap")
+
+# Kırpılmış (tcpdump -s 64) paketlerin payı bunu aşınca rapora not düşülür. Yükü okuyan
+# kurallar o paketlerde susar; tek tük kırpılmış paket (büyük boşaltma çerçevesi) sıradandır.
+SNAPPED_PACKET_NOTE_RATIO: float = 0.05
 
 # --------------------------------------------------------------------
 # Büyük capture uyarı eşiği
@@ -801,6 +835,11 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "UDP_FLOOD_PACKET_THRESHOLD": "UDP flood: paket sayısı",
     "UDP_FLOOD_TIME_WINDOW_SECONDS": "UDP flood: zaman penceresi (sn)",
     "UDP_FLOOD_MAX_REPLY_RATIO": "UDP flood: en yüksek yanıt oranı",
+    "TRACEROUTE_UDP_FIRST_PORT": "Port taraması: traceroute aralığının başı (UDP)",
+    "TRACEROUTE_UDP_LAST_PORT": "Port taraması: traceroute aralığının sonu (UDP)",
+    "UDP_ONE_WAY_PORTS": "UDP flood: yanıtsız olması olağan portlar",
+    "UDP_ONE_WAY_PACKET_LIMIT": "UDP flood: tek yönlü akışta LOW sınırı (paket)",
+    "SPOOFED_FLOOD_MIN_SOURCES": "Sahte kaynaklı sel: en az kaynak sayısı",
     "ICMP_FLOOD_TIME_WINDOW_SECONDS": "ICMP flood: zaman penceresi (sn)",
     "FLOW_TCP_IDLE_SECONDS": "Akış: TCP sessizlik süresi (sn)",
     "FLOW_UDP_IDLE_SECONDS": "Akış: UDP sessizlik süresi (sn)",
@@ -862,6 +901,8 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "DNS_TUNNEL_QUERY_COUNT_THRESHOLD": "DNS tüneli: sorgu sayısı",
     "DNS_TUNNEL_TIME_WINDOW_SECONDS": "DNS tüneli: zaman penceresi (sn)",
     "DNS_TUNNEL_MIN_SUBDOMAIN_LENGTH": "DNS tüneli: en kısa alt alan adı (karakter)",
+    "DNS_TUNNEL_MIN_CHUNK_LENGTH": "DNS tüneli: en kısa kodlanmış parça (karakter)",
+    "DNS_TUNNEL_PROVIDER_DOMAINS": "DNS tüneli: sayılmayan sağlayıcı alanları",
     "DNS_TUNNEL_SUSPICIOUS_QTYPES": "DNS tüneli: şüpheli kayıt tipleri",
     "DNS_TUNNEL_MULTI_LABEL_SUFFIXES": "DNS tüneli: çok parçalı alan adı sonekleri",
     "LONG_DOMAIN_LENGTH": "Uzun alan adı: karakter sayısı",
@@ -890,9 +931,13 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "DNS_SPOOF_HIGH_CONFLICT_COUNT": "Sahte DNS yanıtı: HIGH önem için iç adrese yönlendirilen sorgu sayısı",
     "DNS_SPOOF_GUESS_WINDOW_SECONDS": "DNS numara tahmini: zaman penceresi (sn)",
     "DNS_SPOOF_WRONG_ID_THRESHOLD": "DNS numara tahmini: farklı yanlış numara sayısı",
+    "NAME_POISON_MDNS_NAME_THRESHOLD": "Ad zehirleme: üstlenilen farklı mDNS adı sayısı",
+    "NAME_POISON_WPAD_VICTIMS": "Ad zehirleme: wpad yanıtı alan makine sayısı",
     "NAME_POISON_NAME_THRESHOLD": "Ad zehirleme: üstlenilen farklı ad sayısı",
     "NAME_POISON_TIME_WINDOW_SECONDS": "Ad zehirleme: zaman penceresi (sn)",
     "ARP_SPOOF_IDLE_SECONDS": "ARP sahteciliği: olayları ayıran sessizlik (sn)",
+    "ARP_SPOOF_MIN_UNSOLICITED": "ARP sahteciliği: en az sorulmadan gönderilen yanıt",
+    "ARP_REQUEST_ANSWER_SECONDS": "ARP sahteciliği: sorunun yanıtı bekleme süresi (sn)",
     "ARP_SPOOF_MIN_CHANGES": "ARP sahteciliği: en az MAC değişimi",
     "RA_OVERLAP_SECONDS": "Yönlendirici duyurusu: birlikte etkin sayılma süresi (sn)",
     "RA_FLOOD_THRESHOLD": "Yönlendirici duyurusu seli: farklı kimlik sayısı",

@@ -200,7 +200,7 @@ def test_long_or_open_ssh_sessions_are_silent():
     assert _bursts(_ssh(SSH_LIMIT * 2, closed=False)) == []
 
 
-@pytest.mark.parametrize("port", [port for port in config.LOGIN_BURST_PORTS if port != 22])
+@pytest.mark.parametrize("port", [port for port in config.LOGIN_BURST_PORTS if port not in (22, 2222, 22222)])
 def test_low_threshold_is_only_for_ssh(port):
     assert _bursts(_ssh(SSH_LIMIT * 2, dport=port)) == []
 

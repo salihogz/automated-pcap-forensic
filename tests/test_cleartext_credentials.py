@@ -140,3 +140,8 @@ def test_ipv6():
     [finding] = _findings([_ask(0, FORM, src="2a00:1450:1::5", dst="2a00:1450:2::1")])
 
     assert (finding.source, finding.destination) == ("2a00:1450:1::5", "2a00:1450:2::1")
+
+
+def test_text_names_the_single_server():
+    [finding] = _findings([_ask(0, FORM)])
+    assert f"{SERVER} adresindeki web servisine (port 80)" in finding.description

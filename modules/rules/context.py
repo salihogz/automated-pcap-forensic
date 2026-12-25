@@ -45,6 +45,11 @@ class DetectionContext:
         return build_flows(self.packets)
 
     @cached_property
+    def served_connections(self) -> set[ConnectionKey]:
+        """Kurulup iki tarafça kullanılmış TCP bağlantıları (bkz. `Flow.served`)."""
+        return {flow.key for flow in self.flows if flow.protocol == "TCP" and flow.served}
+
+    @cached_property
     def resolved_names(self) -> dict[str, set[str]]:
         """IP -> DNS yanıtlarında o IP'ye çözülen bütün adlar (küçük harf)."""
         names: dict[str, set[str]] = defaultdict(set)

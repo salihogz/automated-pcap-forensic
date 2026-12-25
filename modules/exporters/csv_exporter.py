@@ -25,6 +25,7 @@ gruplanmış veri bunu imkânsız kılar.
 import csv
 import json
 import logging
+import re
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -107,6 +108,9 @@ _FORMULA_TRIGGER_PREFIXES: Final[tuple[str, ...]] = ("=", "+", "-", "@", "\t", "
 # Tek tırnak öneki elektronik tablolarda "bunu metin olarak ele al" anlamına
 # gelir ve hücre görüntülenirken gösterilmez. Değer SİLİNMEZ, yalnızca
 # etkisizleştirilir; adli çıktıda kanıtın kaybolmaması bundan daha önemlidir.
+# Sekme ve satır sonu hücrenin kendi içeriği olabilir, tırnaklama onları korur.
+_CONTROL_CHARACTERS: Final = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
 _FORMULA_ESCAPE_PREFIX: Final[str] = "'"
 
 
@@ -117,7 +121,11 @@ def _defuse_formula(value: Any) -> Any:
     olarak yazılmaz ve negatif bir sayının başındaki "-" işaretini kaçırmak
     veriyi bozardı (-5 sayısı "'-5" metnine dönüşürdü).
     """
-    if not isinstance(value, str) or not value.startswith(_FORMULA_TRIGGER_PREFIXES):
+    if not isinstance(value, str):
+        return value
+    # Uçbirimde açılan CSV'de ESC/BEL ekranı değiştirebilir; DNS adı bunları saldırgandan taşır.
+    value = _CONTROL_CHARACTERS.sub(lambda match: f"\\x{ord(match.group()):02x}", value)
+    if not value.startswith(_FORMULA_TRIGGER_PREFIXES):
         return value
     return _FORMULA_ESCAPE_PREFIX + value
 

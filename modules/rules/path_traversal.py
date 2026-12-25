@@ -9,6 +9,7 @@ from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.web_requests import (
     BODY,
+    HEADER,
     PATH,
     USER_AGENT,
     RequestValue,
@@ -75,7 +76,7 @@ def _inspect(request: WebRequest) -> WebHit | None:
         return make_hit(request, RequestValue(PATH, "", target), match.start(), "Geçersiz UTF-8 ile dizin atlama")
     weak = None
     for value in request.values:
-        if value.location == USER_AGENT:
+        if value.location in (USER_AGENT, HEADER):
             continue
         hit = _inspect_value(request, value)
         if hit is None and value.location == PATH and (match := _PROBED_PATH.search(value.text)) is not None:

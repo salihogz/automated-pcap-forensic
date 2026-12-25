@@ -239,7 +239,7 @@ def test_long_domain_evidence_points_at_the_first_query():
     assert finding.evidence["domains"] == [
         {"domain": long_name, "length": limit + 1, "src_ip": "192.168.1.5", "timestamp": T0 + 3}
     ]
-    assert (finding.source, finding.timestamp) == ("VARIOUS", T0 + 3)
+    assert (finding.source, finding.timestamp) == ("192.168.1.5", T0 + 3)
 
 
 def test_dga_evidence_points_at_the_first_query():
@@ -251,7 +251,7 @@ def test_dga_evidence_points_at_the_first_query():
     assert finding.evidence["domains"] == [
         {"domain": name, "label": "x3k9q7z2m5w8t4", "entropy": 3.81, "src_ip": "192.168.1.5", "timestamp": T0 + 3}
     ]
-    assert (finding.source, finding.timestamp) == ("VARIOUS", T0 + 3)
+    assert (finding.source, finding.timestamp) == ("192.168.1.5", T0 + 3)
 
 
 @pytest.mark.parametrize(

@@ -2,8 +2,8 @@
 """
 Web saldırısı kurallarının ortak zemini: HTTP istekleri, yanıt kodları ve çözülmüş alan değerleri.
 
-Yalnız şifresiz HTTP görünür ve bir isteğin yalnız İLK paketi okunmuştur: gövdeyi
-başlıklardan ayrı pakette gönderen istemcide gövde boştur.
+Yalnız şifresiz HTTP görünür. Bölünmüş isteğin gövdesi birleştirilmiştir, ama yalnız ilk
+1024 baytı okunur.
 """
 import re
 from collections import Counter, defaultdict
@@ -13,13 +13,14 @@ from typing import Any, Final
 from urllib.parse import unquote
 
 import config
-from modules.app_layer.http import HttpMessage, escape_text
+from modules.app_layer.http import HttpMessage, escape_text, mask_secrets
 from modules.rules.http_common import HttpExchange
 
 PATH: Final[str] = "yol"
 QUERY: Final[str] = "sorgu"
 BODY: Final[str] = "gövde"
 USER_AGENT: Final[str] = "istemci kimliği"
+HEADER: Final[str] = "başlık"
 
 # İkiden çok kodlama katmanı meşru trafikte de saldırıda da nadirdir; sınır olmazsa
 # iç içe kodlanmış bir metin çözücüyü boşuna döndürür.
@@ -131,6 +132,7 @@ def _read_values(message: HttpMessage) -> tuple[RequestValue, ...]:
         values += _body_values(message.body_start)
     if message.user_agent:
         values.append(RequestValue(USER_AGENT, "", message.user_agent))
+    values += (RequestValue(HEADER, name, decode_url(value)) for name, value in message.suspect_headers)
     return tuple(values)
 
 
@@ -159,9 +161,13 @@ def make_hit(
     request: WebRequest, value: RequestValue, position: int, technique: str, *, weak: bool = False
 ) -> WebHit:
     """Bulunan izin çevresinden kısa, güvenle gösterilebilir bir örnek alır."""
+    # Çözme parolayı ve denetim karakterlerini açığa çıkarabilir; örnek yeniden maskelenir ve
+    # kaçışlanır. Maske BÜTÜN metne uygulanır: örnek komutun ortasından başlarsa parola tanınmaz.
+    text = mask_secrets(value.text)
+    if text != value.text:
+        position = min(position, len(mask_secrets(value.text[:position])))
     start = max(0, position - _EXCERPT_BEFORE)
-    # Çözme yeni denetim karakterleri doğurabilir; örnek yeniden kaçışlanır.
-    excerpt = escape_text(value.text[start:start + _EXCERPT_LENGTH])[:_EXCERPT_LENGTH]
+    excerpt = escape_text(text[start:start + _EXCERPT_LENGTH])[:_EXCERPT_LENGTH]
     path = (request.message.target or "").partition("?")[0][:_MAX_SAMPLE_PATH]
     return WebHit(request, technique, f"{request.message.method} {path} [{value.location}] {excerpt}", weak)
 

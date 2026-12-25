@@ -243,7 +243,9 @@ class Reporter:
                 failed_rule_notes=describe_failed_rules(details),
                 intel_coverage_notes=describe_intel_coverage(details),
                 settings_rows=describe_settings(details),
-                risk_level_text=format_risk_level(risk_summary.risk_level, details),
+                risk_level_text=format_risk_level(
+                    risk_summary.risk_level, details, statistics.get("capture_notes", ())
+                ),
             )
         except UndefinedError as exc:
             logger.error("Şablonda tanımlanmamış değişken hatası (UndefinedError): %s", exc)

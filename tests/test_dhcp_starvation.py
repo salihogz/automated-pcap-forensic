@@ -126,3 +126,10 @@ def test_two_waves_are_two_findings():
 
 def test_packets_without_time_are_ignored():
     assert _findings([*_wave(THRESHOLD - 1), _packet(mac=_mac(9999), epoch_time=0.0)]) == []
+
+
+def test_only_offers_count_as_offered_addresses():
+    """Onay (ACK) aynı adresi ikinci kez bildirir; adressiz teklif ise adres vermez."""
+    answers = [_packet(1, _mac(0), "ACK", SERVER, your_ip="192.168.1.50"), _packet(1, _mac(1), "OFFER", SERVER)]
+    [finding] = _findings([*_wave(), *answers])
+    assert finding.evidence["offered_address_count"] == 0

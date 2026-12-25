@@ -2,7 +2,8 @@
 """
 Automated PCAP Forensic Analysis Tool - HTTP/1.x okuma.
 
-Bir TCP yükü istek ya da yanıtla başlıyorsa alanlarını çıkarır. Port şartı yok:
+Bir TCP yükü istek ya da yanıtla başlıyorsa alanlarını çıkarır; birden çok parçaya bölünmüş
+mesajı `http_streams` birleştirip buraya verir. Port şartı yok:
 zararlı yazılım HTTP'yi çoğu zaman 80 dışındaki portlarda konuşur.
 
 Girdi saldırganın denetimindedir. Hiçbir bayt dizisi istisna fırlatmaz, bütün
@@ -15,12 +16,12 @@ maskelenemez, bu yüzden alan adı listesi bilerek geniştir.
 """
 import re
 from dataclasses import dataclass
-from urllib.parse import unquote
+from urllib.parse import unquote, unquote_to_bytes
 
 # Yaygın sunucular 8-16 KB'tan uzun başlığı reddeder; gerisi HTTP değil, tuzaktır.
-_MAX_HEAD = 16_384
+MAX_HEAD = 16_384
 _MAX_TARGET = 2048
-_MAX_BODY = 1024
+MAX_BODY = 1024
 # DNS adı en çok 253 karakterdir; port için pay bırakıldı.
 _MAX_HOST = 262
 # Gerçek tarayıcılar 300'ün altında; Shellshock/Log4j denemeleri de buraya sığar.
@@ -46,6 +47,15 @@ _STORED_HEADERS = frozenset({
 })
 # Cookie burada yok: neredeyse her istekte var, "açıkta parola" anlamına gelmez.
 # Değeri yine de saklanmaz.
+# Saldırı yükü taşıyabilen diğer başlıkların DEĞERİ yalnız bu izlerden biri varsa saklanır:
+# çerez ve özel başlıklar oturum anahtarı taşır, rapora girmemelidir.
+_ATTACK_HINT = re.compile(
+    rb"""\$\{|%24%7b|/\*|\(\)\s*\{|\b(?:union|select|sleep|benchmark|waitfor|extractvalue|updatexml)\b"""
+    rb"""|(?:['"\d)]|%27|%22)(?:[\s)+]|%20){0,16}+(?:and|or|xor|order|;|%3b|\|\|)(?:[\s+(]|%20)|['"][\s);]{0,16}+--""",
+    re.IGNORECASE,
+)
+_MAX_SUSPECT_HEADERS = 8
+_MAX_SUSPECT_VALUE = 512
 _CREDENTIAL_HEADERS = frozenset({b"authorization", b"proxy-authorization"})
 _EXTENDED_FILENAME = re.compile(r"(?<![\w*-])filename\*\s*=\s*\"?([\w-]*)'[^']*'([^;\"]+)", re.IGNORECASE)
 _FILENAME = re.compile(r'(?<![\w*-])filename\s*=\s*(?:"((?:[^"\\]|\\.)*+)|([^;"]+))', re.IGNORECASE)
@@ -92,6 +102,21 @@ _SUSPICIOUS = re.compile(
 )
 _MASK = "***"
 
+# Adı parola alanına benzemeyen gizli değerler: adres içindeki oturum anahtarı, tek kullanımlık
+# bağlantı, komut satırındaki parola ve ad/değer nitelikleri ayrı yazılmış XML.
+_SPACE = r"(?:\s|\+|%(?:25)*20)"
+_SECRETS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
+    r"[;?&]\w{0,16}sess(?:ion)?_?id=([^&?\#;/\s]+)",
+    r"/(?:[\w-]{0,24}(?:reset|recover|verify|activat|confirm|invit|magic|unsubscribe)[\w-]{0,24})"
+    r"/((?=[A-Za-z_-]*\d)[\w.~-]{8,})",
+    r"\b(?:mysql\w*|mariadb|sshpass)\b[^|;&]{0,120}?" + _SPACE + r"-p([^\s'\"|;&%+]+)",
+    r"\b(?:curl|wget)\b[^|;&]{0,200}?" + _SPACE + r"(?:-u|--user)(?:" + _SPACE + r"|=)*"
+    r"[^\s:|;&%+]{1,64}:([^\s'\"|;&%+]+)",
+    r"""name=["'][^"'<>]{0,64}?""" + _KEY + r"""[^"'<>]{0,64}["'][^<>]{0,64}?value=["']([^"'<>]+)""",
+))
+_SECRET_HINTS = ("sess", "reset", "recover", "verify", "activat", "confirm", "invit", "magic", "unsubscribe",
+                 " -", "+-", "20-", "value=")
+
 
 @dataclass(frozen=True, slots=True)
 class HttpMessage:
@@ -111,6 +136,8 @@ class HttpMessage:
     disposition_filename: str | None = None
     has_credentials: bool = False
     masked_value_suspicious: bool = False
+    # Saldırı izi taşıyan diğer başlıklar (ad, değer): Cookie, Referer, X-Forwarded-For...
+    suspect_headers: tuple[tuple[str, str], ...] = ()
 
 
 def escape_text(text: str) -> str:
@@ -173,6 +200,9 @@ class _Masker:
         if "://" in text:
             text = _USERINFO.sub(self._hide_group, text)
         lowered = text.lower()
+        if any(hint in lowered for hint in _SECRET_HINTS):
+            for pattern in _SECRETS:
+                text = pattern.sub(self._hide_group, text)
         if not any(hint in lowered for hint in _KEY_HINTS):
             return text
         if text.startswith("--"):
@@ -187,6 +217,56 @@ class _Masker:
             position = end
         parts.append(text[position:])
         return "".join(parts)
+
+
+def mask_secrets(text: str) -> str:
+    """Çözülmüş metindeki gizli değerleri siler; kodlama açılınca okuyucunun göremediği parola çıkabilir."""
+    return _Masker().mask(text)
+
+
+def _read_suspect_headers(head: bytes) -> tuple[tuple[str, str], ...]:
+    """Saldırı izi taşıyan başlıklar. Çerezin yalnız izi taşıyan parçası alınır."""
+    found = []
+    for line in head.split(b"\n")[1:]:
+        name, _, value = line.partition(b":")
+        name = name.strip().lower()
+        if name in _STORED_HEADERS or name in _CREDENTIAL_HEADERS:
+            continue
+        # Sorguyu bölen `;` çerez ayracıdır; değer ancak ardından yeni bir `ad=` geliyorsa biter.
+        parts = re.split(rb";\s*(?=[\w.-]{1,64}=)", value) if name == b"cookie" else [value]
+        for part in parts:
+            # Kodlanmış boşluk ("%20union") sözcük sınırını gizler; çözülmüş hali de aranır.
+            if _ATTACK_HINT.search(part) is None and (
+                b"%" not in part or _ATTACK_HINT.search(unquote_to_bytes(part)) is None
+            ):
+                continue
+            text = part.strip()[:_MAX_SUSPECT_VALUE].decode("utf-8", "backslashreplace")
+            found.append((decode_text(name, 64), escape_text(mask_secrets(text))[:_MAX_SUSPECT_VALUE]))
+            if len(found) >= _MAX_SUSPECT_HEADERS:
+                return tuple(found)
+    return tuple(found)
+
+
+def body_shortfall(payload: bytes | bytearray) -> int:
+    """Mesajın kurallara gereken kısmı için daha kaç bayt gerekiyor? 0 ya da eksi: yeterli.
+
+    Başlık bitmediyse uzunluk bilinemez, en az bir bayt istenir.
+    """
+    boundary = _HEAD_END.search(payload, 0, MAX_HEAD)
+    if boundary is None:
+        return 1 if len(payload) < MAX_HEAD else 0
+    headers, _ = _read_headers(bytes(payload[:boundary.start()]), complete=True)
+    is_response = payload.startswith(b"HTTP/")
+    if is_response and payload[9:12] in (b"204", b"304"):
+        return 0
+    have = len(payload) - boundary.end()
+    wanted = _MAGIC_LENGTH if is_response else MAX_BODY
+    if b"chunked" in headers.get(b"transfer-encoding", b"").lower():
+        return 0 if payload.endswith(b"0\r\n\r\n") else wanted + 16 - have
+    length = headers.get(b"content-length", b"")
+    if not length.isdigit() or len(length) > _MAX_LENGTH_DIGITS:
+        return wanted - have if is_response and not length and have == 0 and payload[9:10] == b"2" else 0
+    return min(int(length), wanted) - have
 
 
 def _read_headers(head: bytes, complete: bool) -> tuple[dict[bytes, bytes], bool]:
@@ -211,7 +291,7 @@ def _read_filename(raw: bytes | None) -> str | None:
     if raw is None:
         return None
     # Uzun bir parametre dosya adını sınırın dışına itebilir; ad için pay bırakıldı.
-    text = raw[:_MAX_BODY].decode("utf-8", "backslashreplace")
+    text = raw[:MAX_BODY].decode("utf-8", "backslashreplace")
     if match := _EXTENDED_FILENAME.search(text):
         try:
             name = unquote(match.group(2).strip(), encoding=match.group(1) or "utf-8", errors="backslashreplace")
@@ -229,8 +309,8 @@ def _read_request_line(payload: bytes) -> tuple[bytes, bytes] | None:
     match = _REQUEST_START.match(payload)
     if match is None:
         return None
-    line_end = payload.find(b"\n", match.end(), _MAX_HEAD)
-    line = payload[match.end():line_end if line_end >= 0 else _MAX_HEAD]
+    line_end = payload.find(b"\n", match.end(), MAX_HEAD)
+    line = payload[match.end():line_end if line_end >= 0 else MAX_HEAD]
     # Sürüm sondan aranır: saldırı araçları hedefte kodlanmamış boşluk bırakır.
     version = _REQUEST_VERSION.search(line, max(0, len(line) - 32))
     if version is not None:
@@ -252,10 +332,10 @@ def read_http(payload: bytes) -> HttpMessage | None:
     if response is None and request is None:
         return None
 
-    boundary = _HEAD_END.search(payload, 0, _MAX_HEAD)
-    head = payload[:boundary.start() if boundary else _MAX_HEAD]
+    boundary = _HEAD_END.search(payload, 0, MAX_HEAD)
+    head = payload[:boundary.start() if boundary else MAX_HEAD]
     headers, has_credentials = _read_headers(head, complete=boundary is not None)
-    body = payload[boundary.end():boundary.end() + _MAX_BODY + _MAX_TARGET] if boundary else b""
+    body = payload[boundary.end():boundary.end() + MAX_BODY + _MAX_TARGET] if boundary else b""
     if b"chunked" in headers.get(b"transfer-encoding", b"").lower() and (chunk := _CHUNK_SIZE.match(body)):
         body = body[chunk.end():]  # yoksa dosya imzası yerine parça uzunluğu okunurdu
 
@@ -268,13 +348,13 @@ def read_http(payload: bytes) -> HttpMessage | None:
     target = body_start = None
     if request is not None:
         target = escape_text(masker.mask(request[1][:_MAX_TARGET].decode("utf-8", "backslashreplace")))[:_MAX_TARGET]
-        body_start = escape_text(masker.mask(body[:_MAX_BODY].decode("utf-8", "backslashreplace")))
+        body_start = escape_text(masker.mask(body[:MAX_BODY].decode("utf-8", "backslashreplace")))
     return HttpMessage(
         is_response=response is not None,
         method=request[0].decode("ascii") if request else None,
         target=target,
         host=text(b"host", _MAX_HOST),
-        user_agent=text(b"user-agent", _MAX_USER_AGENT),
+        user_agent=mask_secrets(agent) if (agent := text(b"user-agent", _MAX_USER_AGENT)) else None,
         status=int(response.group(1)) if response else None,
         content_type=text(b"content-type", _MAX_CONTENT_TYPE),
         content_length=int(length) if length.isdigit() and len(length) <= _MAX_LENGTH_DIGITS else None,
@@ -283,4 +363,5 @@ def read_http(payload: bytes) -> HttpMessage | None:
         disposition_filename=_read_filename(headers.get(b"content-disposition")),
         has_credentials=has_credentials or masker.found,
         masked_value_suspicious=masker.suspicious,
+        suspect_headers=_read_suspect_headers(head) if request else (),
     )

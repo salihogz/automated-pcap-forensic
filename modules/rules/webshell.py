@@ -10,6 +10,7 @@ from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.web_requests import (
     BODY,
+    HEADER,
     USER_AGENT,
     WebHit,
     WebRequest,
@@ -69,7 +70,7 @@ def _inspect(request: WebRequest) -> WebHit | None:
     named = _KNOWN_NAME.search(path.text)
     is_script = _SCRIPT.search(path.text) is not None
     for value in request.values[1:]:
-        if value.location == USER_AGENT:
+        if value.location in (USER_AGENT, HEADER):
             continue
         if value.location == BODY and _CODE_SENT.search(value.text) is not None:
             return make_hit(request, value, 0, "Gövdede çalıştırılacak kod")

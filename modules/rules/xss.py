@@ -8,6 +8,7 @@ from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.web_requests import (
     BODY,
+    HEADER,
     USER_AGENT,
     RequestValue,
     WebHit,
@@ -67,7 +68,7 @@ def _inspect(request: WebRequest) -> WebHit | None:
     weak = None
     for value in request.values:
         # Tarayıcı kimliği sayfaya yansımaz; yönetim panelindeki kalıcı XSS kapsam dışı.
-        if value.location == USER_AGENT or (hit := _inspect_value(request, value)) is None:
+        if value.location in (USER_AGENT, HEADER) or (hit := _inspect_value(request, value)) is None:
             continue
         if not hit.weak:
             return hit

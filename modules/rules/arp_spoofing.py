@@ -55,6 +55,140 @@ def _collect_takeovers(ctx: DetectionContext) -> tuple[list[_Takeover], dict[str
     return takeovers, claimed
 
 
+@dataclass(frozen=True, slots=True)
+class _Forgery:
+    """Kimsenin sormadığı ve tek makineye gönderilen ARP yanıtı ya da kendi iddiasını yalanlayan istek."""
+
+    epoch_time: float
+    mac: str
+    ip: str
+    target_ip: str
+
+
+def _collect_unsolicited(messages: list[tuple[float, ArpMessage]]) -> list[_Forgery]:
+    """Sorusu görülmemiş yanıtlar.
+
+    Yalnız soruları da gören kayıtta aranır: hiç istek yoksa kayıt tek yönlüdür
+    ve her yanıt sorulmamış görünür.
+    """
+    asked: dict[tuple[str, str], float] = {}
+    unsolicited = []
+    for epoch_time, message in messages:
+        if not message.is_reply:
+            asked[(message.sender_ip, message.target_ip)] = epoch_time
+        elif not message.is_gratuitous and message.target_ip != _NO_IP:
+            question = asked.get((message.target_ip, message.sender_ip))
+            if question is None or epoch_time - question > config.ARP_REQUEST_ANSWER_SECONDS:
+                unsolicited.append(_Forgery(epoch_time, message.sender_mac, message.sender_ip, message.target_ip))
+    return unsolicited
+
+
+def _collect_self_contradictions(messages: list[tuple[float, ArpMessage]]) -> list[_Forgery]:
+    """Bir adresin sahibi olduğunu söyleyip sonra aynı adresi ağa soran makineler.
+
+    Zehirleyen makine kurbana "ağ geçidi benim" der ama gerçek ağ geçidini bulmak
+    için kendi adresiyle yine sorar. Adres arada başka bir makineye geçtiyse
+    (yedekli çift) sorması olağandır.
+    """
+    owner: dict[str, tuple[str, float]] = {}
+    result = []
+    for epoch_time, message in messages:
+        if not message.is_reply and message.sender_ip != message.target_ip and message.sender_ip != _NO_IP:
+            mac, claimed_at = owner.get(message.target_ip, ("", 0.0))
+            if mac == message.sender_mac and epoch_time - claimed_at < config.ARP_SPOOF_IDLE_SECONDS:
+                result.append(_Forgery(epoch_time, mac, message.target_ip, message.sender_ip))
+        owner[message.sender_ip] = (message.sender_mac, epoch_time)
+    return result
+
+
+def _forgery_finding(mac: str, ips: set[str], own: set[str], events: list[_Forgery], reason: str,
+                     severity: ThreatSeverity) -> ThreatFinding:
+    return ThreatFinding(
+        rule_id="SEC-ARP-SPOOF-001",
+        title="ARP Sahteciliği Şüphesi: Sahibi Olmadığı Adresi Üstlenme",
+        severity=severity,
+        description=(
+            f"{mac} donanım adresi {', '.join(sorted(ips)[:3])} adresinin kendisinde olduğunu söyledi; {reason}"
+        ),
+        evidence={
+            "attacker_mac": mac,
+            "claimed_ip_count": len(ips),
+            "claimed_ips": sorted(ips)[:10],
+            "forged_message_count": len(events),
+            "first_seen_epoch": events[0].epoch_time,
+            "last_seen_epoch": events[-1].epoch_time,
+        },
+        source=next(iter(own)) if len(own) == 1 else mac,
+        destination=None,
+        timestamp=events[0].epoch_time,
+    )
+
+
+def _find_forgeries(
+    ctx: DetectionContext, claimed: dict[str, set[str]], takeovers: list[_Takeover], reported: set[str]
+) -> list[ThreatFinding]:
+    """MAC değişimi hiç görülmeden ya da bir kez görülerek süren sahtecilik.
+
+    Kayıt saldırı başladıktan sonra açıldıysa ya da yalnız tek yön zehirleniyorsa
+    adresin sahibi değişmiş görünmez; iz yanıtların kendisindedir.
+    """
+    messages = sorted(
+        (
+            (packet.epoch_time, packet.app) for packet in ctx.packets
+            if isinstance(packet.app, ArpMessage) and packet.epoch_time > 0
+            and packet.app.sender_mac not in _EMPTY_MACS
+            and not packet.app.sender_mac.startswith(_VIRTUAL_ROUTER_PREFIXES)
+        ),
+        key=lambda item: item[0],
+    )
+    # Tartışmalı adres -> ilk görülen sahibi. Adresini savunan gerçek sahip suçlanmaz.
+    first_owner: dict[str, str] = {}
+    for event in takeovers:
+        first_owner.setdefault(event.ip, event.old_mac)
+    has_requests = any(not message.is_reply for _time, message in messages)
+    findings = []
+
+    by_mac: dict[str, list[_Forgery]] = defaultdict(list)
+    for event in _collect_unsolicited(messages):
+        by_mac[event.mac].append(event)
+    for mac, events in by_mac.items():
+        if mac in reported:
+            continue
+        directions = {(event.ip, event.target_ip) for event in events}
+        mutual = {ip for ip, target in directions if (target, ip) in directions}
+        repeated = {
+            ip for ip in {event.ip for event in events}
+            if sum(event.ip == ip for event in events) >= config.ARP_SPOOF_MIN_UNSOLICITED
+            and (first_owner[ip] != mac if ip in first_owner else len(claimed[mac]) >= 2)
+        }
+        if mutual and has_requests:
+            ips, severity = mutual, ThreatSeverity.HIGH
+            reason = (
+                "iki tarafa da ötekinin adresini, kimse sormadan bildirdi. Aralarındaki trafik onun üzerinden geçer."
+            )
+        elif repeated:
+            ips, severity = repeated, ThreatSeverity.MEDIUM
+            reason = (
+                "aynı yanıtı kimse sormadan defalarca gönderdi. arpspoof ve benzeri araçlar kurbanın tablosunu "
+                "böyle zehirli tutar."
+            )
+        else:
+            continue
+        reported.add(mac)
+        findings.append(_forgery_finding(mac, ips, claimed[mac] - ips, events, reason, severity))
+
+    contradictions: dict[str, list[_Forgery]] = defaultdict(list)
+    for event in _collect_self_contradictions(messages):
+        contradictions[event.mac].append(event)
+    for mac, events in contradictions.items():
+        if mac in reported:
+            continue
+        ips = {event.ip for event in events}
+        reason = "ardından başka bir adresle aynı IP'yi ağa sordu. Adresin gerçek sahibi kendini aramaz."
+        findings.append(_forgery_finding(mac, ips, claimed[mac] - ips, events, reason, ThreatSeverity.MEDIUM))
+    return findings
+
+
 def _split_episodes(events: list[_Takeover]) -> list[list[_Takeover]]:
     """Aralarında uzun sessizlik olmayan olayları birleştirir.
 
@@ -134,6 +268,8 @@ def detect_arp_spoofing(ctx: DetectionContext) -> list[ThreatFinding]:
       alabilir ama hepsini aynı eski makineden alır.
     * MEDIUM: bir IP'nin MAC'ler arasında gidip gelmesi; saldırgan ve gerçek
       sahip sırayla kendini duyurur.
+
+    Değişimin görülmediği saldırılar için bkz. `_find_forgeries`.
     """
     logger.info("ARP sahteciliği kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []
@@ -157,6 +293,11 @@ def detect_arp_spoofing(ctx: DetectionContext) -> list[ThreatFinding]:
             # Saldırganın aldığı IP'yi gerçek sahibi geri alır; aynı olay ikinci kez yazılmaz.
             if len(episode) >= config.ARP_SPOOF_MIN_CHANGES and explained.isdisjoint(episode):
                 findings.append(_contested_finding(ip, episode))
+
+    reported = {event.new_mac for event in explained} | {
+        mac for finding in findings for mac in finding.evidence.get("sampled_macs", ())
+    }
+    findings += _find_forgeries(ctx, claimed, takeovers, reported)
 
     logger.info("ARP sahteciliği kuralı tamamlandı. %d bulgu üretildi.", len(findings))
     return findings

@@ -342,7 +342,7 @@ class PDFExporter(Exporter):
             )
         )
 
-        risk_level = _esc(format_risk_level(summary.risk_level, payload.details))
+        risk_level = _esc(format_risk_level(summary.risk_level, payload.details, payload.statistics.capture_notes))
         level_color = _RISK_CLASS_COLORS.get(summary.risk_class, _DEFAULT_TEXT_COLOR)
         return [
             Paragraph("2. Risk Özeti", styles["heading"]),

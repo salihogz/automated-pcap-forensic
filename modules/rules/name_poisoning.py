@@ -15,6 +15,10 @@ from modules.rules.windows import slide_distinct_windows
 logger = logging.getLogger(__name__)
 
 _LLMNR_PORT: Final[int] = 5355
+_MDNS_PORT: Final[int] = 5353
+_MDNS: Final[str] = "mDNS"
+# Vekil sunucu ayarının otomatik arandığı ad; onu üstlenen bütün web trafiğini üstüne çeker.
+_PROXY_NAME: Final[str] = "wpad"
 _NETBIOS_NAME_LENGTH: Final[int] = 15
 _MAX_NAME_IN_EVIDENCE: Final[int] = 80
 
@@ -41,9 +45,10 @@ def _read_claim(packet: PacketInfo) -> _Claim | None:
     message = packet.app
     if isinstance(message, NbnsMessage):
         protocol, name = "NetBIOS", message.name
-    # mDNS aynı sınıfı kullanır ama orada tek cihazın çok ad duyurması olağandır.
     elif isinstance(message, DnsHeader) and packet.src_port == _LLMNR_PORT:
         protocol, name = "LLMNR", message.question_name or message.answer_name
+    elif isinstance(message, DnsHeader) and packet.src_port == _MDNS_PORT:
+        protocol, name = _MDNS, message.answer_name
     else:
         return None
     if not (message.is_response and message.answer_ips and name and packet.src_ip and packet.dst_ip):
@@ -52,6 +57,33 @@ def _read_claim(packet: PacketInfo) -> _Claim | None:
         return None
     return _Claim(
         packet.epoch_time, packet.src_ip, packet.dst_ip, protocol, name.lower().rstrip("."), message.answer_ips[0]
+    )
+
+
+def _proxy_name_finding(responder: str, claims: list[_Claim]) -> ThreatFinding:
+    victims = {claim.victim for claim in claims}
+    return ThreatFinding(
+        rule_id="SEC-LLMNR-POISON-001",
+        title="Yerel Ad Zehirleme: wpad Adını Üstlenme",
+        severity=ThreatSeverity.MEDIUM,
+        description=(
+            f"{responder} adresi, vekil sunucu ayarını arayan {len(victims)} makineye 'wpad' adının kendisi olduğunu "
+            "söyledi. Bu ayarı alan makinelerin web trafiği o adresten geçer; ağda bilerek kurulmuş bir vekil "
+            "sunucu değilse araya girme girişimidir."
+        ),
+        evidence={
+            "claimed_name_count": 1,
+            "reply_packet_count": len(claims),
+            "victim_count": len(victims),
+            "answer_ip": responder,
+            "name_protocols": sorted({claim.protocol for claim in claims}),
+            "first_seen_epoch": claims[0].epoch_time,
+            "last_seen_epoch": claims[-1].epoch_time,
+            "sampled_names": sorted({claim.name[:_MAX_NAME_IN_EVIDENCE] for claim in claims})[:10],
+        },
+        source=responder,
+        destination=next(iter(victims)) if len(victims) == 1 else "VARIOUS",
+        timestamp=claims[0].epoch_time,
     )
 
 
@@ -69,17 +101,25 @@ def detect_name_poisoning(ctx: DetectionContext) -> list[ThreatFinding]:
     logger.info("Ad zehirleme kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []
     time_window = config.NAME_POISON_TIME_WINDOW_SECONDS
-    threshold = config.NAME_POISON_NAME_THRESHOLD
 
-    claims: dict[tuple[str, str], list[_Claim]] = defaultdict(list)
+    claims: dict[tuple[str, str, bool], list[_Claim]] = defaultdict(list)
     for packet in ctx.packets:
         if packet.app is not None and (claim := _read_claim(packet)):
-            claims[(claim.responder, claim.answer_ip)].append(claim)
+            claims[(claim.responder, claim.answer_ip, claim.protocol == _MDNS)].append(claim)
 
-    for (responder, answer_ip), events in claims.items():
+    for (responder, answer_ip, is_mdns), events in claims.items():
+        threshold = config.NAME_POISON_MDNS_NAME_THRESHOLD if is_mdns else config.NAME_POISON_NAME_THRESHOLD
+        events.sort(key=lambda claim: claim.epoch_time)
+        proxy_claims = [claim for claim in events if claim.name.partition(".")[0] == _PROXY_NAME]
+        if (
+            not is_mdns
+            and answer_ip == responder
+            and len({claim.name_key for claim in events}) < threshold
+            and len({claim.victim for claim in proxy_claims}) >= config.NAME_POISON_WPAD_VICTIMS
+        ):
+            findings.append(_proxy_name_finding(responder, proxy_claims))
         if len(events) < threshold:
             continue
-        events.sort(key=lambda claim: claim.epoch_time)
         for left, right, names in slide_distinct_windows(events, time_window, threshold, lambda claim: claim.name_key):
             window = events[left:right]
             victims = {claim.victim for claim in window}
@@ -87,8 +127,8 @@ def detect_name_poisoning(ctx: DetectionContext) -> list[ThreatFinding]:
             findings.append(
                 ThreatFinding(
                     rule_id="SEC-LLMNR-POISON-001",
-                    title="Yerel Ad Zehirleme (LLMNR/NetBIOS)",
-                    severity=ThreatSeverity.HIGH,
+                    title=f"Yerel Ad Zehirleme ({_MDNS if is_mdns else 'LLMNR/NetBIOS'})",
+                    severity=ThreatSeverity.MEDIUM if is_mdns else ThreatSeverity.HIGH,
                     description=(
                         f"{responder} adresi yerel ağda sorulan {len(names)} farklı adın hepsine {target} vererek "
                         f"{len(victims)} makineyi yanıtladı. Bir makinenin bu kadar adı olması beklenmez; araya "

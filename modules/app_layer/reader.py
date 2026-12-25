@@ -10,7 +10,9 @@ from dataclasses import dataclass
 from modules.app_layer.arp import ArpMessage, read_arp
 from modules.app_layer.dhcp import DhcpMessage, read_dhcp
 from modules.app_layer.dns_header import DnsHeader, read_dns_header
-from modules.app_layer.http import HttpMessage, read_http
+from modules.app_layer.ftp import LOGIN_PORTS, LoginCommand, read_login_command
+from modules.app_layer.http import HttpMessage
+from modules.app_layer.http_streams import HttpAssembler
 from modules.app_layer.kerberos import KerberosMessage, read_kerberos
 from modules.app_layer.nbns import NbnsMessage, read_nbns
 from modules.app_layer.router_advert import RouterAdvert, read_router_advert
@@ -51,16 +53,18 @@ class TlsHandshake:
 
 type AppMessage = (
     HttpMessage | TlsHandshake | DnsHeader | NbnsMessage | DhcpMessage | ArpMessage | RouterAdvert
-    | StratumMessage | SmbMessage | SnmpMessage | KerberosMessage
+    | StratumMessage | SmbMessage | SnmpMessage | KerberosMessage | LoginCommand
 )
 
 
 class AppReader:
-    """Tek bir kaydın uygulama katmanını okur; TLS parçaları için durum tutar."""
+    """Tek bir kaydın uygulama katmanını okur; TLS ve HTTP parçaları için durum tutar."""
 
     def __init__(self) -> None:
         self._handshakes = HandshakeAssembler()
         self._finished = self._handshakes.finished
+        self.http = HttpAssembler()
+        self._http_waiting = self.http.waiting
 
     def wants(
         self, transport: str | None, src_ip: str, src_port: int, dst_ip: str, dst_port: int, first_byte: int
@@ -77,7 +81,8 @@ class AppReader:
                 or first_byte == _JSON_START
                 or (first_byte == 0 and (src_port in _SMB_PORTS or dst_port in _SMB_PORTS))
                 or src_port == _KERBEROS_PORT or dst_port == _KERBEROS_PORT
-                or (src_ip, src_port, dst_ip, dst_port) not in self._finished
+                or (key := (src_ip, src_port, dst_ip, dst_port)) not in self._finished
+                or key in self._http_waiting
             )
         return src_port in _UDP_PORTS or dst_port in _UDP_PORTS
 
@@ -95,11 +100,16 @@ class AppReader:
             and (kerberos := read_kerberos(payload)) is not None
         ):
             return kerberos
-        if (http := read_http(payload)) is not None:
-            return http
+        if dst_port in LOGIN_PORTS and (login := read_login_command(payload)) is not None:
+            return login
+        key = (src_ip, src_port, dst_ip, dst_port)
+        if key in self._http_waiting or 65 <= payload[0] <= 90:
+            is_http, http = self.http.feed(key, sequence, payload)
+            if is_http:
+                return http
         if payload[0] == _JSON_START and (stratum := read_stratum(payload)) is not None:
             return stratum
-        handshake = self._handshakes.feed((src_ip, src_port, dst_ip, dst_port), sequence, payload)
+        handshake = self._handshakes.feed(key, sequence, payload)
         if handshake is None:
             return None
         if (client := read_client_hello(handshake)) is not None:

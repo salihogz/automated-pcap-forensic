@@ -115,6 +115,7 @@ _EVIDENCE_LABELS: Final[dict[str, str]] = {
     "name_protocols": "Ad Protokolleri",
     "sampled_names": "Örneklenen Adlar",
     "attacker_mac": "Üstlenen Donanım Adresi",
+    "forged_message_count": "Şüpheli ARP Mesajı Sayısı",
     "claimed_ip_count": "Üstlenilen IP Sayısı",
     "claimed_ips": "Üstlenilen IP Adresleri",
     "previous_macs": "Önceki Donanım Adresleri",
@@ -361,13 +362,13 @@ def describe_settings(details: AnalysisDetails) -> list[tuple[str, str]]:
     ]
 
 
-def format_risk_level(risk_level: str, details: AnalysisDetails) -> str:
-    """Risk seviyesine, bir kural çöktüyse "analiz eksik" ibaresini ekler.
+def format_risk_level(risk_level: str, details: AnalysisDetails, capture_notes: Sequence[str] = ()) -> str:
+    """Bir kural çöktüyse ya da kaydın bir kısmı okunamadıysa seviyeye "analiz eksik" ibaresini ekler.
 
     Seviye yalnız üretilebilen bulgulardan hesaplanır; ibaresiz bir "TEMİZ",
     hiç bakılmamış bir davranışa bakılmış izlenimi verirdi.
     """
-    return f"{risk_level} (analiz eksik)" if details.failed_rules else risk_level
+    return f"{risk_level} (analiz eksik)" if details.failed_rules or capture_notes else risk_level
 
 
 def group_recurring_findings(findings: Sequence[ThreatFinding]) -> list[ThreatFinding]:

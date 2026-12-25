@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 _MAX_SAMPLES: Final[int] = 10
 _MAX_NAME: Final[int] = 64
+_EARLIEST_PLAUSIBLE_TIME: Final[int] = 946_684_800  # 2000-01-01
 
 
 class _Hit(NamedTuple):
@@ -40,6 +41,9 @@ def _date_problems(certificate: CertificateInfo, seen_at: float) -> list[str]:
     Bugünün saatine bakılsaydı eski bir delil dosyasındaki her sertifika
     süresi dolmuş görünür, aynı kayıt her yıl başka sonuç verirdi.
     """
+    # Göreli zamanlı kayıtta (1970'ten sayan) her sertifika "henüz başlamamış" görünürdü.
+    if seen_at < _EARLIEST_PLAUSIBLE_TIME:
+        return []
     tolerance = config.BAD_CERT_CLOCK_TOLERANCE_SECONDS
     if certificate.not_after is not None and seen_at > certificate.not_after + tolerance:
         return [f"süresi {_day(certificate.not_after)} günü dolmuş"]

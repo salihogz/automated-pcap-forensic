@@ -104,6 +104,15 @@ def collect_flow_initiators(packets: list[PacketInfo]) -> dict[ConnectionKey, En
     return initiators
 
 
+def collect_tcp_receivers(packets: list[PacketInfo]) -> set[str | None]:
+    """Kaydın, kendisine gelen TCP trafiğini gördüğü adresler.
+
+    İstemci burada yoksa kayıt tek yönlüdür: sunucunun susması bağlantının
+    kurulmadığını değil, yanıtın yakalanmadığını gösterir.
+    """
+    return {packet.dst_ip for packet in packets if packet.transport_protocol == "TCP" and not is_initial_syn(packet)}
+
+
 def _collect_syn_ack_times(
     packets: list[PacketInfo]
 ) -> dict[ConnectionKey, list[float]]:
@@ -115,28 +124,38 @@ def _collect_syn_ack_times(
     birden çok kez, farklı sonuçlarla görülebilir (bkz.
     `config.FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS`).
 
-    SYN-ACK ya da SYN'i izleyen ilk ACK "başarılı yanıt" sayılır. ACK, tek
+    SYN-ACK ya da SYN'i izleyen ACK "başarılı yanıt" sayılır. ACK, tek
     yönlü capture'lar içindir (yalnızca giden trafiği gören bir TAP):
     SYN-ACK orada hiç görünmez ama istemcinin ACK'i bağlantının kurulduğunu
-    kanıtlar. Yalnızca İLK ACK tutulur, böylece bellek paket sayısıyla değil
-    bağlantı sayısıyla büyür. RST ile reddedilen bir
+    kanıtlar. İstemcinin kendi ACK'i yalnız kayıt istemciye gelen hiçbir TCP
+    paketini görmüyorsa ve arkasından bir paket daha geliyorsa sayılır: aksi
+    halde tarayıcı her SYN'in ardına bir ACK ekleyerek kuralı susturabiliyordu.
+    Bağlantı başına tek ACK tutulur; bellek paket sayısıyla büyümez. RST ile reddedilen bir
     bağlantı bilinçli olarak BAŞARISIZ kabul edilir: port taramasının
     tipik imzası tam olarak budur (SYN -> RST) ve analistin görmek
     isteyeceği şey de odur.
     """
     syn_ack_times: dict[ConnectionKey, list[float]] = defaultdict(list)
-    awaiting_answer: set[ConnectionKey] = set()
+    # Yanıt bekleyen bağlantı -> [SYN'i gönderen, gönderenin sonraki paket sayısı].
+    awaiting_answer: dict[ConnectionKey, list] = {}
+    heard = collect_tcp_receivers(packets)
     for packet in packets:
         if packet.transport_protocol != "TCP":
             continue
         flags = packet.tcp_flags or ""
         if is_initial_syn(packet):
-            awaiting_answer.add(connection_key(packet))
+            awaiting_answer[connection_key(packet)] = [(packet.src_ip, packet.src_port), 0]
         elif "A" in flags and "R" not in flags:
             key = connection_key(packet)
-            if "S" in flags or key in awaiting_answer:
-                syn_ack_times[key].append(packet.epoch_time)
-                awaiting_answer.discard(key)
+            pending = awaiting_answer.get(key)
+            if pending is not None and pending[0] == (packet.src_ip, packet.src_port):
+                pending[1] += 1
+                if packet.src_ip in heard or pending[1] < 2:
+                    continue
+            elif pending is None and "S" not in flags:
+                continue
+            syn_ack_times[key].append(packet.epoch_time)
+            awaiting_answer.pop(key, None)
 
     for times in syn_ack_times.values():
         times.sort()

@@ -20,6 +20,8 @@ _RARE_CONSONANTS = frozenset("jqxzvw")
 # kötüye kullanıldığını gösterebilir ve muaf TUTULMAZ.
 _REVERSE_LABEL = re.compile(r"^(?:\d{1,3}(?:[-/]\d{1,3})?|[0-9a-f]|_[a-z-]{1,15}|[a-z]{1,2})$")
 
+_DIGEST = re.compile(r"(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})")
+
 # Uluslararası adlar DNS'te punycode (xn--) ile, yani yine bu karakterlerle taşınır.
 _REGISTRABLE_NAME = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
 
@@ -66,6 +68,26 @@ def compute_base_domain(query_name: str) -> str:
     if len(parts) >= 3 and last_two in config.DNS_TUNNEL_MULTI_LABEL_SUFFIXES:
         return ".".join(parts[-3:])
     return last_two
+
+
+def has_public_suffix_shape(name: str) -> bool:
+    """Adın son etiketi bir üst düzey alan adı olabilir mi (rakamsız, kısa ya da punycode)?"""
+    suffix = name.rstrip(".").rpartition(".")[2]
+    return suffix.startswith("xn--") or (len(suffix) <= 24 and not any(c.isdigit() for c in suffix))
+
+
+def carries_encoded_data(subdomain: str) -> bool:
+    """Alt alan adında kodlanmış veri olabilecek kesintisiz uzun ya da rastgele bir parça var mı?"""
+    return any(
+        len(chunk) >= config.DNS_TUNNEL_MIN_CHUNK_LENGTH
+        for chunk in re.split(r"[.-]", subdomain)
+    ) or any(looks_generated(label) for label in subdomain.split("."))
+
+
+def is_digest_lookup(subdomain: str) -> bool:
+    """Tek bir dosya özeti (MD5, SHA-1, SHA-256) taşıyan ad mı? Antivirüsler böyle sorar."""
+    chunks = [label for label in subdomain.split(".") if len(label) >= config.DNS_TUNNEL_MIN_CHUNK_LENGTH]
+    return len(chunks) == 1 and _DIGEST.fullmatch(chunks[0]) is not None
 
 
 def is_infrastructure_name(name: str) -> bool:

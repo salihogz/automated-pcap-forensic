@@ -7,7 +7,9 @@ Akış halinde okuma, UTC epoch zaman damgası ve Dataclass veri yapısı ile PC
 import gzip
 import logging
 import sys
+import zlib
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import IO, Any
 
@@ -15,7 +17,8 @@ from typing import IO, Any
 from scapy.all import ARP, DHCP, DNS, ICMP, IP, NTP, SNMP, TCP, UDP, IPv6, RawPcapReader, conf
 from scapy.error import Scapy_Exception
 from scapy.layers.inet6 import _ICMPv6
-from scapy.packet import NoPayload, Packet, Raw
+from scapy.layers.l2 import CookedLinux, CookedLinuxV2, Dot3, Ether, Loopback
+from scapy.packet import NoPayload, Packet, Raw, bind_layers
 
 # TLS katmanını güvenli içe aktarma
 try:
@@ -40,6 +43,15 @@ from modules.models import PacketInfo, build_packet
 logger = logging.getLogger(__name__)
 
 _LINKTYPE_ETHERNET = 1
+
+# BSD ve macOS loopback'inde IPv6'nın aile numarası işletim sistemine göre değişir; Scapy
+# yalnız çalıştığı sisteminkini tanır. Tanınmayınca kaydın tamamı "OTHER" olup TEMİZ çıkıyordu.
+for _family in (24, 28, 30):
+    bind_layers(Loopback, IPv6, type=_family)
+
+# IP taşıması gereken çerçeve türleri; bunlarda IP başlığı yoksa paket okunamamıştır.
+# Diğer türler (STP, LLDP, EAPOL) ağın kendi işidir ve eksik sayılmaz.
+_IP_ETHER_TYPES = frozenset({0x0800, 0x86DD, 0x8864})
 
 
 def _intern(value: str | None) -> str | None:
@@ -95,7 +107,7 @@ class _CaptureStream:
     def read(self, size: int = -1) -> bytes:
         try:
             data = self._stream.read(size)
-        except EOFError:  # yarıda kesilmiş gzip
+        except (EOFError, zlib.error, gzip.BadGzipFile):  # yarıda kesilmiş ya da bozuk gzip
             self.truncated = True
             return b""
         if 0 < len(data) < size:
@@ -118,6 +130,7 @@ class PCAPParser:
         self.file_path = Path(file_path)
         # parse() sonrasında dolar; bkz. GeneralStatistics.capture_notes.
         self.capture_notes: list[str] = []
+        self._tunnelled = self._snapped = self._unread = 0
 
     def validate_file(self) -> None:
         """Dosya geçerliliğini denetler; hata durumunda Exception fırlatır (Fail-Fast)."""
@@ -181,7 +194,10 @@ class PCAPParser:
             if isinstance(layer, IPv6):
                 return layer.src, layer.dst, "IPv6", True
             if isinstance(layer, ARP):
-                return layer.psrc, layer.pdst, "ARP", False
+                # IPv4 dışı ARP'ta Scapy ham bayt döndürür. Adres sayılırsa rapor hiç üretilemez:
+                # tek bir paket bütün delil raporunu susturabiliyordu.
+                source, target = (ip if isinstance(ip, str) else None for ip in (layer.psrc, layer.pdst))
+                return source, target, "ARP", False
 
         return None, None, config.UNKNOWN_PROTOCOL, False
 
@@ -192,6 +208,11 @@ class PCAPParser:
         while isinstance(layer, Packet) and not isinstance(layer, NoPayload):
             yield layer
             layer = layer.payload
+
+    @staticmethod
+    def _has_inner_ip(packet: Packet) -> bool:
+        """Paket başka bir IP paketi taşıyor mu (GRE, IP-IP, 6in4, VXLAN)?"""
+        return sum(isinstance(layer, (IP, IPv6)) for layer in PCAPParser._iter_layers(packet)) > 1
 
     @staticmethod
     def _extract_transport_layer(packet: Packet) -> tuple[Packet | None, str | None]:
@@ -359,6 +380,15 @@ class PCAPParser:
         return packet
 
     @staticmethod
+    def _is_unread(packet: Packet) -> bool:
+        """IP taşıması beklenen ama ağ katmanı okunamayan paket mi?"""
+        if isinstance(packet, (CookedLinux, CookedLinuxV2)):
+            return packet.proto in _IP_ETHER_TYPES
+        if isinstance(packet, (Ether, Dot3)):
+            return getattr(packet, "type", None) in _IP_ETHER_TYPES
+        return True
+
+    @staticmethod
     def _epoch_time(metadata: Any, nano: bool) -> float | None:
         """Kaydın zaman damgası; pcapng "simple packet" blokları gibi damgasız kayıtta None.
 
@@ -385,6 +415,8 @@ class PCAPParser:
         if linktype is None:
             linktype = reader.linktype
         epoch_time = self._epoch_time(metadata, getattr(reader, "nano", False))
+        if len(raw) < (metadata.wirelen or 0):
+            self._snapped += 1
 
         if linktype == _LINKTYPE_ETHERNET and epoch_time is not None:
             try:
@@ -398,7 +430,10 @@ class PCAPParser:
         packet = self._dissect(raw, metadata, linktype)
         if epoch_time is not None:
             packet.time = epoch_time
-        return self._parse_single_packet(packet, index, apps)
+        info = self._parse_single_packet(packet, index, apps)
+        if info.network_protocol == config.UNKNOWN_PROTOCOL and self._is_unread(packet):
+            self._unread += 1
+        return info
 
     @staticmethod
     def _from_headers(
@@ -488,6 +523,9 @@ class PCAPParser:
         icmp_type: int | None = None
 
         transport_layer, transport_protocol = self._extract_transport_layer(packet)
+        # ICMP hatası, hataya yol açan paketi alıntılar; o bir tünel değildir.
+        if transport_protocol not in ("TCP", "ICMP", "ICMPv6") and self._has_inner_ip(packet):
+            self._tunnelled += 1
         if isinstance(transport_layer, (TCP, UDP)):
             src_port = int(transport_layer.sport)
             dst_port = int(transport_layer.dport)
@@ -558,17 +596,23 @@ class PCAPParser:
         self.validate_file()
         logger.info("PCAP akış okuması başlatılıyor: %s", self.file_path.name)
         self.capture_notes = []
+        self._tunnelled = self._snapped = self._unread = 0
         parsed_packets: list[PacketInfo] = []
         packet_count = 0
         stream: _CaptureStream | None = None
         incomplete = False
+        apps = AppReader()
         try:
             stream = _CaptureStream(self.file_path)
             headers = HeaderReader()
-            apps = AppReader()
             with RawPcapReader(stream) as reader:
                 for raw, metadata in reader:
+                    if not raw and metadata.wirelen:
+                        # Dosya tam kayıt başlığından sonra bitmiş; Scapy boş paket verir.
+                        stream.truncated = True
+                        break
                     packet_count += 1
+                    apps.http.position = len(parsed_packets)
                     try:
                         parsed_packets.append(self._parse_record(raw, metadata, reader, headers, packet_count, apps))
                     except Exception as pkt_err:
@@ -583,6 +627,12 @@ class PCAPParser:
         finally:
             if stream is not None:
                 stream.close()
+
+        # Bölünmüş HTTP mesajının bütünü, ilk parçasını taşıyan pakete yazılır.
+        apps.http.flush()
+        for position, message in apps.http.completed:
+            if position < len(parsed_packets):
+                parsed_packets[position] = replace(parsed_packets[position], app=message)
 
         self._collect_capture_notes(parsed_packets, packet_count, incomplete)
         logger.info(
@@ -607,6 +657,21 @@ class PCAPParser:
         if untimed:
             self.capture_notes.append(
                 f"{untimed} paketin zaman damgası okunamadı; zamana dayalı kurallar bu paketleri değerlendirmedi."
+            )
+        if self._unread:
+            self.capture_notes.append(
+                f"{self._unread} / {packet_count} paketin ağ katmanı okunamadı (desteklenmeyen bağlantı türü "
+                "ya da bozuk içerik); kurallar bu paketleri değerlendiremedi."
+            )
+        if self._tunnelled:
+            self.capture_notes.append(
+                f"{self._tunnelled} paket başka bir IP paketi taşıyor (GRE, VXLAN, IP-IP ya da 6in4 tüneli); yalnız "
+                "dış başlık değerlendirildi, tünelin içindeki trafik incelenmedi."
+            )
+        if self._snapped > packet_count * config.SNAPPED_PACKET_NOTE_RATIO:
+            self.capture_notes.append(
+                f"{self._snapped} / {packet_count} paket yakalanırken kırpılmış; içeriğe bakan kurallar (web, DNS, "
+                "TLS, parola) bu paketlerde çalışamamış olabilir."
             )
         for note in self.capture_notes:
             logger.warning("%s", note)

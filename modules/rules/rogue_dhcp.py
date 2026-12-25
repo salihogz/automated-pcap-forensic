@@ -17,6 +17,7 @@ _DNS: Final[str] = "DNS sunucusu"
 # Karşılaştırılan sunucu sayısı sınırlıdır; her yanıta başka sunucu adresi yazan
 # bir araç maliyeti ikinci dereceden büyütemesin.
 _MAX_SERVERS_PER_SCOPE: Final[int] = 16
+_SAME_REQUEST_SECONDS: Final[int] = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +31,7 @@ class _Lease:
     your_ip: str
     router: str | None
     dns_servers: tuple[str, ...]
+    source: str | None  # paketin kaynağı; röle varsa sunucunun kendisi değildir
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +59,7 @@ def _collect_leases(ctx: DetectionContext) -> list[_Lease]:
         if server:
             leases.append(_Lease(
                 packet.epoch_time, server, message.client_mac, message.transaction_id,
-                message.your_ip, message.router, message.dns_servers,
+                message.your_ip, message.router, message.dns_servers, packet.src_ip,
             ))
     leases.sort(key=lambda lease: lease.epoch_time)
     return leases
@@ -72,6 +74,24 @@ def _conflicting_fields(first: _Lease, second: _Lease) -> tuple[str, ...]:
     if first.dns_servers and second.dns_servers and set(first.dns_servers).isdisjoint(second.dns_servers):
         fields.append(_DNS)
     return tuple(fields)
+
+
+def _find_impersonation(leases: list[_Lease]) -> list[_Conflict]:
+    """Aynı isteğe aynı sunucu kimliğiyle verilmiş, birbiriyle çelişen iki yanıt.
+
+    Sahte sunucu gerçek sunucunun kimliğini yazınca iki sunucu tek görünür. Oysa
+    tek sunucu aynı isteğe saniyeler içinde iki ayrı ağ geçidi vermez. İki rölenin
+    aynı sunucudan taşıdığı yanıtlar bunun dışındadır.
+    """
+    first_answers: dict[tuple[str, int, str], _Lease] = {}
+    conflicts = []
+    for lease in leases:
+        first = first_answers.setdefault((lease.client_mac, lease.transaction_id, lease.server), lease)
+        fields = _conflicting_fields(first, lease)
+        relayed = lease.source != first.source and lease.server not in (lease.source, first.source)
+        if fields and not relayed and lease.epoch_time - first.epoch_time < _SAME_REQUEST_SECONDS:
+            conflicts.append(_Conflict(lease, first, fields))
+    return conflicts
 
 
 def _find_conflicts(leases: list[_Lease]) -> dict[str, list[_Conflict]]:
@@ -121,7 +141,12 @@ def detect_rogue_dhcp(ctx: DetectionContext) -> list[ThreatFinding]:
     """
     logger.info("Sahte DHCP sunucusu kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []
-    for trusted_server, events in _find_conflicts(_collect_leases(ctx)).items():
+    leases = _collect_leases(ctx)
+    groups = list(_find_conflicts(leases).items())
+    impersonated: dict[str, list[_Conflict]] = defaultdict(list)
+    for event in _find_impersonation(leases):
+        impersonated[event.lease.server].append(event)
+    for trusted_server, events in groups + list(impersonated.items()):
         first = events[0]
         suspects = {event.lease.server for event in events}
         fields = sorted({name for event in events for name in event.fields})
@@ -132,8 +157,13 @@ def detect_rogue_dhcp(ctx: DetectionContext) -> list[ThreatFinding]:
                 title="Sahte DHCP Sunucusu Şüphesi",
                 severity=ThreatSeverity.HIGH if _ROUTER in fields else ThreatSeverity.MEDIUM,
                 description=(
-                    f"{first.lease.server} adresi, daha önce görülen {trusted_server} DHCP sunucusuyla aynı ağda "
-                    f"farklı ayar dağıttı (çelişen: {', '.join(fields)}). Bu ayarı alan makinelerin trafiği başka "
+                    (
+                        f"{trusted_server} DHCP sunucusunun kimliğiyle aynı isteğe çelişen yanıtlar verildi; "
+                        "biri sunucuyu taklit ediyor olabilir "
+                        if first.lease.server == trusted_server else
+                        f"{first.lease.server} adresi, daha önce görülen {trusted_server} DHCP sunucusuyla aynı ağda "
+                        "farklı ayar dağıttı "
+                    ) + f" (çelişen: {', '.join(fields)}). Bu ayarı alan makinelerin trafiği başka "
                     "bir yere gidebilir. Ağa yanlışlıkla takılmış bir ev yönlendiricisi de aynı izi bırakır; ilk "
                     "görülen sunucunun meşru olduğu varsayımdır."
                 ),

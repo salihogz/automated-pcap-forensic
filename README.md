@@ -181,7 +181,7 @@ Each enriched IP gets one consensus verdict, computed once and reused by every f
 
 ### Damaged or partial captures
 
-A capture cut off mid-write (Ctrl+C, full disk) or corrupted halfway is still evidence. The tool keeps every packet it could read and states what is missing (truncation point, skipped packets, unreadable timestamps) in **every** output format, not just the log. Only a file that yields no packets at all is an error. Sizes are on-the-wire lengths, so captures taken with a short snap length (`tcpdump -s 96`) still report real traffic volume.
+A capture cut off mid-write (Ctrl+C, full disk) or corrupted halfway is still evidence. The tool keeps every packet it could read and states what is missing (truncation point, skipped packets, unreadable timestamps, unsupported link types, traffic inside tunnels, packets cut by a short snap length) in **every** output format, not just the log, and marks the risk level "analiz eksik" (incomplete). Only a file that yields no packets at all is an error. Sizes are on-the-wire lengths, so captures taken with a short snap length (`tcpdump -s 96`) still report real traffic volume.
 
 ### The demo capture
 
@@ -223,17 +223,17 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 | `SEC-PORT-SCAN-001` | Many distinct destination ports contacted within a time window |
 | `SEC-SYN-SCAN-001` | TCP SYN scanning at the flag level (one source → many ports) |
 | `SEC-HOST-SWEEP-001` | Horizontal scanning: one source trying the same port on many hosts that never answer (worm spread, network discovery) |
-| `SEC-SYN-FLOOD-001` | Volumetric TCP SYN flood against a single service (grouped by target, since flood sources are usually spoofed) |
-| `SEC-UDP-FLOOD-001` | UDP flooding: heavy traffic to one host that goes *unanswered* (under 2% replies), whatever the port or source — MEDIUM |
-| `SEC-ICMP-FLOOD-001` | ICMP / ICMPv6 flooding, from 400 packets in 10 seconds (echo replies and error messages the target caused itself are not counted) |
+| `SEC-SYN-FLOOD-001` | Volumetric TCP SYN flood against one service, or spread over the ports of one host from 50 or more sources (grouped by target, since flood sources are usually spoofed; connections that both sides really used are not counted) |
+| `SEC-UDP-FLOOD-001` | UDP flooding: heavy traffic to one host that goes *unanswered* (under 2% replies per source), whatever the port or source — MEDIUM, LOW for a single stream or log-collection ports |
+| `SEC-ICMP-FLOOD-001` | ICMP / ICMPv6 flooding, from 400 packets in 10 seconds, from one host or from 50 or more spoofed sources (echo replies and error messages the target caused itself are not counted) |
 | `SEC-FAILED-TCP-001` | Bursts of TCP SYNs that were never answered by a SYN-ACK (RST-refused connections count as failed) |
-| `SEC-LOGIN-BURST-001` | Many *accepted* connections from one host to a login service (FTP, SSH, Telnet, MSSQL, MySQL, RDP, VNC) in 5 minutes, or 5 short SSH attempts within a minute: possible password guessing — MEDIUM |
+| `SEC-LOGIN-BURST-001` | Many *accepted* connections from one host to a login service (FTP, SSH, Telnet, POP3, IMAP, SMB, MSSQL, MySQL, RDP, VNC) in 5 minutes, 20 FTP/POP3 passwords inside one connection, or 5 short SSH attempts within a minute: possible password guessing — MEDIUM |
 | `SEC-LOGIN-SPRAY-001` | Short logins to one service from 15 or more different sources: a password list split over many addresses — MEDIUM |
 | `SEC-LATERAL-001` | One internal host *connecting* to 10 or more internal hosts over SMB, RDP or WinRM within 5 minutes — MEDIUM |
 | `SEC-EXPOSED-DB-001` | An internal database answering a connection from the internet — HIGH |
 | `SEC-EXPOSED-REMOTE-001` | Two-way RDP, SMB, VNC or WinRM traffic with an address on the internet — MEDIUM |
 | `SEC-AMPLIFICATION-001` | Large UDP replies nobody asked for, from 10 or more servers (DNS, NTP, SNMP, memcached...) — HIGH |
-| `SEC-TCP-FLOOD-001` | ACK, RST or SYN-ACK packets that belong to no connection, piled on one host — HIGH |
+| `SEC-TCP-FLOOD-001` | ACK, RST, SYN-ACK, FIN or invalid-flag packets that belong to no connection, piled on one host — HIGH |
 | `SEC-SLOWLORIS-001` | One source holding 50 or more nearly idle connections to a web server — MEDIUM |
 | `SEC-BEACON-001` | Connections to the same public service at regular intervals, as malware does to reach its controller — LOW, because updaters and analytics do it too (INFO for a short list of known ones) |
 | `SEC-SPAM-001` | One host trying many different outside mail servers on port 25 within 5 minutes, connected or not — MEDIUM, because a real mail server does the same |
@@ -241,13 +241,13 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 | `SEC-PING-SWEEP-001` | One host pinging many different hosts within a minute — LOW, because monitoring software does it too |
 | `SEC-P2P-001` | One host calling many outside addresses over UDP on scattered ports, part of them silent, as peer-to-peer botnets do — LOW, because BitTorrent looks the same |
 | `SEC-ICMP-TUNNEL-001` | Data carried inside ping: replies whose size matches no recent request, in several sizes — HIGH |
-| `SEC-DNS-TUNNEL-001` | DNS tunneling: many *distinct* data-carrying names (CRITICAL) or heavy TXT/NULL/CNAME polling (HIGH) per client and base domain |
+| `SEC-DNS-TUNNEL-001` | DNS tunneling: many *distinct* data-carrying names (CRITICAL) or heavy TXT/NULL/CNAME polling (HIGH) per client and base domain; LOW when every name carries just one file hash (antivirus lookups) |
 | `SEC-LONG-DOMAIN-001` | Abnormally long domain names |
 | `SEC-DGA-001` | Algorithmically generated (DGA) registrable domains — MEDIUM, HIGH from 3 distinct names |
 | `SEC-DGA-002` | Random-looking *sub*domains (INFO, no effect on the risk score; normal for CDNs and cloud services) |
-| `SEC-EXFIL-001` | Large outbound data transfers to public IPs (for IPv6 the direction is inferred from who opened the flow, reported as HIGH) |
+| `SEC-EXFIL-001` | Large outbound data transfers to public IPs (for IPv6 the direction is inferred from who opened the flow, reported as HIGH). Data served to a client that connected from outside is LOW |
 | `SEC-SLOW-EXFIL-001` | The same volume spread over up to 6 hours, almost entirely one-way — MEDIUM |
-| `SEC-SQLI-001` | SQL injection in the address or body of a plain HTTP request — MEDIUM, HIGH when 3 different attempts got a 2xx answer |
+| `SEC-SQLI-001` | SQL injection in the address, body, cookies or other headers of a plain HTTP request — MEDIUM, HIGH when 3 different attempts got a 2xx answer |
 | `SEC-XSS-001` | Script code sent to a web server — MEDIUM, LOW when it got no 2xx answer |
 | `SEC-CMDI-001` | Operating-system commands sent to a web server — MEDIUM, HIGH with a 2xx answer |
 | `SEC-TRAVERSAL-001` | `../` paths and reads of sensitive files — MEDIUM, HIGH with a 2xx answer |
@@ -262,10 +262,10 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 | `SEC-NXDOMAIN-001` | Many different domains that do not exist, as malware looking for its controller asks — LOW or MEDIUM |
 | `SEC-DNS-REBIND-001` | A name that moves from a public to an internal address — MEDIUM |
 | `SEC-DNS-SPOOF-001` | Contradicting answers to one DNS query: HIGH when they repeatedly point inside the network, LOW or INFO when both are public (providers do this). Transaction ID guessing — HIGH |
-| `SEC-LLMNR-POISON-001` | One host answering for many different local names (Responder) — HIGH |
-| `SEC-ARP-SPOOF-001` | An IP address switching between MAC addresses — MEDIUM or HIGH |
+| `SEC-LLMNR-POISON-001` | One host answering for many different local names (Responder) — HIGH; for many mDNS names, or for `wpad` to several machines — MEDIUM |
+| `SEC-ARP-SPOOF-001` | An IP address switching between MAC addresses, or ARP answers nobody asked for that claim someone else's address — MEDIUM or HIGH |
 | `SEC-ROGUE-RA-001` | A second IPv6 router announcing itself, or a flood of announcements — MEDIUM or HIGH |
-| `SEC-ROGUE-DHCP-001` | A second DHCP server giving out different settings — MEDIUM or HIGH |
+| `SEC-ROGUE-DHCP-001` | A second DHCP server giving out different settings, also when it copies the real server's identity — MEDIUM or HIGH |
 | `SEC-DHCP-STARVE-001` | DHCP requests from 50 or more MAC addresses within a minute — MEDIUM or HIGH |
 | `SEC-OLD-TLS-001` | TLS 1.1 or older in use — INFO |
 | `SEC-BAD-CERT-001` | Expired or self-signed certificates — LOW or INFO |
@@ -435,7 +435,7 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
   | DNS tunnels | 12 of 12 reported as tunneling |
   | Botnet captures | infected host reported in 9 of 10 |
   | Normal traffic | no finding above LOW in 8 of 9; the other really contains an attack: 70 RDP logins from one outside host, all with the user name `a` |
-  | Benign DNS | no finding above LOW in 5 of 6; a crawler resolving a million sites is reported as tunneling |
+  | Benign DNS | no finding above LOW in 5 of 6; a crawler resolving a million sites is reported for generated-looking names (DGA) |
 
   The miss is a bot whose only traffic was 40 ordinary HTTP connections. The UDP flood, login burst and beacon rules and two false-alarm fixes were tuned on this same data, so these figures are not from unseen captures.
 - **Measured on captures not used for tuning** (thresholds were fixed first and not changed afterwards):
@@ -473,10 +473,11 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
   | Real tools in an isolated lab | ARP spoofing (arpspoof), web scan (Nmap), web password guessing (Hydra) |
   | **Generated packets only**, no real attack capture | LLMNR poisoning, rogue router, rogue DHCP, DHCP starvation, DNS spoofing and rebinding, ransomware, Kerberos guessing, Kerberoasting |
 
-  Known misses: Impacket `smbexec` (its service call does not travel over SMB), encrypted SMB3, web attacks over HTTPS, request bodies sent in a separate packet, and one public ARP poisoning sample with only 4 packets.
+  Known misses: Impacket `smbexec` (its service call does not travel over SMB), encrypted SMB3, web attacks over HTTPS, and attack text after the first 1,024 bytes of a request body.
 - **What those 13 rules confuse or miss.** A busy mail server (60 servers in 4 minutes) triggers the spam rule, and a monitoring host that pings 40 machines triggers the ping rule. Management and backup servers look like lateral movement, and backups look like slow exfiltration; the findings say so. The normal captures contain no inbound connection from the internet to a private address, so the false alarm rate of the two exposed-service rules is unknown. Networks that use public addresses internally are not covered by those two. Slowloris over HTTPS or from many sources, reflection from fewer than 10 servers, P2P botnets on TCP or one fixed port, and ICMP tunnels with constant-size replies are missed.
+- **An independent audit found 35 defects in the 60-rule version**: missed attacks, false alarms and two reporting failures. 33 are fixed and covered by `tests/test_audit_regressions.py`. Not changed: SNMP packets are still read slowly (3-6 ms each), and a scan that lasts for an hour still gives one JSON/CSV finding per minute (the HTML and PDF reports merge them). The audit also lists attacks that remain out of reach: beacons with random timing, over UDP or inside one connection; tunnels split over many domains or kept slow; short or dictionary-based DGA names; a forged virtual-router MAC address; cleartext FTP, POP3 and Telnet passwords.
 - **Reflection can also be blamed on the reflectors.** In one DNS reflection capture `SEC-PORT-SCAN-001` reports the abused DNS servers as port scanners, next to the correct reflection finding.
-- **UDP flood detection relies on missing replies.** One-way streams (IP cameras, log collectors) and captures that see only one direction can look the same, hence MEDIUM; a flood whose target answers is not reported.
+- **UDP flood detection relies on missing replies.** One-way streams (IP cameras, log collectors) and captures that see only one direction can look the same, hence MEDIUM (LOW for the recognisable ones); a flood whose target answers every source is not reported.
 - **Regular connections are not proof of malware.** `SEC-BEACON-001` also matches updaters and analytics; only those listed in `BEACON_KNOWN_SERVICES` drop to INFO. It misses malware that randomises its timing, keeps one connection open, uses UDP or DNS, or connects fewer than 10 times during the capture.
 - **Login bursts show attempts, not outcomes.** The rule counts connections, not passwords; whether one was tried or accepted is not visible. The SSH limit for short lists (1,500 to 3,200 bytes sent per connection) is narrow, so a tool with post-quantum key exchange can slip past it. MSSQL and VNC are untested.
 - **Encrypted traffic is not decrypted**; rules work on metadata, timing and volume.

@@ -60,7 +60,11 @@ def detect_amplification(ctx: DetectionContext) -> list[ThreatFinding]:
                     group_requests.add((pkt.src_ip, pkt.dst_port))
 
     replies: dict[tuple[str, int], list[PacketInfo]] = defaultdict(list)
+    # Büyük yanıt IP parçalarına bölünür; ilk olmayan parçada port yoktur ama hacmin çoğu oradadır.
+    fragments: dict[tuple[str, str], list[PacketInfo]] = defaultdict(list)
     for pkt in ctx.packets:
+        if pkt.transport_protocol == "UDP" and pkt.src_port is None and pkt.src_ip and pkt.dst_ip:
+            fragments[pkt.src_ip, pkt.dst_ip].append(pkt)
         if (
             pkt.transport_protocol != "UDP" or pkt.src_port not in ports
             or not pkt.src_ip or not pkt.dst_ip or pkt.epoch_time <= 0
@@ -90,7 +94,10 @@ def detect_amplification(ctx: DetectionContext) -> list[ThreatFinding]:
             packets, time_window, config.AMPLIFICATION_SERVER_THRESHOLD, lambda p: p.src_ip
         ):
             window = packets[left:right]
-            total_bytes = sum(p.length for p in window)
+            total_bytes = sum(p.length for p in window) + sum(
+                p.length for server in servers for p in fragments.get((str(server), dst_ip), ())
+                if window[0].epoch_time <= p.epoch_time <= window[-1].epoch_time + 1
+            )
             if total_bytes < config.AMPLIFICATION_MIN_BYTES:
                 continue
             service = _SERVICE_NAMES.get(service_port, "UDP")
