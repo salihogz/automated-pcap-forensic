@@ -24,6 +24,7 @@ from modules.app_layer.message_streams import Check
 from modules.app_layer.reader import AppMessage, AppReader
 from modules.app_layer.segments import has_valid_checksum
 from modules.capture_stream import CaptureStream
+from modules.fast_dns import read_moved_dns
 from modules.fast_headers import HeaderFields, HeaderReader, as_ethernet
 from modules.ip_fragments import FragmentAssembler
 from modules.mirror_copies import CopyDetector
@@ -409,7 +410,15 @@ class PCAPParser:
         dns_is_response = False
         dns_rcode = dns_transaction_id = None
 
-        if application_protocol == "DNS":
+        moved = None
+        if application_protocol is None and isinstance(transport_layer, UDP) and (
+            transport_layer.len == len(transport_layer.original)
+        ):
+            moved = read_moved_dns(src_port or 0, dst_port or 0, transport_layer.original[8:])
+        if moved is not None:
+            application_protocol = "DNS"
+            dns_query_name, dns_query_type, dns_is_response, dns_answers, dns_rcode, dns_transaction_id = moved
+        elif application_protocol == "DNS":
             dns_answers = read_dns_answers(packet)
             dns_query_name, dns_query_type = read_dns_query(packet)
             dns_layer = packet.getlayer(DNS)

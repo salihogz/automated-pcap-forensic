@@ -217,6 +217,81 @@ def _scan_window_for_threshold(
     return findings
 
 
+def _find_spread_scans(ctx: DetectionContext, reported: set[tuple[str | None, str | None]]) -> list[ThreatFinding]:
+    """Kaynak başına eşiğin altında kalan taramalar: bir saate yayılmış ya da birçok kaynağa bölünmüş.
+
+    Yalnız YANITSIZ ya da reddedilen SYN sayılır; açık servislerini kullanan istemciler tarama
+    değildir. Bir daha denenen kapalı servisler de aynı izi bırakabildiğinden önem LOW'dur.
+    """
+    findings: list[ThreatFinding] = []
+    pairs: dict[tuple[str, str], list[PacketInfo]] = defaultdict(list)
+    targets: dict[str, list[PacketInfo]] = defaultdict(list)
+    for packet in ctx.failed_syns:
+        if is_valid_transport_packet(packet) and (packet.src_ip, packet.dst_ip) not in reported:
+            pairs[packet.src_ip, packet.dst_ip].append(packet)  # type: ignore[index]
+            targets[packet.dst_ip].append(packet)  # type: ignore[index]
+
+    slow_targets = set()
+    for pair, packets in pairs.items():
+        if len({packet.dst_port for packet in packets}) < config.PORT_SCAN_SLOW_PORT_THRESHOLD:
+            continue
+        found = _scan_window_for_threshold(
+            ip_pair=pair,
+            packets_for_pair=packets,
+            time_window=config.PORT_SCAN_SLOW_TIME_WINDOW_SECONDS,
+            port_threshold=config.PORT_SCAN_SLOW_PORT_THRESHOLD,
+            rule_id="SEC-PORT-SCAN-001",
+            title="Yavaş Port Taraması Şüphesi",
+            severity=ThreatSeverity.LOW,
+            description_fmt=(
+                "{src_ip} adresinin {dst_ip} üzerindeki {count} farklı porta yaptığı bağlantı istekleri "
+                "{time_window} saniyelik pencerede yanıtsız kaldı ya da reddedildi. Hız eşiğinin altında kalmak "
+                "için yavaşlatılmış bir tarama olabilir."
+            ),
+            served=ctx.served_connections,
+        )
+        if found:
+            findings += found
+            slow_targets.add(pair[1])
+
+    window = config.PORT_SCAN_TIME_WINDOW_SECONDS
+    for target, packets in targets.items():
+        if target in slow_targets:
+            continue
+        packets.sort(key=lambda packet: packet.epoch_time)
+        for left, right, ports in slide_distinct_windows(
+            packets, window, config.PORT_SCAN_DISTRIBUTED_PORT_THRESHOLD, lambda packet: packet.dst_port
+        ):
+            found = packets[left:right]
+            sources = sorted({packet.src_ip or "" for packet in found})
+            if len(sources) < config.PORT_SCAN_DISTRIBUTED_SOURCE_THRESHOLD:
+                continue
+            findings.append(ThreatFinding(
+                rule_id="SEC-PORT-SCAN-001",
+                title="Dağıtık Port Taraması Şüphesi",
+                severity=ThreatSeverity.LOW,
+                description=(
+                    f"{target} adresinin {len(ports)} farklı portuna {window} saniye içinde {len(sources)} farklı "
+                    "kaynaktan gelen bağlantı istekleri yanıtsız kaldı ya da reddedildi; hiçbir kaynak tek başına "
+                    "eşiğe ulaşmadı. Birçok adrese bölünmüş bir tarama olabilir."
+                ),
+                evidence={
+                    "distinct_port_count": len(ports),
+                    "distinct_source_count": len(sources),
+                    "time_window_seconds": window,
+                    "first_seen_epoch": found[0].epoch_time,
+                    "last_seen_epoch": found[-1].epoch_time,
+                    "sampled_ports": sorted(ports)[:10],  # type: ignore[type-var]
+                    "sampled_sources": sources[:10],
+                    "total_packets_in_window": len(found),
+                },
+                source="VARIOUS",
+                destination=target,
+                timestamp=found[0].epoch_time,
+            ))
+    return findings
+
+
 def detect_port_scan(ctx: DetectionContext) -> list[ThreatFinding]:
     """Aynı kaynak IP'nin aynı hedefe kısa sürede çok sayıda farklı portla erişimini tespit eder.
 
@@ -304,6 +379,7 @@ def detect_port_scan(ctx: DetectionContext) -> list[ThreatFinding]:
                 served=ctx.served_connections,
             )
 
+    findings += _find_spread_scans(ctx, {(finding.source, finding.destination) for finding in findings})
     logger.info("Port Scan kuralı tamamlandı. %d bulgu üretildi.", len(findings))
     return findings
 

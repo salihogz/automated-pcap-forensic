@@ -20,6 +20,8 @@ EVIDENCE_LABELS: Final[dict[str, str]] = {
     "distinct_port_count": "Farklı Port Sayısı",
     "distinct_host_count": "Farklı Host Sayısı",
     "distinct_source_count": "Farklı Kaynak Sayısı",
+    "distinct_domain_count": "Farklı Alan Adı Sayısı",
+    "sampled_domains": "Örneklenen Alan Adları",
     "distinct_query_count": "Farklı Sorgu Adı Sayısı",
     "sampled_hosts": "Örneklenen Hostlar",
     "sampled_sources": "Örneklenen Kaynaklar",

@@ -5,6 +5,8 @@
 # --------------------------------------------------------------------
 DNS_TUNNEL_TIME_WINDOW_SECONDS: int = 60
 DNS_TUNNEL_QUERY_COUNT_THRESHOLD: int = 30
+# Veri birçok alana bölünmüşse istemcinin bütün alanlarda sorduğu farklı ad (LOW).
+DNS_TUNNEL_SPREAD_QUERY_THRESHOLD: int = 60
 # Alt alan adı bu uzunluktaysa veri taşıyor olabilir. Olağan alt alanlar
 # ("www", "api", RBL sorgusundaki ters IP) bunun altında kalır.
 DNS_TUNNEL_MIN_SUBDOMAIN_LENGTH: int = 20

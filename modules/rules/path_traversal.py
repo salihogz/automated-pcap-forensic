@@ -13,6 +13,7 @@ from modules.rules.web_requests import (
     BODY,
     HEADER,
     PATH,
+    SEARCH_NAMES,
     USER_AGENT,
     RequestValue,
     WebHit,
@@ -45,7 +46,6 @@ _LOCAL_FILE: Final = re.compile(
     r"\A\s*+(?:file:/{2,3}|(?:php|expect|phar|zip)://|/+etc/+(?:passwd|shadow)\b|/+proc/+self/"
     r"|[a-z]:[/\\]+(?:windows|winnt|boot\.ini)\b)", _FLAGS,
 )
-_SEARCH_NAMES: Final[frozenset[str]] = frozenset({"q", "s", "query", "search", "keyword", "ara", "arama"})
 _PROBED_PATH: Final = re.compile(
     r"/(?:\.(?:env(?:\.[\w-]{1,20})?|git/(?:config|head|index)|svn/(?:entries|wc\.db)|hg/hgrc|aws/credentials"
     r"|ssh/\w{1,20}|htpasswd|npmrc|git-credentials|docker/config\.json|bash_history)"
@@ -73,7 +73,7 @@ def _inspect_value(request: WebRequest, value: RequestValue) -> WebHit | None:
             return make_hit(request, value, position, "Dizin atlama", weak=True)
     # Alan adı olmayan değer (JSON, düz gövde) dosya parametresi olduğunu göstermez.
     if value.name and (match := _LOCAL_FILE.match(text)) is not None:
-        weak = value.name.lower() in _SEARCH_NAMES
+        weak = value.name.lower() in SEARCH_NAMES
         return make_hit(request, value, match.start(), "Yerel dosya okuma", weak=weak)
     return None
 

@@ -36,6 +36,7 @@ class LoginStep(Enum):
     PASSWORD_ASKED = "password_asked"
     NAME_ASKED = "name_asked"
     TYPED = "typed"
+    REFUSED = "refused"  # sunucu parolayı reddetti
 
 
 def read_auth_command(payload: bytes) -> LoginStep | None:
@@ -69,6 +70,8 @@ def read_login_step(payload: bytes, src_port: int, dst_port: int) -> LoginStep |
     """SMTP, POP3, IMAP ve Telnet yükündeki adım; başka portta ya da başka içerikte None."""
     if dst_port in SMTP_PORTS or dst_port == _POP3_PORT:
         return read_auth_command(payload)
+    if src_port in SMTP_PORTS and payload[:4] in (b"535 ", b"535-"):  # RFC 4954: kimlik bilgisi geçersiz
+        return LoginStep.REFUSED
     if src_port in SMTP_PORTS or src_port in (_POP3_PORT, _IMAP_PORT):
         return read_continue(payload)
     if src_port in TELNET_PORTS:

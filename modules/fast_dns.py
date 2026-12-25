@@ -35,6 +35,9 @@ _NAME_TYPES = frozenset({2, 3, 4, 5, 12, 39})  # NS, MD, MF, CNAME, PTR, DNAME
 _STRUCTURED_TYPES = frozenset(DNSRR_DISPATCHER) - {_SOA, _MX, _SRV, _OPT}
 _ADDRESS_FAMILIES = {_A: (AF_INET, 4), _AAAA: (AF_INET6, 16)}
 _SOA_NUMBERS = 20
+_MIN_MESSAGE = 17  # başlık, kök ad, tip ve sınıf
+# DNS'in kendi yolu (53) ve aynı biçimi kullanan, ayrı okuyucusu olan protokoller.
+_OTHER_NAME_PORTS = frozenset({53, 137, 138, 5353, 5355})
 
 
 class DnsFields(NamedTuple):
@@ -127,6 +130,20 @@ def read_record(message: bytes, offset: int, *, is_question: bool) -> tuple[int,
         return record_type, inet_ntop(family[0], message[start:end]) if family else None, end
     except (_UnusualError, IndexError, struct.error, ValueError):
         return None
+
+
+def read_moved_dns(src_port: int, dst_port: int, payload: bytes) -> DnsFields | None:
+    """53 dışındaki bir UDP portunda DNS sorusu ya da yanıtı; değilse None.
+
+    Tünel, sunucusunu 5300 portuna taşıyarak bütün DNS kurallarından kaçıyordu. Port kanıt
+    olmadığından mesajın son baytına kadar sağlam olması aranır; ilk karşılaştırmalar (tek soru,
+    sıradan sorgu türü) ilgisiz yükün hemen hepsini eler.
+    """
+    if len(payload) < _MIN_MESSAGE or payload[4:6] != b"\0\1" or payload[2] & 0x78 or payload[3] & 0x40:
+        return None
+    if src_port in _OTHER_NAME_PORTS or dst_port in _OTHER_NAME_PORTS:
+        return None
+    return read_dns(payload)
 
 
 def read_dns(message: bytes) -> DnsFields | None:

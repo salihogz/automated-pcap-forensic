@@ -8,6 +8,12 @@
 # hedef port sayısı bu eşiği aşarsa Port Scan olarak değerlendirilir.
 PORT_SCAN_TIME_WINDOW_SECONDS: int = 60
 PORT_SCAN_PORT_THRESHOLD: int = 15
+# Hız eşiğinin altında kalan taramalar yalnız YANITSIZ kalan bağlantılarla ve LOW olarak bildirilir:
+# tek kaynağın bir saatte denediği portlar ile birçok kaynağın birlikte denediği portlar.
+PORT_SCAN_SLOW_PORT_THRESHOLD: int = 30
+PORT_SCAN_SLOW_TIME_WINDOW_SECONDS: int = 3600
+PORT_SCAN_DISTRIBUTED_PORT_THRESHOLD: int = 50
+PORT_SCAN_DISTRIBUTED_SOURCE_THRESHOLD: int = 5
 
 # Ephemeral (geçici/istemci) port aralığının başlangıcı. Linux varsayılanı
 # 32768-60999, IANA önerisi 49152-65535'tir; ikisini de kapsayacak şekilde
@@ -246,6 +252,8 @@ LOGIN_SPRAY_SSH_MAX_SENT_BYTES: int = 4500
 SLOW_EXFIL_TIME_WINDOW_SECONDS: int = 21600
 SLOW_EXFIL_THRESHOLD_BYTES: int = 50 * 1024 * 1024
 SLOW_EXFIL_MIN_SENT_RATIO: int = 10
+# Bu oranla 10 arası LOW'dur. Görüntülü görüşmede iki yön birbirine yakındır; 4 kat fark onu dışarıda bırakır.
+SLOW_EXFIL_WEAK_SENT_RATIO: int = 4
 
 # --------------------------------------------------------------------
 # Threat Detection: Yansıtma (amplification) saldırısı

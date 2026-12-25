@@ -175,9 +175,11 @@ def test_pipelined_answers_are_paired_only_when_all_arrived(tmp_path):
     packets, _ = _parse(tmp_path, [_syn(), _segment(0, requests), _segment(0, missing * 40, back=True)])
     [finding] = _rules(packets, "SEC-WEB-SCAN-001")
     assert finding.evidence["missing_path_count"] == 40
-    # Bir yanıt eksikse hangisinin hangi isteğe ait olduğu bilinemez.
+    # Bir yanıt eksikse hangisinin hangi isteğe ait olduğu bilinemez, ama 39 adresin yok olduğu kesindir.
     packets, _ = _parse(tmp_path, [_syn(), _segment(0, requests), _segment(0, missing * 39, back=True)])
-    assert _rules(packets, "SEC-WEB-SCAN-001") == []
+    [finding] = _rules(packets, "SEC-WEB-SCAN-001")
+    assert finding.evidence["missing_path_count"] == 39
+    assert "bilinmiyor" in finding.description
 
 
 def _login(password=b"x"):

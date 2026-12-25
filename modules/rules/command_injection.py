@@ -9,6 +9,7 @@ from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.web_requests import (
     BODY,
+    SEARCH_NAMES,
     RequestValue,
     WebHit,
     WebRequest,
@@ -54,6 +55,11 @@ _HINT: Final = re.compile(
 _PATTERNS: Final = (
     ("Shellshock", re.compile(r"\A\s*+\(\)\s*+\{")),
     ("Ayraçla eklenmiş komut", re.compile(rf"(?:[;|&`\n]|\$\(){_BIN}(?:{_COMMANDS})", _FLAGS)),
+    # `/???/c?t /etc/passwd`: kabuk joker karakterli yolu komutun kendisine açar.
+    ("Joker karakterle gizlenmiş komut", re.compile(
+        rf"(?:[;|&`\n]|\$\()\s*+(?=/[^\s?*]{{0,40}}[?*])(?:/[\w?*\[\].-]{{1,20}}){{2,4}}{_GAP}(?:-\w|/|\.\.|~)",
+        _FLAGS,
+    )),
     # `id`, `ls` sıradan sözcük ve alan adıdır (`fields=name;id`). Yalnız sayı/IP
     # alanına eklendiyse ya da komut yerleştirme içindeyse sayılır.
     ("Ayraçla eklenmiş kısa komut", re.compile(
@@ -88,12 +94,16 @@ _CLASS_LOADER: Final = re.compile(
 _TEMPLATE_OPEN: Final = re.compile(r"\{[{%]|[$#*]\{|<%")
 
 
+# Kabuğun sildiği yazımlar: `c\\at`, `c$@at`, `c$*at`, `c${bos}at`, c``at. `${IFS}` boşluktur, silinmez.
+_SHELL_NOISE: Final = re.compile(r"\\(?=[\w/.-])|\$[@*]|\$\{(?!IFS)[a-z_]\w{0,30}\}|``|\$\(\)", _FLAGS)
 # Kabuk `c''at` ve `w'h'oami` yazımlarını düz komut olarak okur.
 _SPLIT_WORD: Final = re.compile(r"(?<=[a-z])(?:\'\'|\"\"|'([a-z]{1,8})'|\"([a-z]{1,8})\")(?=[a-z])", _FLAGS)
 
 
 def _is_weak(value: RequestValue, match: re.Match[str]) -> bool:
-    if is_prose(value.text, match.start()):
+    # Uzun düz yazı gövdede ve arama kutusunda olağandır. `ip=` gibi bir sorgu alanında değildir:
+    # yükün önüne 12 sözcük yazmak bulguyu LOW'a indiriyordu.
+    if is_prose(value.text, match.start()) and (value.location == BODY or value.name.lower() in SEARCH_NAMES):
         return True
     # Python kaynak kodu bu adları içerir; saldırıda ise bir şablon ayracının içindedirler.
     if value.location == BODY and match.group().startswith("__") and (
@@ -116,12 +126,16 @@ def _inspect(request: WebRequest) -> WebHit | None:
         if "'" in value.text or '"' in value.text:
             joined = _SPLIT_WORD.sub(lambda match: match.group(1) or match.group(2) or "", value.text)
             value = RequestValue(value.location, value.name, joined)
-        for technique, pattern in _PATTERNS:
-            if (match := pattern.search(value.text)) is None:
-                continue
-            if not _is_weak(value, match):
-                return make_hit(request, value, match.start(), technique)
-            weak = weak or make_hit(request, value, match.start(), technique, weak=True)
+        texts = [value]
+        if (cleaned := _SHELL_NOISE.sub("", value.text)) != value.text:
+            texts.append(RequestValue(value.location, value.name, cleaned))
+        for text in texts:
+            for technique, pattern in _PATTERNS:
+                if (match := pattern.search(text.text)) is None:
+                    continue
+                if not _is_weak(text, match):
+                    return make_hit(request, text, match.start(), technique)
+                weak = weak or make_hit(request, text, match.start(), technique, weak=True)
     return make_masked_hit(request, COMMAND_ATTACK) or weak
 
 

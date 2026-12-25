@@ -5,8 +5,10 @@ Yansıtma saldırılarını bulan ortak hesap.
 İki kural kullanır: SEC-AMPLIFICATION-001 bulguyu yazar, port taraması kuralı ise kurbana
 yanıt yağdıran aracı sunucuları tarayıcı saymaz.
 """
+import re
 from collections import defaultdict
 from dataclasses import dataclass
+from typing import Final
 
 import config
 from modules.models import PacketInfo
@@ -25,15 +27,22 @@ class Reflection:
     total_bytes: int
 
 
-def _is_group_address(ip: str) -> bool:
+_LOCAL_NETWORK: Final = re.compile(r"10\.|192\.168\.|169\.254\.|255\.|172\.(?:1[6-9]|2\d|3[01])\.")
+
+
+def _is_group_address(ip: str, other: str) -> bool:
     """Bir istekle birden çok makineye seslenen adres mi? (çoklu yayın ya da ağ yayını)
 
-    `ipaddress` yerine metne bakılır: bu denetim her farklı istek için çalışır.
+    `ipaddress` yerine metne bakılır: bu denetim her farklı istek için çalışır. `.255` ile biten
+    adres, /24'ten geniş genel ağlarda sıradan bir makinedir; oradaki kurban hiç görünmüyordu.
+    `other` konuştuğu taraftır: aynı /24'teyse adres ağ yayınıdır.
     """
     if ":" in ip:
         return ip.lower().startswith("ff")
     first, _, _ = ip.partition(".")
-    return ip.endswith(".255") or (first.isdigit() and 224 <= int(first) <= 239)
+    if ip.endswith(".255"):
+        return _LOCAL_NETWORK.match(ip) is not None or (":" not in other and share_network(ip, other))
+    return first.isdigit() and 224 <= int(first) <= 239
 
 
 def find_reflections(packets: list[PacketInfo]) -> list[Reflection]:
@@ -50,7 +59,7 @@ def find_reflections(packets: list[PacketInfo]) -> list[Reflection]:
             request = (pkt.src_ip, pkt.dst_ip, pkt.dst_port)
             if request not in requests:
                 requests.add(request)
-                if _is_group_address(pkt.dst_ip):
+                if _is_group_address(pkt.dst_ip, pkt.src_ip):
                     group_requests.add((pkt.src_ip, pkt.dst_port))
 
     replies: dict[tuple[str, int], list[PacketInfo]] = defaultdict(list)
@@ -74,7 +83,9 @@ def find_reflections(packets: list[PacketInfo]) -> list[Reflection]:
     fragment_totals = {pair: RunningTotal(parts) for pair, parts in fragments.items()}
 
     for (dst_ip, service_port), received in replies.items():
-        if len(received) < config.AMPLIFICATION_SERVER_THRESHOLD or _is_group_address(dst_ip):
+        if len(received) < config.AMPLIFICATION_SERVER_THRESHOLD or _is_group_address(
+            dst_ip, received[0].src_ip or ""
+        ):
             continue
         if (dst_ip, service_port) in group_requests:
             # SSDP ve benzerinde tek çoklu yayın isteğine ağdaki her cihaz yanıt

@@ -64,10 +64,11 @@ def test_interim_reply_is_not_the_answer():
 
 
 def test_overlapping_requests_get_no_status():
-    """Yanlış kod vermek yerine kodsuz bırakılır; kayma bağlantı bitene kadar bilinemez."""
+    """Yanlış kod vermek yerine kodsuz bırakılır; bütün yanıtlar gelince belirsizlik kalmaz."""
     packets = [_get("/a"), _get("/b", 1), _reply(200, 2), _reply(404, 3), _get("/c", 4), _reply(302, 5)]
 
-    assert _statuses(*packets) == [None, None, None]
+    assert _statuses(*packets) == [200, 404, 302]
+    assert _statuses(*packets[:3], *packets[4:]) == [None, None, None]
 
 
 def test_other_connection_does_not_answer():

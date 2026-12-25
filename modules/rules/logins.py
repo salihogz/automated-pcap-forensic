@@ -3,7 +3,7 @@
 Oturum denemesi kuralları: SEC-LOGIN-BURST-001 ve SEC-LOGIN-SPRAY-001.
 
 Servislerin çoğunda bağlantı sayılır. SMB ve IMAP'te sıradan istemciler de sık bağlanır;
-orada yalnız sunucunun REDDETTİĞİ parola sayılır.
+orada (ve SMTP'de) yalnız sunucunun REDDETTİĞİ parola sayılır.
 """
 import logging
 from collections import defaultdict
@@ -14,6 +14,7 @@ from typing import Final
 
 import config
 from modules.app_layer.ftp import LoginCommand
+from modules.app_layer.login_steps import LoginStep
 from modules.app_layer.mail_login import ImapLogin, ImapRefusal
 from modules.app_layer.smb import SmbMessage
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
@@ -24,6 +25,7 @@ from modules.rules.windows import slide_count_windows, slide_distinct_windows
 logger = logging.getLogger(__name__)
 
 _SERVICE_NAMES: Final[dict[int, str]] = {
+    25: "SMTP", 587: "SMTP", 2525: "SMTP",
     21: "FTP", 2121: "FTP", 22: "SSH", 23: "Telnet", 110: "POP3", 139: "SMB", 143: "IMAP", 445: "SMB", 1433: "MSSQL",
     2222: "SSH", 3306: "MySQL", 3389: "RDP", 5900: "VNC", 22222: "SSH",
 }
@@ -91,7 +93,7 @@ type _Service = tuple[str, str, int]  # kaynak, hedef, port
 
 
 def _collect_refusals(packets: list[PacketInfo]) -> dict[_Service, list[_Attempt]]:
-    """SMB ve IMAP sunucularının reddettiği parolalar, zamana göre sıralı."""
+    """SMB, IMAP ve SMTP sunucularının reddettiği parolalar, zamana göre sıralı."""
     refusals: dict[_Service, list[_Attempt]] = defaultdict(list)
     logins: dict[tuple, set[bytes]] = defaultdict(set)
     for packet in packets:
@@ -110,6 +112,8 @@ def _collect_refusals(packets: list[PacketInfo]) -> dict[_Service, list[_Attempt
         elif isinstance(app, ImapRefusal):
             asked = logins.get((packet.dst_ip, packet.dst_port, packet.src_ip), ())
             count = sum(is_login or tag in asked for tag, is_login in app.answers)
+        elif app is LoginStep.REFUSED:
+            count = 1
         else:
             continue
         attempt = _Attempt(packet.epoch_time, packet.dst_ip, packet.dst_port)
@@ -123,7 +127,7 @@ def _find_repeated_passwords(ctx: DetectionContext, reported: set[_Service]) -> 
     """Bağlantı sayısından bağımsız, parola başına sayılan denemeler.
 
     FTP/POP3: sunucu bağlantıyı kapatmıyorsa saldırgan yüzlerce parolayı tek bağlantıda
-    dener ve bağlantı sayan ölçü tek bir oturum görür. SMB/IMAP: bkz. dosya başı.
+    dener ve bağlantı sayan ölçü tek bir oturum görür. SMB/IMAP/SMTP: bkz. dosya başı.
     """
     groups: dict[_Service, list[_Attempt]] = defaultdict(list)
     for packet in ctx.app_packets:
@@ -215,7 +219,7 @@ def detect_login_bursts(ctx: DetectionContext) -> list[ThreatFinding]:
 
 
 def _find_distributed_refusals(ctx: DetectionContext) -> list[ThreatFinding]:
-    """Çok sayıda kaynağın aynı SMB ya da IMAP sunucusunda reddedilen parolaları."""
+    """Çok sayıda kaynağın aynı SMB, IMAP ya da SMTP sunucusunda reddedilen parolaları."""
     window = config.LOGIN_BURST_TIME_WINDOW_SECONDS
     servers: dict[tuple[str, int], list[_Attempt]] = defaultdict(list)
     for (_, dst_ip, dst_port), attempts in _collect_refusals(ctx.app_packets).items():

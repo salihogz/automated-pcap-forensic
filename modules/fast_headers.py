@@ -22,7 +22,7 @@ from typing import NamedTuple
 from scapy.all import TCP, UDP
 
 import config
-from modules.fast_dns import DnsFields, read_dns
+from modules.fast_dns import DnsFields, read_dns, read_moved_dns
 
 _ETHERNET_HEADER = 14
 _VLAN_TAG = 4
@@ -249,6 +249,12 @@ class HeaderReader:
                     return None
             elif dst_port not in harmless:
                 return None
+        if application is None and protocol == _UDP_NUMBER:
+            start = transport + _UDP_HEADER
+            if frame[transport + 4] << 8 | frame[transport + 5] == available and (
+                dns := read_moved_dns(src_port, dst_port, frame[start : transport + available])
+            ):
+                application = "DNS"
 
         # Her pakette çalışır; `HeaderFields(...)` çağrısı iki katı sürer (bkz. models.build_packet).
         return tuple.__new__(HeaderFields, (

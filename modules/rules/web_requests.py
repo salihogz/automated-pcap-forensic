@@ -23,6 +23,8 @@ QUERY: Final[str] = "sorgu"
 BODY: Final[str] = "gövde"
 USER_AGENT: Final[str] = "istemci kimliği"
 HEADER: Final[str] = "başlık"
+# Ziyaretçinin düz yazı yazdığı arama alanları; bir adres ya da dosya parametresi değildirler.
+SEARCH_NAMES: Final[frozenset[str]] = frozenset({"q", "s", "query", "search", "keyword", "ara", "arama"})
 _MASKED: Final[str] = "gizlenen alan"
 
 # İkiden çok kodlama katmanı meşru trafikte de saldırıda da nadirdir; sınır olmazsa

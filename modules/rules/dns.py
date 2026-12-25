@@ -91,6 +91,68 @@ def _collect_tunnel_queries(ctx: DetectionContext) -> dict[tuple[str, str], tupl
     return buckets
 
 
+def _find_carriers(dns_pkts: list[PacketInfo], base_domain: str) -> tuple[list[PacketInfo], list[PacketInfo]]:
+    """(veri taşıyabilecek adlar, bunlardan sıradan bir servisin kullanmadıkları)."""
+    suspicious_qtypes = set(config.DNS_TUNNEL_SUSPICIOUS_QTYPES)
+    carriers = [
+        p for p in dns_pkts
+        if p.dns_query_type in suspicious_qtypes or (
+            len(sub := _subdomain(p, base_domain)) >= config.DNS_TUNNEL_MIN_SUBDOMAIN_LENGTH
+            and (carries_encoded_data(sub) or is_scattered_data(sub) or is_fake_reverse_name(p.dns_query_name or ""))
+        )
+    ]
+    # Zayıf adlar ayrı sayılır: aynı pencereye karışsalar gerçek bir Cobalt Strike tünelinin
+    # CRITICAL bulgusunu LOW'a çekiyorlardı.
+    strong = [
+        p for p in carriers
+        if is_fake_reverse_name(p.dns_query_name or "")
+        or not is_weak_carrier(_subdomain(p, base_domain), p.dns_query_type in suspicious_qtypes)
+    ]
+    return carriers, strong
+
+
+def _find_spread_tunnels(names: dict[str, list[tuple[PacketInfo, str]]]) -> list[ThreatFinding]:
+    """Veriyi birçok alan adına bölen tünel: alan başına eşiğin altında, istemci başına üstünde.
+
+    Yalnız adın kendisi veri taşıyorsa sayılır; TXT tipi tek başına yetmez (posta sunucusu her
+    gönderen alan için TXT sorar). İçerik dağıtım ağlarının adları da kodlanmış göründüğünden
+    eşik iki kattır ve önem LOW'dur.
+    """
+    findings = []
+    window = config.DNS_TUNNEL_TIME_WINDOW_SECONDS
+    for client, found in names.items():
+        found.sort(key=lambda item: item[0].epoch_time)
+        packets = [packet for packet, _domain in found]
+        for left, right, distinct in slide_distinct_windows(
+            packets, window, config.DNS_TUNNEL_SPREAD_QUERY_THRESHOLD, lambda p: (p.dns_query_name or "").lower()
+        ):
+            domains = sorted({domain for _packet, domain in found[left:right]})
+            findings.append(ThreatFinding(
+                rule_id="SEC-DNS-TUNNEL-001",
+                title="Birçok Alana Yayılmış DNS Tünelleme Şüphesi",
+                severity=ThreatSeverity.LOW,
+                description=(
+                    f"{client} adresi {window} saniyede {len(domains)} farklı alan adı altında veri taşıyabilecek "
+                    f"{len(distinct)} farklı ad sordu; hiçbir alan tek başına eşiğe ulaşmadı. Veri birçok alana "
+                    "bölünmüş olabilir; çok sayıda içerik dağıtım ağı kullanan siteler de böyle görünür."
+                ),
+                evidence={
+                    "query_count": right - left,
+                    "distinct_query_count": len(distinct),
+                    "distinct_domain_count": len(domains),
+                    "sampled_domains": domains[:10],
+                    "time_window_seconds": window,
+                    "first_seen_epoch": packets[left].epoch_time,
+                    "last_seen_epoch": packets[right - 1].epoch_time,
+                    "sampled_queries": [p.dns_query_name for p in packets[left:left + 5]],
+                },
+                source=client,
+                destination=None,
+                timestamp=packets[left].epoch_time,
+            ))
+    return findings
+
+
 def _find_tunnel_windows(dns_pkts: list[PacketInfo], base_domain: str) -> list[tuple[list[PacketInfo], ThreatSeverity]]:
     """Veri taşıyan farklı adların, yoksa şüpheli tipteki sorguların eşiği aştığı pencereler."""
     threshold = config.DNS_TUNNEL_QUERY_COUNT_THRESHOLD
@@ -100,13 +162,7 @@ def _find_tunnel_windows(dns_pkts: list[PacketInfo], base_domain: str) -> list[t
         p for p in dns_pkts
         if p.dns_query_type in suspicious_qtypes and not is_address_lookup(_subdomain(p, base_domain))
     ]
-    carriers = [
-        p for p in dns_pkts
-        if p.dns_query_type in suspicious_qtypes or (
-            len(sub := _subdomain(p, base_domain)) >= config.DNS_TUNNEL_MIN_SUBDOMAIN_LENGTH
-            and (carries_encoded_data(sub) or is_scattered_data(sub) or is_fake_reverse_name(p.dns_query_name or ""))
-        )
-    ]
+    carriers, strong = _find_carriers(dns_pkts, base_domain)
 
     def windows(pkts: list[PacketInfo], severity: ThreatSeverity) -> list[tuple[list[PacketInfo], ThreatSeverity]]:
         return [
@@ -116,13 +172,6 @@ def _find_tunnel_windows(dns_pkts: list[PacketInfo], base_domain: str) -> list[t
             )
         ]
 
-    # Zayıf adlar ayrı sayılır: aynı pencereye karışsalar gerçek bir Cobalt Strike tünelinin
-    # CRITICAL bulgusunu LOW'a çekiyorlardı.
-    strong = [
-        p for p in carriers
-        if is_fake_reverse_name(p.dns_query_name or "")
-        or not is_weak_carrier(_subdomain(p, base_domain), p.dns_query_type in suspicious_qtypes)
-    ]
     return windows(strong, ThreatSeverity.CRITICAL) or [
         (suspicious[left:right], ThreatSeverity.HIGH)
         for left, right in slide_count_windows(suspicious, config.DNS_TUNNEL_TIME_WINDOW_SECONDS, threshold)
@@ -144,6 +193,7 @@ def detect_dns_tunneling(ctx: DetectionContext) -> list[ThreatFinding]:
       sorgusu ile 16 baytlık parçalara bölünmüş veri birbirinden ayrılamaz.
     * LOW: adların çoğu okunur sözcüklerden ya da ters yazılmış IP adresinden oluşuyorsa
       veya veri kısa etiketlere bölünmüş olabilirse; sıradan servisler de böyle sorar.
+    * LOW: veri taşıyan adlar birçok alana bölünmüşse (`_find_spread_tunnels`).
     * HIGH: aynı ada yoğun TXT/NULL/CNAME sorgusu. Veri burada yanıtla iner
       (komuta-kontrol kanalı), ad değişmek zorunda değildir.
     """
@@ -153,15 +203,21 @@ def detect_dns_tunneling(ctx: DetectionContext) -> list[ThreatFinding]:
     time_window = config.DNS_TUNNEL_TIME_WINDOW_SECONDS
     query_threshold = config.DNS_TUNNEL_QUERY_COUNT_THRESHOLD
     suspicious_qtypes = set(config.DNS_TUNNEL_SUSPICIOUS_QTYPES)
+    spread: dict[str, list[tuple[PacketInfo, str]]] = defaultdict(list)
 
     for (client, base_domain), (queries, responses) in _collect_tunnel_queries(ctx).items():
         # Yanıt, sorgunun adını tekrarlar; ikisini saymak trafiği iki kat
         # gösterir. Yanıtlar yalnızca sorgular yakalanmamışsa kullanılır.
         dns_pkts = sorted(queries or responses, key=lambda p: p.epoch_time)
-        if len(dns_pkts) < query_threshold:
-            continue
-
-        for window_pkts, severity in _find_tunnel_windows(dns_pkts, base_domain):
+        windows = _find_tunnel_windows(dns_pkts, base_domain) if len(dns_pkts) >= query_threshold else []
+        if not windows:
+            spread[client] += [
+                (p, base_domain) for p in _find_carriers(dns_pkts, base_domain)[1]
+                if p.dns_query_type not in suspicious_qtypes
+                or (carries_encoded_data(sub := _subdomain(p, base_domain))
+                    and len(sub) >= config.DNS_TUNNEL_MIN_SUBDOMAIN_LENGTH)
+            ]
+        for window_pkts, severity in windows:
             count = len(window_pkts)
             names = list({(p.dns_query_name or "").lower(): p.dns_query_name for p in window_pkts}.values())
             suspicious_count = sum(p.dns_query_type in suspicious_qtypes for p in window_pkts)
@@ -195,6 +251,7 @@ def detect_dns_tunneling(ctx: DetectionContext) -> list[ThreatFinding]:
                 )
             )
 
+    findings += _find_spread_tunnels(spread)
     logger.info("DNS Tunneling kuralı tamamlandı. %d bulgu üretildi.", len(findings))
     return findings
 

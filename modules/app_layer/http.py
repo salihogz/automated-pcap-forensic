@@ -51,6 +51,11 @@ _CHUNK_SIZE = re.compile(rb"(?:\r?\n)?([0-9A-Fa-f]{1,8})[ \t]*(?:;[^\r\n]{0,128}
 # Gövdenin maskeleme ve kesme için okunan ham kısmı.
 _BODY_READ = MAX_BODY + 2048
 _COMPRESSED = frozenset({b"gzip", b"x-gzip", b"deflate"})
+# Sunucular listeyi sondan başa açar; bundan uzun liste yalnız denetimi atlatmak içindir.
+_MAX_ENCODINGS = 4
+# Sıkıştırılmış yanıtın ilk 8 baytı ancak başlığı ve ilk blok gelince açılabilir.
+_COMPRESSED_MAGIC_READ = 512
+_FOLDED_LINE = re.compile(rb"\r?\n[ \t]+")
 _STORED_HEADERS = frozenset({
     b"host", b"user-agent", b"content-type", b"content-length", b"content-disposition", b"transfer-encoding",
     b"content-encoding",
@@ -91,7 +96,7 @@ class HttpMessage:
     body_start: str = ""
     # İsteğin bakılmayan bir kısmı var (uzun gövde, adres ya da başlık); rapora yazılır.
     body_cut: bool = False
-    # Yalnız yanıtta dolar. Sıkıştırılmış yanıt açılmaz, gzip imzası görünür.
+    # Yalnız yanıtta dolar; `Content-Encoding` açıldıktan sonraki ilk baytlar.
     body_magic: bytes = b""
     disposition_filename: str | None = None
     has_credentials: bool = False
@@ -145,7 +150,13 @@ def _read_suspect_headers(head: bytes, masker: Masker) -> tuple[tuple[str, str],
     """Saldırı izi taşıyan başlıklar. Çerezin yalnız izi taşıyan parçası alınır."""
     found = []
     seen = set()
-    for line in head.split(b"\n")[1:]:
+    lines = _unfold(head).split(b"\n")[1:]
+    if _FOLDED_LINE.search(head) is not None:
+        # Standart, bölünen satırı boşlukla birleştirir; kimi sunucu ise boşluğu da atar ve
+        # `${jn` + `di:ldap` bütünleşir. İkisi de aranır.
+        lines += _FOLDED_LINE.sub(b"", head).split(b"\n")[1:]
+        lines = list(dict.fromkeys(lines))
+    for line in lines:
         name, _, value = line.partition(b":")
         name = name.strip().lower()
         if name in _CREDENTIAL_HEADERS:
@@ -179,6 +190,11 @@ def _read_suspect_headers(head: bytes, masker: Masker) -> tuple[tuple[str, str],
                 if len(found) >= _MAX_SUSPECT_HEADERS:
                     return tuple(found)
     return tuple(found)
+
+
+def _unfold(head: bytes) -> bytes:
+    """Satır katlamasını (boşlukla başlayan devam satırı) tek satıra çevirir."""
+    return _FOLDED_LINE.sub(b" ", head) if b"\n " in head or b"\n\t" in head else head
 
 
 def _skip_blank_lines(payload: bytes | bytearray) -> int:
@@ -217,7 +233,9 @@ def measure_http(payload: bytes | bytearray) -> tuple[int, int | None]:
     if is_response and (status in (b"204", b"304") or status[:1] == b"1"):
         return 0, head_end
     have = len(payload) - head_end
-    wanted = _MAGIC_LENGTH if is_response else MAX_BODY
+    wanted = MAX_BODY
+    if is_response:
+        wanted = _COMPRESSED_MAGIC_READ if _read_encodings(headers) else _MAGIC_LENGTH
     if b"chunked" in headers.get(b"transfer-encoding", b"").lower():
         data, end = _read_chunks(bytes(payload[head_end:]), wanted)
         if end is not None:
@@ -238,7 +256,7 @@ def _read_headers(head: bytes, complete: bool) -> tuple[dict[bytes, bytes], bool
     """Saklanan başlıklar ve kimlik bilgisi başlığı görülüp görülmediği."""
     headers: dict[bytes, bytes] = {}
     has_credentials = False
-    lines = head.split(b"\n")
+    lines = _unfold(head).split(b"\n")
     last = len(lines) - 1
     for index in range(1, len(lines)):
         name, _, value = lines[index].partition(b":")
@@ -246,7 +264,11 @@ def _read_headers(head: bytes, complete: bool) -> tuple[dict[bytes, bytes], bool
         if name in _STORED_HEADERS:
             # Paket sınırında kesilen satır yarım bir ad verir; yanlış kanıttansa boş kalır.
             if complete or index != last:
-                headers.setdefault(name, value.strip())
+                value = value.strip()
+                if name == b"content-encoding" and name in headers:
+                    headers[name] += b"," + value  # aynı başlığın yinelenmesi tek listedir
+                else:
+                    headers.setdefault(name, value)
         elif name in _CREDENTIAL_HEADERS and value.strip():
             has_credentials = True
     return headers, has_credentials
@@ -269,8 +291,23 @@ def _read_filename(raw: bytes | None) -> str | None:
     return escape_text(name)[:_MAX_FILENAME] or None
 
 
+def _read_encodings(headers: dict[bytes, bytes]) -> list[bytes]:
+    """`Content-Encoding` listesi, uygulanma sırasıyla; hiçbir şey yapmayan `identity` hariç."""
+    names = (name.strip().lower() for name in headers.get(b"content-encoding", b"").split(b","))
+    return [name for name in names if name and name != b"identity"]
+
+
+def _decode_body(body: bytes, encodings: list[bytes]) -> tuple[bytes, bool]:
+    """(açılmış gövdenin başı, tamamı açılabildi mi)."""
+    if len(encodings) > _MAX_ENCODINGS or not _COMPRESSED.issuperset(encodings):
+        return body, not body
+    for _ in encodings:
+        body = _decompress(body)
+    return body, True
+
+
 def _decompress(body: bytes) -> bytes:
-    """İstek gövdesinin açılmış başı. Çıktı sınırlıdır: zip bombası belleği dolduramaz."""
+    """Gövdenin açılmış başı. Çıktı sınırlıdır: zip bombası belleği dolduramaz."""
     for window in (zlib.MAX_WBITS | 32, -zlib.MAX_WBITS):  # gzip/zlib, sonra başlıksız deflate
         try:
             return zlib.decompressobj(window).decompress(body, _BODY_READ) or body
@@ -322,8 +359,7 @@ def read_http(payload: bytes) -> HttpMessage | None:
         # Yoksa dosya imzası yerine parça uzunluğu okunur, bölünen anahtar kelime görünmezdi.
         body = _read_chunks(body, _BODY_READ)[0] or body
     body = body[:_BODY_READ]
-    if request is not None and headers.get(b"content-encoding", b"").lower() in _COMPRESSED:
-        body = _decompress(body)
+    body, is_decoded = _decode_body(body, _read_encodings(headers))
 
     def text(name: bytes, limit: int) -> str | None:
         value = headers.get(name)
@@ -350,7 +386,7 @@ def read_http(payload: bytes) -> HttpMessage | None:
         content_length=length,
         body_start=body_start or "",
         body_cut=request is not None and (
-            max(length or 0, len(body)) > MAX_BODY or len(request[1]) > _MAX_TARGET
+            not is_decoded or max(length or 0, len(body)) > MAX_BODY or len(request[1]) > _MAX_TARGET
             or len(suspect_headers) >= _MAX_SUSPECT_HEADERS
         ),
         body_magic=body[:_MAGIC_LENGTH] if response else b"",
