@@ -574,9 +574,13 @@ class TestSnapshotAndChartExceptions:
             html,
         )
 
-        # Boşlukları ve girintileri normalize et
-        lines = [line.strip() for line in html.splitlines() if line.strip()]
-        return "\n".join(lines)
+        return TestSnapshotAndChartExceptions.normalize_whitespace(html)
+
+    @staticmethod
+    def normalize_whitespace(html: str) -> str:
+        """Tarayıcının da yok saydığı boşlukları atar; etiketler ayrı satıra iner ki fark okunabilsin."""
+        html = re.sub(r"\s+", " ", html)
+        return re.sub(r"\s*(<[^>]*>)\s*", r"\n\1\n", html)
 
     def test_snapshot_matches_baseline(
         self,
@@ -615,10 +619,10 @@ class TestSnapshotAndChartExceptions:
         # snapshot testini "her zaman geçer" hale getirmek için değil, kasıtlı
         # değişiklikleri işlemek içindir.
         if os.getenv("UPDATE_SNAPSHOT") == "1":
-            snapshot_file.write_text(normalized_actual + "\n", encoding="utf-8")
+            snapshot_file.write_text(normalized_actual.strip() + "\n", encoding="utf-8")
             pytest.skip(f"Snapshot yeniden üretildi: {snapshot_file}")
 
-        expected_snapshot = snapshot_file.read_text(encoding="utf-8").strip()
+        expected_snapshot = self.normalize_whitespace(snapshot_file.read_text(encoding="utf-8"))
         assert normalized_actual == expected_snapshot
 
     def test_chart_builder_exception_handling(
