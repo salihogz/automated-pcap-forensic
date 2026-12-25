@@ -201,7 +201,11 @@ def _safe_get_json_key(payload: Any, *keys: str) -> str | None:
 
 
 def _extract_error_detail(response: requests.Response) -> str:
-    """4xx/5xx yanıtlarından JSON gövdesindeki hata mesajlarını/listelerini birleştirerek okur."""
+    """4xx/5xx yanıtlarından JSON gövdesindeki hata mesajlarını/listelerini birleştirerek okur.
+
+    Biçimler: VirusTotal `{"error": {"message"}}`, AbuseIPDB `{"errors": [{"detail"}]}`,
+    OTX `{"detail"}` ya da `{"message"}`.
+    """
     try:
         payload = response.json()
         if isinstance(payload, dict):
@@ -230,6 +234,24 @@ def _extract_error_detail(response: requests.Response) -> str:
     return response.reason or f"HTTP {response.status_code}"
 
 
+def _failed_result(
+    source: str, ip: str, code: ProviderErrorCode, message: str, queried_at: datetime | None = None
+) -> NormalizedIOCResult:
+    """Sağlayıcıdan yanıt alınamadığını bildiren, hükümsüz (None) sonuç."""
+    return NormalizedIOCResult(
+        source=source,
+        ip=ip,
+        is_malicious=None,
+        raw_score=None,
+        categories=(),
+        last_seen=None,
+        queried_at=queried_at or _utc_now(),
+        provider_error_code=code,
+        provider_error_message=message,
+        confidence=None,
+    )
+
+
 # ======================================================================
 # PROVIDER BASE
 # ======================================================================
@@ -249,17 +271,42 @@ class ThreatIntelProvider(ABC):
         return bool(self._api_key)
 
     @abstractmethod
+    def _request_for(self, ip: IPAddressType) -> tuple[str, dict[str, Any]]:
+        """Sorgunun (adresi, başlık ve parametreleri)."""
+
+    @abstractmethod
+    def _read_payload(self, payload: Any) -> dict[str, Any]:
+        """Yanıt gövdesinden sonucun sağlayıcıya özgü alanlarını okur; şema bozuksa ValueError."""
+
     def query(self, ip: str | IPAddressType) -> NormalizedIOCResult | None:
         """Verilen IP'yi provider'a sorgular ve normalize edilmiş sonucu döndürür."""
-        raise NotImplementedError
+        queried_at = _utc_now()
+        address = ipaddress.ip_address(ip) if isinstance(ip, str) else ip
+        url, options = self._request_for(address)
+        response, code, message = self._execute_request("GET", url, **options)
+        if response is None:
+            return _failed_result(
+                self.name, str(address), code or ProviderErrorCode.REQUEST_ERROR, message or "İstek başarısız oldu.",
+                queried_at,
+            )
+        try:
+            return NormalizedIOCResult(
+                source=self.name,
+                ip=str(address),
+                queried_at=queried_at,
+                provider_error_code=None,
+                provider_error_message=None,
+                **self._read_payload(response.json()),
+            )
+        except (ValueError, TypeError, requests.exceptions.JSONDecodeError) as exc:
+            self._log_warning("Yanıt ayrıştırılamadı: %s", exc)
+            return _failed_result(
+                self.name, str(address), ProviderErrorCode.PARSE_ERROR, f"JSON parse error: {exc}", queried_at
+            )
 
     def _log_warning(self, message: str, *args: Any) -> None:
         """Provider'a özel ortak loglama yardımcısı (Lazy formatting)."""
         logger.warning("[%s] " + message, self.name, *args)
-
-    def _extract_provider_error(self, response: requests.Response) -> str:
-        """Provider'a özgü hata JSON şemasını ayrıştırır. Alt sınıflar override edebilir."""
-        return _extract_error_detail(response)
 
     def _execute_request(
         self,
@@ -284,7 +331,7 @@ class ThreatIntelProvider(ABC):
             if response.ok and response.status_code < 300:
                 return response, None, None
 
-            error_msg = self._extract_provider_error(response)
+            error_msg = _extract_error_detail(response)
             formatted_msg = f"HTTP {response.status_code}: {error_msg}"
             self._log_warning("HTTP isteği başarısız oldu: %s", formatted_msg)
             code = (
@@ -304,27 +351,6 @@ class ThreatIntelProvider(ABC):
             self._log_warning("Beklenmeyen istek hatası: %s", exc)
             return None, ProviderErrorCode.REQUEST_ERROR, f"Request exception: {exc}"
 
-    def _build_error_result(
-        self,
-        ip: str,
-        error_code: ProviderErrorCode,
-        error_message: str,
-        queried_at: datetime,
-    ) -> NormalizedIOCResult:
-        """Sorgu başarısız olduğunda tutarlı bir hata sonucu üretir."""
-        return NormalizedIOCResult(
-            source=self.name,
-            ip=ip,
-            is_malicious=None,
-            raw_score=None,
-            categories=(),
-            last_seen=None,
-            queried_at=queried_at,
-            provider_error_code=error_code,
-            provider_error_message=error_message,
-            confidence=None,
-        )
-
 
 # ======================================================================
 # CONCRETE PROVIDERS
@@ -336,77 +362,31 @@ class VirusTotalProvider(ThreatIntelProvider):
 
     name: str = "VirusTotal"
 
-    def _extract_provider_error(self, response: requests.Response) -> str:
-        """VirusTotal v3 hata formatı: {"error": {"code": "...", "message": "..."}}"""
-        try:
-            payload = response.json()
-            msg = _safe_get_json_key(payload, "error", "message")
-            if msg:
-                return msg
-        except (ValueError, requests.exceptions.JSONDecodeError):
-            pass
-        return super()._extract_provider_error(response)
+    def _request_for(self, ip: IPAddressType) -> tuple[str, dict[str, Any]]:
+        return f"{config.VIRUSTOTAL_BASE_URL}/ip_addresses/{ip}", {"headers": {"x-apikey": self._api_key or ""}}
 
-    def query(self, ip: str | IPAddressType) -> NormalizedIOCResult | None:
-        queried_at = _utc_now()
-        ip_str = str(ip)
-        url = f"{config.VIRUSTOTAL_BASE_URL}/ip_addresses/{ip_str}"
-        headers = {"x-apikey": self._api_key or ""}
-
-        response, err_code, err_msg = self._execute_request("GET", url, headers=headers)
-        if response is None:
-            return self._build_error_result(
-                ip_str,
-                err_code or ProviderErrorCode.REQUEST_ERROR,
-                err_msg or "İstek başarısız oldu.",
-                queried_at,
-            )
-
-        try:
-            payload = response.json()
-            data = payload.get("data", {})
-            attributes = data.get("attributes", {})
-
-            stats = attributes.get("last_analysis_stats", {})
-            malicious_count = _safe_int(stats.get("malicious"), default=0) or 0
-
-            last_analysis_results = attributes.get("last_analysis_results", {})
-            flagged_engines = [
-                engine
-                for engine, verdict in last_analysis_results.items()
-                if isinstance(verdict, dict) and verdict.get("category") == "malicious"
-            ]
-
-            confidence = _calculate_vt_confidence(stats)
-            # Hiçbir motor oy vermemişse (hiç taranmamış IP) hüküm YOKTUR; 0
-            # işaretleme "temiz" değil "veri yok" demektir.
-            has_votes = confidence is not None
-
-            return NormalizedIOCResult(
-                source=self.name,
-                ip=ip_str,
-                # Eşik altındaki motor sayısı "zararlı" hükmü doğurmaz ama
-                # raw_score'da korunur; rapor "temiz (ham skor: 2)" yazar.
-                is_malicious=(
-                    malicious_count >= config.VIRUSTOTAL_MALICIOUS_ENGINE_THRESHOLD
-                    if has_votes else None
-                ),
-                raw_score=malicious_count if has_votes else None,
-                categories=tuple(sorted(flagged_engines)),
-                last_seen=_parse_unix_timestamp(attributes.get("last_analysis_date")),
-                queried_at=queried_at,
-                provider_error_code=None,
-                provider_error_message=None,
-                confidence=confidence,
-            )
-        except (ValueError, TypeError, requests.exceptions.JSONDecodeError) as exc:
-            self._log_warning("Yanıt ayrıştırılamadı: %s", exc)
-            return self._build_error_result(
-                ip_str,
-                ProviderErrorCode.PARSE_ERROR,
-                f"JSON parse error: {exc}",
-                queried_at,
-            )
+    def _read_payload(self, payload: Any) -> dict[str, Any]:
+        attributes = payload.get("data", {}).get("attributes", {})
+        stats = attributes.get("last_analysis_stats", {})
+        malicious_count = _safe_int(stats.get("malicious"), default=0) or 0
+        flagged_engines = [
+            engine
+            for engine, verdict in attributes.get("last_analysis_results", {}).items()
+            if isinstance(verdict, dict) and verdict.get("category") == "malicious"
+        ]
+        confidence = _calculate_vt_confidence(stats)
+        # Hiçbir motor oy vermemişse (hiç taranmamış IP) hüküm YOKTUR; 0
+        # işaretleme "temiz" değil "veri yok" demektir.
+        has_votes = confidence is not None
+        return {
+            # Eşik altındaki motor sayısı "zararlı" hükmü doğurmaz ama
+            # raw_score'da korunur; rapor "temiz (ham skor: 2)" yazar.
+            "is_malicious": malicious_count >= config.VIRUSTOTAL_MALICIOUS_ENGINE_THRESHOLD if has_votes else None,
+            "raw_score": malicious_count if has_votes else None,
+            "categories": tuple(sorted(flagged_engines)),
+            "last_seen": _parse_unix_timestamp(attributes.get("last_analysis_date")),
+            "confidence": confidence,
+        }
 
 
 class AbuseIPDBProvider(ThreatIntelProvider):
@@ -414,87 +394,33 @@ class AbuseIPDBProvider(ThreatIntelProvider):
 
     name: str = "AbuseIPDB"
 
-    def _extract_provider_error(self, response: requests.Response) -> str:
-        """AbuseIPDB hata formatı: {"errors": [{"detail": "...", "status": 401}]}"""
-        try:
-            payload = response.json()
-            if isinstance(payload, dict) and "errors" in payload:
-                errors = payload["errors"]
-                if isinstance(errors, list) and errors:
-                    extracted = [
-                        str(err["detail"])
-                        for err in errors
-                        if isinstance(err, dict) and "detail" in err
-                    ]
-                    if extracted:
-                        return " / ".join(extracted)
-        except (ValueError, requests.exceptions.JSONDecodeError):
-            pass
-        return super()._extract_provider_error(response)
-
-    def query(self, ip: str | IPAddressType) -> NormalizedIOCResult | None:
-        queried_at = _utc_now()
-        ip_str = str(ip)
-        url = f"{config.ABUSEIPDB_BASE_URL}/check"
-        headers = {
-            "Key": self._api_key or "",
-            "Accept": "application/json",
-        }
-        params = {
-            "ipAddress": ip_str,
-            "maxAgeInDays": config.ABUSEIPDB_MAX_AGE_DAYS,
-            # "verbose" olmadan yanıt "reports" listesini içermez ve
-            # kategori bilgisi (SSH, Brute-Force, Port Scan vb.) hiç
-            # gelmez; değer önemsizdir, AbuseIPDB yalnızca anahtarın
-            # varlığına bakar.
-            "verbose": "true",
+    def _request_for(self, ip: IPAddressType) -> tuple[str, dict[str, Any]]:
+        return f"{config.ABUSEIPDB_BASE_URL}/check", {
+            "headers": {"Key": self._api_key or "", "Accept": "application/json"},
+            "params": {
+                "ipAddress": str(ip),
+                "maxAgeInDays": config.ABUSEIPDB_MAX_AGE_DAYS,
+                # "verbose" olmadan yanıt "reports" listesini içermez ve
+                # kategori bilgisi (SSH, Brute-Force, Port Scan vb.) hiç
+                # gelmez; değer önemsizdir, AbuseIPDB yalnızca anahtarın
+                # varlığına bakar.
+                "verbose": "true",
+            },
         }
 
-        response, err_code, err_msg = self._execute_request("GET", url, headers=headers, params=params)
-        if response is None:
-            return self._build_error_result(
-                ip_str,
-                err_code or ProviderErrorCode.REQUEST_ERROR,
-                err_msg or "İstek başarısız oldu.",
-                queried_at,
-            )
-
-        try:
-            payload = response.json()
-            data = payload.get("data", {})
-
-            abuse_score = _safe_int(data.get("abuseConfidenceScore"))
-            if abuse_score is None:
-                # Eksik alanı 0 saymak, şeması bozuk bir yanıtı "temiz" hükmüne çevirirdi.
-                raise ValueError("abuseConfidenceScore alanı yok")
-            categories = _extract_abuseipdb_categories(data.get("reports") or [])
-
-            confidence = (
-                round(abuse_score / 100, 4)
-                if 0 <= abuse_score <= 100
-                else None
-            )
-
-            return NormalizedIOCResult(
-                source=self.name,
-                ip=ip_str,
-                is_malicious=abuse_score >= config.ABUSEIPDB_MALICIOUS_SCORE_THRESHOLD,
-                raw_score=abuse_score,
-                categories=categories,
-                last_seen=_parse_iso8601(data.get("lastReportedAt")),
-                queried_at=queried_at,
-                provider_error_code=None,
-                provider_error_message=None,
-                confidence=confidence,
-            )
-        except (ValueError, TypeError, requests.exceptions.JSONDecodeError) as exc:
-            self._log_warning("Yanıt ayrıştırılamadı: %s", exc)
-            return self._build_error_result(
-                ip_str,
-                ProviderErrorCode.PARSE_ERROR,
-                f"JSON parse error: {exc}",
-                queried_at,
-            )
+    def _read_payload(self, payload: Any) -> dict[str, Any]:
+        data = payload.get("data", {})
+        abuse_score = _safe_int(data.get("abuseConfidenceScore"))
+        if abuse_score is None:
+            # Eksik alanı 0 saymak, şeması bozuk bir yanıtı "temiz" hükmüne çevirirdi.
+            raise ValueError("abuseConfidenceScore alanı yok")
+        return {
+            "is_malicious": abuse_score >= config.ABUSEIPDB_MALICIOUS_SCORE_THRESHOLD,
+            "raw_score": abuse_score,
+            "categories": _extract_abuseipdb_categories(data.get("reports") or []),
+            "last_seen": _parse_iso8601(data.get("lastReportedAt")),
+            "confidence": round(abuse_score / 100, 4) if 0 <= abuse_score <= 100 else None,
+        }
 
 
 class AlienVaultOTXProvider(ThreatIntelProvider):
@@ -502,75 +428,31 @@ class AlienVaultOTXProvider(ThreatIntelProvider):
 
     name: str = "AlienVault OTX"
 
-    def _extract_provider_error(self, response: requests.Response) -> str:
-        """AlienVault OTX hata formatı: {"detail": "..."} veya {"message": "..."}"""
-        try:
-            payload = response.json()
-            err_msg = _safe_get_json_key(payload, "detail") or _safe_get_json_key(payload, "message")
-            if err_msg:
-                return err_msg
-        except (ValueError, requests.exceptions.JSONDecodeError):
-            pass
-        return super()._extract_provider_error(response)
+    def _request_for(self, ip: IPAddressType) -> tuple[str, dict[str, Any]]:
+        url = f"{config.OTX_BASE_URL}/indicators/IPv{ip.version}/{ip}/general"
+        return url, {"headers": {"X-OTX-API-KEY": self._api_key or ""}}
 
-    def query(self, ip: str | IPAddressType) -> NormalizedIOCResult | None:
-        queried_at = _utc_now()
-        ip_obj = ip if isinstance(ip, (ipaddress.IPv4Address, ipaddress.IPv6Address)) else ipaddress.ip_address(ip)
-        ip_version = "IPv4" if isinstance(ip_obj, ipaddress.IPv4Address) else "IPv6"
-        ip_str = str(ip_obj)
+    def _read_payload(self, payload: Any) -> dict[str, Any]:
+        pulse_info = payload.get("pulse_info") or {}
+        pulse_count = _safe_int(pulse_info.get("count"))
+        if pulse_count is None:
+            raise ValueError("pulse_info.count alanı yok")
 
-        url = f"{config.OTX_BASE_URL}/indicators/{ip_version}/{ip_str}/general"
-        headers = {"X-OTX-API-KEY": self._api_key or ""}
-
-        response, err_code, err_msg = self._execute_request("GET", url, headers=headers)
-        if response is None:
-            return self._build_error_result(
-                ip_str,
-                err_code or ProviderErrorCode.REQUEST_ERROR,
-                err_msg or "İstek başarısız oldu.",
-                queried_at,
-            )
-
-        try:
-            payload = response.json()
-            pulse_info = payload.get("pulse_info") or {}
-            pulse_count = _safe_int(pulse_info.get("count"))
-            if pulse_count is None:
-                raise ValueError("pulse_info.count alanı yok")
-            pulses = pulse_info.get("pulses", []) or []
-
-            tags: set[str] = set()
-            latest_seen: datetime | None = None
-            for pulse in pulses:
-                if isinstance(pulse, dict):
-                    for tag in pulse.get("tags", []):
-                        tags.add(str(tag))
-                    candidate = _parse_iso8601(pulse.get("modified") or pulse.get("created"))
-                    if candidate and (latest_seen is None or candidate > latest_seen):
-                        latest_seen = candidate
-
-            categories = tuple(sorted(tags)[: config.OTX_MAX_CATEGORY_COUNT])
-
-            return NormalizedIOCResult(
-                source=self.name,
-                ip=ip_str,
-                is_malicious=pulse_count >= config.OTX_MALICIOUS_PULSE_THRESHOLD,
-                raw_score=pulse_count,
-                categories=categories,
-                last_seen=latest_seen,
-                queried_at=queried_at,
-                provider_error_code=None,
-                provider_error_message=None,
-                confidence=None,
-            )
-        except (ValueError, TypeError, requests.exceptions.JSONDecodeError) as exc:
-            self._log_warning("Yanıt ayrıştırılamadı: %s", exc)
-            return self._build_error_result(
-                ip_str,
-                ProviderErrorCode.PARSE_ERROR,
-                f"JSON parse error: {exc}",
-                queried_at,
-            )
+        tags: set[str] = set()
+        latest_seen: datetime | None = None
+        for pulse in pulse_info.get("pulses") or []:
+            if isinstance(pulse, dict):
+                tags.update(str(tag) for tag in pulse.get("tags", []))
+                candidate = _parse_iso8601(pulse.get("modified") or pulse.get("created"))
+                if candidate and (latest_seen is None or candidate > latest_seen):
+                    latest_seen = candidate
+        return {
+            "is_malicious": pulse_count >= config.OTX_MALICIOUS_PULSE_THRESHOLD,
+            "raw_score": pulse_count,
+            "categories": tuple(sorted(tags)[: config.OTX_MAX_CATEGORY_COUNT]),
+            "last_seen": latest_seen,
+            "confidence": None,
+        }
 
 
 # ======================================================================
@@ -656,7 +538,7 @@ class ThreatIntelService:
                 # Satır atlanmaz: eksik sağlayıcı görünmezse kalanların "temiz"
                 # demesi, tam bir uzlaşı gibi okunurdu.
                 results.append(
-                    self._error_result(
+                    _failed_result(
                         provider.name, ip_str, ProviderErrorCode.RATE_LIMITED,
                         "Sağlayıcı kotası doldu; bu IP sorulmadı.",
                     )
@@ -675,7 +557,7 @@ class ThreatIntelService:
                     provider.name,
                 )
                 results.append(
-                    self._error_result(
+                    _failed_result(
                         provider.name, ip_str, ProviderErrorCode.UNKNOWN_ERROR, f"Unexpected error: {exc}"
                     )
                 )
@@ -687,24 +569,6 @@ class ThreatIntelService:
         if provider_name not in self._rate_limited:
             self._rate_limited.add(provider_name)
             logger.warning("[%s] Kota doldu; kalan IP'ler bu sağlayıcıya sorulmayacak.", provider_name)
-
-    @staticmethod
-    def _error_result(
-        source: str, ip: str, code: ProviderErrorCode, message: str
-    ) -> NormalizedIOCResult:
-        """Sağlayıcıdan yanıt alınamadığını bildiren, hükümsüz (None) sonuç."""
-        return NormalizedIOCResult(
-            source=source,
-            ip=ip,
-            is_malicious=None,
-            raw_score=None,
-            categories=(),
-            last_seen=None,
-            queried_at=_utc_now(),
-            provider_error_code=code,
-            provider_error_message=message,
-            confidence=None,
-        )
 
     @staticmethod
     def _validate_ip(ip: str) -> IPAddressType:
