@@ -53,6 +53,7 @@ from modules.output_paths import display_name, resolve_output_dir, resolve_outpu
 from modules.presentation import (
     describe_failed_rules,
     describe_intel_coverage,
+    describe_partly_read,
     describe_settings,
     format_risk_level,
     group_recurring_findings,
@@ -242,6 +243,7 @@ class Reporter:
                 severity_order=SEVERITY_ORDER,
                 failed_rule_notes=describe_failed_rules(details),
                 intel_coverage_notes=describe_intel_coverage(details),
+                partly_read_note=describe_partly_read(statistics.get("partly_read_requests", 0)),
                 settings_rows=describe_settings(details),
                 risk_level_text=format_risk_level(
                     risk_summary.risk_level, details, statistics.get("capture_notes", ())

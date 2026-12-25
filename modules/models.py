@@ -224,6 +224,10 @@ class GeneralStatistics:
     # delil eksik işlenmemiştir, ama dosyadaki paket sayısı rapordakinden bu kadar fazladır.
     duplicate_packets: int = 0
 
+    # Gövdesinin yalnız başı okunan HTTP istekleri. Delil eksik değildir, ama saldırı izi
+    # okunmayan kısımda olabilir; okuyan bunu bilmelidir.
+    partly_read_requests: int = 0
+
     def __post_init__(self) -> None:
         if self.ip_hostname_map is None:
             self.ip_hostname_map = {}

@@ -182,6 +182,8 @@ class HttpMessage:
     content_length: int | None = None
     # Yalnız istekte dolar; yanıt gövdesi başkasının verisidir ve kuralların işine yaramaz.
     body_start: str = ""
+    # İstek gövdesinin `MAX_BODY` baytından sonrası var; oraya bakılmadığı rapora yazılır.
+    body_cut: bool = False
     # Yalnız yanıtta dolar. Sıkıştırılmış yanıt açılmaz, gzip imzası görünür.
     body_magic: bytes = b""
     disposition_filename: str | None = None
@@ -476,7 +478,8 @@ def read_http(payload: bytes) -> HttpMessage | None:
         value = headers.get(name)
         return decode_text(value, limit) if value else None
 
-    length = headers.get(b"content-length", b"")
+    raw_length = headers.get(b"content-length", b"")
+    length = int(raw_length) if raw_length.isdigit() and len(raw_length) <= _MAX_LENGTH_DIGITS else None
     masker = _Masker()
     # Ayrı tutulur: çerezdeki oturum anahtarı "açıkta parola" sayılmaz.
     header_masker = _Masker()
@@ -493,8 +496,9 @@ def read_http(payload: bytes) -> HttpMessage | None:
         user_agent=mask_secrets(agent) if (agent := text(b"user-agent", _MAX_USER_AGENT)) else None,
         status=int(response.group(1)) if response else None,
         content_type=text(b"content-type", _MAX_CONTENT_TYPE),
-        content_length=int(length) if length.isdigit() and len(length) <= _MAX_LENGTH_DIGITS else None,
+        content_length=length,
         body_start=body_start or "",
+        body_cut=request is not None and max(length or 0, len(body)) > MAX_BODY,
         body_magic=body[:_MAGIC_LENGTH] if response else b"",
         disposition_filename=_read_filename(headers.get(b"content-disposition")),
         has_credentials=has_credentials or masker.found,

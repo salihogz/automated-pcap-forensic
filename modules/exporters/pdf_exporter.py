@@ -38,6 +38,7 @@ from modules.output_paths import display_name
 from modules.presentation import (
     describe_failed_rules,
     describe_intel_coverage,
+    describe_partly_read,
     describe_settings,
     format_risk_level,
     group_recurring_findings,
@@ -370,9 +371,11 @@ class PDFExporter(Exporter):
         """Trafik özeti kartlarının PDF karşılığı (HTML raporla aynı değerler)."""
         stats = prepare_statistics_for_template(payload.statistics)
         duplicates = payload.statistics.duplicate_packets
+        partly_read = describe_partly_read(payload.statistics.partly_read_requests)
         rows = [
             ("Toplam Paket", f"{stats['total_packets']:,}"),
             *([("Sayılmayan İkinci Kopya", f"{duplicates:,} paket")] if duplicates else []),
+            *([("Kısmen İncelenen İstek", _esc(partly_read))] if partly_read else []),
             ("Toplam Boyut", stats["total_bytes_formatted"]),
             ("Capture Süresi", stats["duration_formatted"]),
             ("İlk Paket", stats["start_time_formatted"]),

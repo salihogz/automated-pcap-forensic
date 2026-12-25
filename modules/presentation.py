@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import Any, Final
 
 import config
+from modules.app_layer.http import MAX_BODY
 from modules.models import AnalysisDetails, GeneralStatistics, IntelSkipReason, ThreatFinding
 from modules.risk import event_key
 
@@ -354,6 +355,16 @@ def describe_intel_coverage(details: AnalysisDetails) -> list[str]:
             "kalan IP'ler ona sorulmadı."
         )
     return lines
+
+
+def describe_partly_read(count: int) -> str:
+    """Gövdesinin tamamı okunmayan HTTP istekleri; yoksa boş metin."""
+    if not count:
+        return ""
+    return (
+        f"{count:,} HTTP isteğinin gövdesi {MAX_BODY} bayttan uzundu; yalnız başı incelendi, "
+        "saldırı izi kalan kısımda olabilir"
+    )
 
 
 def describe_settings(details: AnalysisDetails) -> list[tuple[str, str]]:

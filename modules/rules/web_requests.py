@@ -133,6 +133,9 @@ def _read_values(message: HttpMessage) -> tuple[RequestValue, ...]:
         values += _body_values(message.body_start)
     if message.user_agent:
         values.append(RequestValue(USER_AGENT, "", message.user_agent))
+    # Struts 2 bozuk Content-Type'ı ifade olarak çalıştırır (CVE-2017-5638); olağan değerde ayraç yoktur.
+    if message.content_type and "{" in message.content_type:
+        values.append(RequestValue(HEADER, "content-type", message.content_type))
     values += (RequestValue(HEADER, name, decode_url(value)) for name, value in message.suspect_headers)
     return tuple(values)
 

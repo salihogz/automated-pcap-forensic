@@ -34,6 +34,8 @@ from collections import Counter
 from collections.abc import Iterable
 
 import config
+from modules.app_layer.http import HttpMessage
+from modules.app_layer.http_streams import split_messages
 from modules.models import GeneralStatistics, PacketInfo
 
 
@@ -69,6 +71,8 @@ def build_general_statistics(packets: Iterable[PacketInfo]) -> GeneralStatistics
     # birden fazla hostname'e cevap vermiş olabilir (CDN/shared hosting);
     # rapor için IP başına en sık görülen tek hostname seçilir.
     ip_hostname_counters: dict[str, Counter[str]] = {}
+
+    partly_read_requests = 0
 
     for packet in packets:
         total_packets += 1
@@ -125,6 +129,9 @@ def build_general_statistics(packets: Iterable[PacketInfo]) -> GeneralStatistics
             _increment_port(udp_port_counter, packet.src_port)
             _increment_port(udp_port_counter, packet.dst_port)
 
+        if isinstance(packet.app, HttpMessage):
+            partly_read_requests += sum(message.body_cut for message in split_messages(packet.app))
+
         # --- DNS tabanlı IP -> hostname eşlemesi ---
         for ip, hostname in packet.dns_answers:
             ip_hostname_counters.setdefault(ip, Counter())[hostname] += 1
@@ -169,6 +176,7 @@ def build_general_statistics(packets: Iterable[PacketInfo]) -> GeneralStatistics
         top_udp_ports=udp_port_counter.most_common(config.TOP_N_PORTS),
         timeline=dict(sorted(timeline_counter.items())),
         ip_hostname_map=ip_hostname_map,
+        partly_read_requests=partly_read_requests,
     )
 
 

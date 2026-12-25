@@ -42,7 +42,10 @@ _COMMANDS: Final[str] = "|".join((
     rf"net{_GAP}user\b",
 ))
 _FLAGS: Final = re.IGNORECASE
-_HINT: Final = re.compile(r"[;|&`\n]|\$\(|\(\)|java|allow_url|auto_prepend|call_user_func|_memberaccess", _FLAGS)
+_HINT: Final = re.compile(
+    r"[;|&`\n]|\$\(|\(\)|java|allow_url|auto_prepend|call_user_func|_memberaccess|[{%$#*]\{|<%=|__|@org|@ognl|freemarker",
+    _FLAGS,
+)
 _PATTERNS: Final = (
     ("Shellshock", re.compile(r"\A\s*+\(\)\s*+\{")),
     ("Ayraçla eklenmiş komut", re.compile(rf"(?:[;|&`\n]|\$\(){_BIN}(?:{_COMMANDS})", _FLAGS)),
@@ -54,10 +57,24 @@ _PATTERNS: Final = (
     ("PHP ayarı ekleme", re.compile(r"\b(?:allow_url_include|auto_prepend_file)\s*+=", _FLAGS)),
     ("Çatı açığıyla kod çalıştırma", re.compile(
         r"\bjava\.lang\.(?:runtime|processbuilder)\b|#_memberaccess\b|\bcall_user_func_array\b", _FLAGS)),
+    # Değişkene ATAMA aranır: `${#liste}` şablon dillerinde sıradan bir uzunluk ifadesidir.
+    ("Struts ifadesi (OGNL)", re.compile(
+        r"[%$]\{\s*+\(?\s*+#[a-z_]\w{0,40}\s*+=|@(?:java\.lang|ognl|org\.apache\.struts2?)\.[\w.$]{1,80}@", _FLAGS)),
+    # `{{7*7}}` yalnız iki sayının çarpımıdır; hiçbir sayfa bunu göndermez, sonucu 49 mu diye bakılır.
+    ("Şablon enjeksiyonu (SSTI)", re.compile(
+        r"(?:\{\{|[$#*]\{|<%=)\s*+\d{1,10}\s*+\*\s*+'?\d{1,10}'?\s*+(?:\}|%>)"
+        r"|__(?:subclasses__\s*+\(|(?:mro|globals|builtins)__\s*+[.\[])"
+        r"|\bfreemarker\.template\.utility\.execute\b", _FLAGS)),
 )
 # Kurulum ve derleme sistemleri komutun kendisini gövdede taşır; orada ayraç sıradandır.
 _WHOLE_SCRIPT: Final = re.compile(
     r"\s*+(?:#!|(?:cd|sudo|apt|apt-get|yum|dnf|curl|wget|docker|npm|pip|git|echo|mkdir|export|set|make)\s)", _FLAGS
+)
+
+
+# Saldırı değerde değil alanın ADINDADIR: Spring, `class.module.classLoader...` adını nesne yolu sanıp yazar.
+_CLASS_LOADER: Final = re.compile(
+    r"\bclass(?:\.|\[['\"]?)(?:module['\"]?(?:\.|\]\.?\[?)['\"]?)?classloader\b", _FLAGS
 )
 
 
@@ -72,6 +89,9 @@ def _inspect(request: WebRequest) -> WebHit | None:
     """İstekteki en güçlü komut izi; yalnız meşru da olabilecek iz varsa zayıf iz."""
     weak = None
     for value in request.values:
+        if value.name and (match := _CLASS_LOADER.search(value.name)) is not None:
+            field = RequestValue(value.location, "", value.name)
+            return make_hit(request, field, match.start(), "Sınıf yükleyicisine erişim (Spring4Shell)")
         if _HINT.search(value.text) is None:
             continue
         for technique, pattern in _PATTERNS:

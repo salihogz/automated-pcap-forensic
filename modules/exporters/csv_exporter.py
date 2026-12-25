@@ -307,6 +307,7 @@ class CSVExporter(Exporter):
             ("summary", "total_packets", stats.total_packets),
             ("summary", "total_bytes", stats.total_bytes),
             ("summary", "duplicate_packets_excluded", stats.duplicate_packets),
+            ("summary", "partly_read_http_requests", stats.partly_read_requests),
             ("summary", "capture_duration_seconds", f"{stats.capture_duration:.6f}"),
             ("summary", "first_packet_time_epoch", stats.first_packet_time or ""),
             ("summary", "last_packet_time_epoch", stats.last_packet_time or ""),
