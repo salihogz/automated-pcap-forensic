@@ -179,6 +179,10 @@ def test_encoded_names_are_still_critical():
     # Sözcük gibi görünen adlar araya karıştırılınca tünel hafiflemez.
     mixed = encoded + ["".join(RANDOM.sample(WORDS, 3)) + ".evil.com" for _ in range(40)]
     assert CRITICAL in _found(_queries(mixed, step=0.5), "SEC-DNS-TUNNEL-001")
+    # Kısa etiketli sorgular da karışsa: Cobalt Strike'ın gerçek tüneli böyledir.
+    split = [".".join(_noise(11) for _ in range(5)) + ".evil.com" for _ in range(200)]
+    blended = [name for pair in zip(split, encoded * 5, strict=True) for name in pair]
+    assert CRITICAL in _found(_queries(blended, step=0.2), "SEC-DNS-TUNNEL-001")
     # Sekizli gibi duran ama veri de taşıyan TXT adı kara liste sorgusu değildir.
     dressed = [f"1.2.3.4.{_noise(9)}.evil.com" for _ in range(40)]
     assert _found(_queries(dressed, "TXT"), "SEC-DNS-TUNNEL-001") == [CRITICAL]

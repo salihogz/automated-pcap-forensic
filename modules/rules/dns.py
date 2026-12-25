@@ -102,12 +102,23 @@ def _find_tunnel_windows(dns_pkts: list[PacketInfo], base_domain: str) -> list[t
             and (carries_encoded_data(sub) or is_scattered_data(sub) or is_fake_reverse_name(p.dns_query_name or ""))
         )
     ]
-    return [
-        (carriers[left:right], ThreatSeverity.CRITICAL)
-        for left, right, _names in slide_distinct_windows(
-            carriers, config.DNS_TUNNEL_TIME_WINDOW_SECONDS, threshold, lambda p: (p.dns_query_name or "").lower()
-        )
-    ] or [
+
+    def windows(pkts: list[PacketInfo], severity: ThreatSeverity) -> list[tuple[list[PacketInfo], ThreatSeverity]]:
+        return [
+            (pkts[left:right], severity)
+            for left, right, _names in slide_distinct_windows(
+                pkts, config.DNS_TUNNEL_TIME_WINDOW_SECONDS, threshold, lambda p: (p.dns_query_name or "").lower()
+            )
+        ]
+
+    # Zayıf adlar ayrı sayılır: aynı pencereye karışsalar gerçek bir Cobalt Strike tünelinin
+    # CRITICAL bulgusunu LOW'a çekiyorlardı.
+    strong = [
+        p for p in carriers
+        if is_fake_reverse_name(p.dns_query_name or "")
+        or not is_weak_carrier(_subdomain(p, base_domain), p.dns_query_type in suspicious_qtypes)
+    ]
+    return windows(strong, ThreatSeverity.CRITICAL) or windows(carriers, ThreatSeverity.LOW) or [
         (suspicious[left:right], ThreatSeverity.HIGH)
         for left, right in slide_count_windows(suspicious, config.DNS_TUNNEL_TIME_WINDOW_SECONDS, threshold)
     ]
@@ -150,15 +161,7 @@ def detect_dns_tunneling(ctx: DetectionContext) -> list[ThreatFinding]:
             names = list({(p.dns_query_name or "").lower(): p.dns_query_name for p in window_pkts}.values())
             suspicious_count = sum(p.dns_query_type in suspicious_qtypes for p in window_pkts)
             first_seen = window_pkts[0].epoch_time
-            strong_names = {
-                (p.dns_query_name or "").lower() for p in window_pkts
-                if is_fake_reverse_name(p.dns_query_name or "")
-                or not is_weak_carrier(_subdomain(p, base_domain), p.dns_query_type in suspicious_qtypes)
-            }
-            is_weak = len(names) >= query_threshold > len(strong_names)
-            note = _WEAK_NOTE if is_weak else ""
-            if is_weak:
-                severity = ThreatSeverity.LOW
+            note = _WEAK_NOTE if severity == ThreatSeverity.LOW else ""
             if not suspicious_count and all(is_digest_lookup(_subdomain(p, base_domain)) for p in window_pkts):
                 severity = ThreatSeverity.LOW
             findings.append(
