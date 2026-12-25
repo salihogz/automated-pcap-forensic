@@ -36,6 +36,7 @@ from modules.app_layer.segments import has_valid_checksum
 from modules.app_layer.snmp import SnmpMessage
 from modules.ip_fragments import FragmentAssembler
 from modules.parser import PCAPParser
+from modules.scapy_layers import dissect
 from modules.threat_detector import ThreatDetector
 
 T0 = 1_700_000_000.0
@@ -495,8 +496,7 @@ def test_first_copy_is_kept_when_neither_checksum_is_valid(tmp_path):
 def test_joined_snmp_is_not_dissected_again(tmp_path, monkeypatch):
     """161. porta giden parçalı çöp selinde her datagram Scapy'de iki kez çözülüyor, süre ikiye katlanıyordu."""
     dissected = []
-    dissect = PCAPParser._dissect
-    monkeypatch.setattr(PCAPParser, "_dissect", staticmethod(lambda *a: dissected.append(a) or dissect(*a)))
+    monkeypatch.setattr("modules.parser.dissect", lambda *a: dissected.append(a) or dissect(*a))
     datagram = UDP(sport=40000, dport=161) / Raw(b"\x0b" * 100)
     parts = [ETHER / part for part in fragment(IP(src=CLIENT, dst=SERVER, id=9) / datagram, 48)]
     _parse(tmp_path, parts)
