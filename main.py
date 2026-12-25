@@ -3,21 +3,26 @@ Automated PCAP Forensic Analysis Tool - CLI Entry Point
 """
 
 import argparse
+import io
 import logging
+import os
 import sys
 from collections.abc import Sequence
+from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
 
-load_dotenv()
+# Yol verilmezse üst klasörlerdeki yabancı bir `.env` de yüklenir ve IP adresleri habersizce dışarı sorulur.
+load_dotenv(Path(__file__).resolve().parent / ".env")
 import config
 from modules.analysis import AnalysisResult, analyze
 from modules.app_layer.http import escape_text
 from modules.exporters import EXPORTERS, ExportError, ExportPayload
 from modules.output_paths import resolve_output_dir
-from modules.reporter import Reporter
+from modules.reporter import Reporter, ReportGenerationError
 from modules.settings_file import SettingsError, apply_settings, read_settings
 
 logger = logging.getLogger(__name__)
@@ -45,21 +50,34 @@ class _SafeFormatter(logging.Formatter):
         return "\n".join(map(escape_text, super().formatException(ei).splitlines()))
 
 
+def _ignore_write_errors(handler: logging.Handler, record: logging.LogRecord) -> None:
+    """Kapanan boru ya da dolu disk her günlük satırında bir traceback bastırmasın."""
+    if not isinstance(sys.exc_info()[1], OSError):
+        logging.Handler.handleError(handler, record)
+
+
 def setup_logging(verbose: bool = False) -> None:
     """Merkezi loglama yapılandırmasını başlatır."""
     log_level = logging.DEBUG if verbose else logging.INFO
-    config.LOGS_DIR.mkdir(parents=True, exist_ok=True)
-    handlers = [
-        logging.StreamHandler(sys.stdout),
-        logging.FileHandler(config.LOGS_DIR / config.DEFAULT_LOG_NAME, encoding="utf-8"),
-    ]
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
+    log_error = None
+    try:
+        config.LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        handlers.append(logging.FileHandler(
+            config.LOGS_DIR / config.DEFAULT_LOG_NAME, encoding="utf-8", errors="backslashreplace",
+        ))
+    except OSError as error:
+        log_error = error  # günlük yazılamıyor diye analiz durmaz
     for handler in handlers:
+        handler.handleError = partial(_ignore_write_errors, handler)
         handler.setFormatter(_SafeFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
     logging.basicConfig(level=log_level, handlers=handlers, force=True)
     # Scapy'nin SSLv2 katmanındaki "Unknown cipher suite ..." gürültüsünü sustur.
     # Bu bir hata değil, pcap içindeki eski/rastgele cipher-suite ID'lerinden kaynaklanıyor.
     logging.getLogger("scapy").setLevel(logging.ERROR)
     logging.getLogger("scapy.runtime").setLevel(logging.ERROR)
+    if log_error is not None:
+        logger.warning("Günlük dosyası açılamadı, yalnız ekrana yazılıyor: %s", log_error)
 
 
 def print_banner() -> None:
@@ -74,7 +92,10 @@ def print_banner() -> None:
 
 def _positive_int(value: str) -> int:
     """argparse tipi: 1 ya da daha büyük tam sayı (sorguyu kapatmak için --no-intel var)."""
-    number = int(value)
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("tam sayı olmalı") from None
     if number < 1:
         raise argparse.ArgumentTypeError("en az 1 olmalı; sorguyu kapatmak için --no-intel kullanın")
     return number
@@ -218,19 +239,26 @@ def write_outputs(result: AnalysisResult, source_file: Path, formats: Sequence[s
         details=result.details,
     )
 
+    failed_formats = []
     if HTML_FORMAT in formats:
-        report_path = Reporter().generate(
-            statistics=result.statistics,
-            findings=result.findings,
-            threat_intel=result.threat_intel,
-            source_file=source_file,
-            analysis_duration=result.duration_seconds,
-            sha256=payload.sha256,
-            details=result.details,
-        )
-        logger.info("HTML raporu oluşturuldu: %s", report_path)
+        try:
+            report_path = Reporter().generate(
+                statistics=result.statistics,
+                findings=result.findings,
+                threat_intel=result.threat_intel,
+                source_file=source_file,
+                analysis_duration=result.duration_seconds,
+                sha256=payload.sha256,
+                details=result.details,
+            )
+            logger.info("HTML raporu oluşturuldu: %s", report_path)
+        except ReportGenerationError as error:
+            # Öteki biçimler aynı analizden yine üretilir.
+            logger.error("HTML raporu üretilemedi: %s", error)
+            failed_formats.append(HTML_FORMAT)
 
-    exported_paths, failed_formats = run_exporters(payload, formats)
+    exported_paths, failed_exports = run_exporters(payload, formats)
+    failed_formats += failed_exports
     for exported_path in exported_paths:
         logger.info("Export oluşturuldu: %s", exported_path)
     return failed_formats
@@ -257,7 +285,8 @@ def main() -> int:
     try:
         logger.info("Hedef dosya: %s", target_path)
         result = analyze(target_path, use_intel=not args.no_intel, intel_limit=args.intel_limit)
-        failed_formats = write_outputs(result, target_path, resolve_export_formats(args.format))
+        formats = resolve_export_formats(args.format)
+        failed_formats = write_outputs(result, target_path, formats)
 
         logger.info(
             "İşlem %.2f saniyede tamamlandı. Ayrıştırılan paket sayısı: %d, bulgu: %d",
@@ -266,15 +295,18 @@ def main() -> int:
             len(result.findings),
         )
         if args.verbose:
-            _print_verbose_details(result)
+            # `| head` ekranı kapatabilir; raporlar yazıldı, çıkış kodu aşağıda belirlenir.
+            with suppress(BrokenPipeError):
+                _print_verbose_details(result)
 
         # Kısmi başarı sessizce "başarılı" sayılmaz: analistin ya da bir
         # betiğin, istediği çıktılardan birinin üretilmediğini çıkış kodundan
         # anlayabilmesi gerekir. Üretilebilen çıktılar yine de yerinde kalır.
         if failed_formats:
             logger.error(
-                "Şu export biçimleri üretilemedi: %s. Diğer çıktılar oluşturuldu.",
+                "Şu çıktı biçimleri üretilemedi: %s.%s",
                 ", ".join(failed_formats),
+                " Öteki çıktılar oluşturuldu." if len(failed_formats) < len(formats) else "",
             )
             return 1
 
@@ -296,5 +328,27 @@ def main() -> int:
         return 1
 
 
+def run() -> int:
+    """`main`i çalıştırır; yarıda kesilme ve kapanan ekran traceback değil çıkış kodu üretir."""
+    for stream in (sys.stdout, sys.stderr):
+        # Ekranın kodlaması Türkçe harf taşımıyorsa araç daha açılışta çöküyordu.
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="backslashreplace")
+    code = 1
+    try:
+        code = main()
+    except KeyboardInterrupt:
+        print("\nAnaliz kullanıcı tarafından durduruldu.", file=sys.stderr)
+        return 130
+    except BrokenPipeError:
+        pass  # ekran analizden önce kapandı; kod 1 kalır
+    try:
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # Yorumlayıcı kapanırken aynı hatayı bir kez daha verip kodu 120 yapardı.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    return code
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run())

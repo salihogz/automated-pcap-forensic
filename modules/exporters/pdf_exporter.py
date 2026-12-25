@@ -28,6 +28,7 @@ import logging
 from pathlib import Path
 from typing import ClassVar
 
+from modules.atomic_write import replace_when_done
 from modules.exporters.base import Exporter, ExportError, ExportPayload
 
 logger = logging.getLogger(__name__)
@@ -57,7 +58,8 @@ class PDFExporter(Exporter):
         self._prepare_output_dir(output_dir)
         output_path = self._target_path(payload, output_dir, "_report.pdf")
         try:
-            write_document(payload, output_path)
+            with replace_when_done(output_path) as temporary:
+                write_document(payload, temporary)
         except OSError as exc:
             raise ExportError(f"PDF çıktısı yazılamadı: {output_path} ({exc})") from exc
         except LayoutError as exc:

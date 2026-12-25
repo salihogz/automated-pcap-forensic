@@ -10,6 +10,7 @@ olmayan bir inceleme istasyonunda da tek dosya olarak açılabilmelidir.
 import base64
 import io
 import math
+import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -418,7 +419,10 @@ class ChartBuilder:
         """
         buffer = io.BytesIO()
         try:
-            fig.savefig(buffer, format="png", bbox_inches="tight")
+            with warnings.catch_warnings():
+                # Yazı tipinde olmayan karakter kutu olarak çizilir; tabloda metni zaten yazar.
+                warnings.filterwarnings("ignore", message="Glyph .* missing", category=UserWarning)
+                fig.savefig(buffer, format="png", bbox_inches="tight")
             return base64.b64encode(buffer.getvalue()).decode("ascii")
         finally:
             plt.close(fig)

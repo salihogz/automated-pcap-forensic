@@ -18,7 +18,7 @@ from collections import Counter
 from collections.abc import Iterable
 
 import config
-from modules.app_layer.http import HttpMessage
+from modules.app_layer.http import HttpMessage, escape_text
 from modules.app_layer.http_streams import split_messages
 from modules.app_layer.reader import TlsHandshake
 from modules.models import GeneralStatistics, PacketInfo, TlsSite
@@ -133,7 +133,8 @@ def build_general_statistics(packets: Iterable[PacketInfo]) -> GeneralStatistics
     has_valid_time_data = first_time is not None and last_time is not None
 
     ip_hostname_map = {
-        ip: hostname_counter.most_common(1)[0][0]
+        # Ad saldırgandan gelir; yön değiştirici ya da uçbirim kodu raporda başka bir ad gösterebilir.
+        ip: escape_text(hostname_counter.most_common(1)[0][0])
         for ip, hostname_counter in ip_hostname_counters.items()
     }
 

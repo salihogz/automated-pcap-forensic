@@ -108,7 +108,7 @@ Everything after the image name is passed straight to `main.py`, so all the flag
 Notes that affect how you run it:
 
 - **Captures are never baked into the image** — mount them read-only at runtime. Only the synthetic demo capture ships inside, so `docker run` works with no volumes at all.
-- **`.env` is never baked in either** — pass it with `--env-file`.
+- **`.env` is never baked in either** — pass it with `--env-file`. Leave that line out if you have no `.env`; Docker refuses a file that does not exist.
 - **The container runs as non-root** (`forensic`, UID 1000). If your host UID isn't 1000, add `--user "$(id -u):$(id -g)"` so files written to the mounted `reports/` belong to you.
 - **The container clock is UTC.** Capture times are always reported in UTC, and generation times carry an explicit zone or offset, so nothing is ambiguous.
 
@@ -162,7 +162,7 @@ python main.py -f capture.pcapng --config office.toml
 
 The names are the ones in `config/`. An unknown name, a wrong type or an impossible value stops the run instead of being ignored, so a typo cannot leave a rule on its default. Every output marks the changed values, because the same capture can give a different result with them.
 
-The exit code is 1 if an output could not be produced or a detection rule crashed. In the latter case the reports are still written and name the rule that did not run.
+The exit code is 1 if an output could not be produced or a detection rule crashed (2 for a wrong command line, 130 after Ctrl+C). In the latter case the reports are still written and name the rule that did not run.
 
 The HTML report is fully self-contained — charts are embedded as base64, so it has **no external references** and can be opened offline on an air-gapped forensic workstation.
 
@@ -198,7 +198,7 @@ Each enriched IP gets one consensus verdict, computed once and reused by every f
 
 ### Damaged or partial captures
 
-A capture cut off mid-write (Ctrl+C, full disk) or corrupted halfway is still evidence. The tool keeps every packet it could read and states what is missing (truncation point, skipped packets, unreadable timestamps, unsupported link types, traffic inside tunnels, packets cut by a short snap length) in **every** output format, not just the log, and marks the risk level "analiz eksik" (incomplete). Only a file that yields no packets at all is an error. Sizes are on-the-wire lengths, so captures taken with a short snap length (`tcpdump -s 96`) still report real traffic volume.
+A capture cut off mid-write (Ctrl+C, full disk) or corrupted halfway is still evidence. The tool keeps every packet it could read and states what is missing (truncation point, skipped packets, unreadable timestamps, unsupported link types, traffic inside tunnels, packets cut by a short snap length) in **every** output format, not just the log, and marks the risk level "analiz eksik" (incomplete). A file that is not a readable capture is an error; a valid capture with zero packets gets a report marked incomplete. Sizes are on-the-wire lengths, so captures taken with a short snap length (`tcpdump -s 96`) still report real traffic volume.
 
 ### The demo capture
 

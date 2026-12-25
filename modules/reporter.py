@@ -19,6 +19,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from jinja2.exceptions import TemplateError, UndefinedError
 
 import config
+from modules.atomic_write import write_text
 from modules.charts import ChartBuilder, ChartSection, build_chart_sections
 from modules.integrity import compute_sha256
 from modules.intel_consensus import ThreatIntelSummary, summarize_threat_intel
@@ -239,7 +240,7 @@ class Reporter:
         """Üretilen HTML metnini belirtilen hedef dosyaya yazar."""
         try:
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.write_text(html, encoding="utf-8")
+            write_text(output_path, html)
         except OSError as exc:
             raise ReportGenerationError(f"Rapor dosyaya yazılamadı: {exc}") from exc
 

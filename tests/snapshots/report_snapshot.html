@@ -1,673 +1,1247 @@
 <!DOCTYPE html>
+
 <html lang="tr">
+
 <head>
+
 <meta charset="UTF-8">
+
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PCAP Adli Analiz Raporu — snapshot.pcap</title>
+
+<title>
+PCAP Adli Analiz Raporu — snapshot.pcap
+</title>
+
 <style>
-:root {
---bg: #0f172a;
---panel: #1e293b;
---panel-alt: #172033;
---border: #334155;
---text: #e2e8f0;
---muted: #94a3b8;
---accent: #2563eb;
---info: #38bdf8;
---low: #22c55e;
---medium: #eab308;
---high: #f97316;
---critical: #ef4444;
-}
-* { box-sizing: border-box; }
-html { scroll-behavior: smooth; }
-body {
-margin: 0;
-font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-background: var(--bg);
-color: var(--text);
-line-height: 1.5;
-}
-header {
-background: linear-gradient(135deg, #1e3a8a, #0f172a);
-padding: 32px 40px;
-border-bottom: 1px solid var(--border);
-}
-header h1 { margin: 0 0 6px; font-size: 26px; }
-header p { margin: 0; color: var(--muted); }
-main { max-width: 1200px; margin: 0 auto; padding: 32px 40px 80px; }
-section { margin-bottom: 40px; }
-h2 {
-font-size: 18px;
-text-transform: uppercase;
-letter-spacing: 0.06em;
-color: var(--muted);
-border-bottom: 1px solid var(--border);
-padding-bottom: 8px;
-margin-bottom: 20px;
-}
-.grid { display: grid; gap: 16px; }
-.grid-4 { grid-template-columns: repeat(4, 1fr); }
-.grid-3 { grid-template-columns: repeat(3, 1fr); }
-.grid-2 { grid-template-columns: repeat(2, 1fr); }
-.card {
-background: var(--panel);
-border: 1px solid var(--border);
-border-radius: 10px;
-padding: 18px 20px;
-}
-.card .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
-.card .value { font-size: 20px; font-weight: 600; margin-top: 4px; overflow-wrap: break-word; word-break: normal; }
-.exec-summary {
-background: var(--panel);
-border-left: 4px solid var(--accent);
-border-radius: 6px;
-padding: 18px 24px;
-font-size: 15px;
-line-height: 1.6;
-color: var(--text);
-}
-table { width: 100%; border-collapse: collapse; background: var(--panel); border-radius: 10px; overflow: hidden; table-layout: fixed; }
-caption {
-caption-side: top;
-text-align: left;
-font-size: 12px;
-font-weight: 600;
-color: var(--muted);
-padding: 8px 12px;
-background: var(--panel-alt);
-border-bottom: 1px solid var(--border);
-}
-th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--border); font-size: 13px; word-wrap: break-word; }
-th { background: var(--panel-alt); color: var(--muted); text-transform: uppercase; font-size: 11px; letter-spacing: 0.04em; position: sticky; top: 0; z-index: 10; }
-tr:last-child td { border-bottom: none; }
-/* Kanıt hücresi uzundur; ortalanan başlık ve önem, satırın görünmeyen yerinde kalıyordu. */
-table.findings td { vertical-align: top; }
-.chart-container {
-display: grid;
-grid-template-columns: 2fr 1fr;
-gap: 16px;
-align-items: start;
-}
-.chart-box {
-background: var(--panel);
-border: 1px solid var(--border);
-border-radius: 10px;
-padding: 16px;
-text-align: center;
-}
-.chart-box img { max-width: 100%; max-height: 550px; height: auto; border-radius: 6px; display: block; margin: auto; }
-.chart-desc { color: var(--muted); font-size: 13px; margin-bottom: 12px; }
-.table-scroll { max-height: 420px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; }
-.empty-state { color: var(--muted); font-style: italic; padding: 24px; text-align: center; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
-.badge {
-display: inline-block; padding: 3px 10px; border-radius: 999px;
-font-size: 11px; font-weight: 700; letter-spacing: 0.03em; color: #0f172a;
-}
-.badge.INFO { background: var(--info); color: #0f172a; }
-.badge.LOW { background: var(--low); }
-.badge.MEDIUM { background: var(--medium); }
-.badge.HIGH { background: var(--high); }
-.badge.CRITICAL { background: var(--critical); color: #ffffff; }
-.risk-banner {
-background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-padding: 20px 24px;
-}
-.risk-header { display: flex; align-items: center; justify-content: space-between; }
-.risk-banner .risk-level { font-size: 28px; font-weight: 700; }
-.risk-banner.clean .risk-level { color: var(--low); }
-.risk-banner.low .risk-level { color: var(--low); }
-.risk-banner.medium .risk-level { color: var(--medium); }
-.risk-banner.high .risk-level { color: var(--high); }
-.risk-banner.critical .risk-level { color: var(--critical); }
-.progress-bar-bg {
-width: 100%; background: var(--panel-alt); border-radius: 999px; height: 12px; margin-top: 14px; overflow: hidden; border: 1px solid var(--border);
-}
-.progress-bar-fill {
-height: 100%; border-radius: 999px; transition: width 0.00s ease;
-}
-.clean .progress-bar-fill, .low .progress-bar-fill { background: var(--low); }
-.medium .progress-bar-fill { background: var(--medium); }
-.high .progress-bar-fill { background: var(--high); }
-.critical .progress-bar-fill { background: var(--critical); }
-.evidence-box {
-background: var(--panel-alt);
-border: 1px solid var(--border);
-border-radius: 6px;
-padding: 6px 10px;
-font-size: 11px;
-}
-.evidence-row {
-display: flex;
-/* flex-wrap + `.evidence-val.block` birlikte şunu sağlar: kısa
-değerler ("Sorgu Sayısı: 45") etiketle aynı satırda kalır, uzun
-değerler kendi satırına inip kutunun tam genişliğini kullanır. Aksi halde "Örneklenen Sorgular:" gibi uzun bir etiket
-değere ~40px bırakıp satırı yüzlerce piksel uzatıyordu. */
-flex-wrap: wrap;
-justify-content: space-between;
-padding: 3px 0;
-border-bottom: 1px dashed var(--border);
-}
-.evidence-row:last-child { border-bottom: none; }
-/* flex-shrink: 0 -> etiket ("Sorgu Sayısı:") kırpılmasın, daima okunur kalsın. */
-.evidence-key { font-weight: 600; color: var(--muted); padding-right: 8px; flex-shrink: 0; }
-/* min-width: 0 zorunlu: flex öğelerinin varsayılan min-width'i "auto"dur,
-yani öğe içeriğinden daha dar olamaz. Bu yüzden DNS tünelleme/DGA
-bulgularındaki gibi boşluksuz uzun diziler (örneklenen sorgular, alan
-adları) satır sonuna gelince sarmalanmak yerine kutunun dışına taşıp
-kırpılıyordu -- yani KANIT sütunundaki delil sessizce okunamaz hale
-geliyordu. overflow-wrap: anywhere ise bu dizilerin herhangi bir
-noktadan bölünmesine izin verir. */
-/* white-space: pre-line -> reporter._format_evidence_value liste tipindeki
-kanıtları (alan adları, örneklenen sorgular/portlar) "\n" ile ayırarak
-düz metin döndürür; bu kural o satır sonlarını görünür kılar. HTML
-üretmek yerine düz metin + CSS tercih edildi ki Jinja autoescape devrede
-kalsın (kanıt verisi capture'dan gelir, güvenilmez girdidir). */
-.evidence-val {
-overflow-wrap: anywhere;
-text-align: right;
-flex: 1 1 auto;
-min-width: 0;
-white-space: pre-line;
-}
-/* Çok satırlı ya da uzun kanıt kendi satırına iner ve sola yaslanır; sağa
-yaslı, ortadan bölünmüş alan adlarının nerede başladığı okunmuyordu. */
-.evidence-val.block { flex-basis: 100%; text-align: left; margin-top: 2px; }
-.finding-title {
-font-weight: 600;
-color: var(--text);
-margin-bottom: 4px;
-}
-.finding-desc {
-color: var(--muted);
-font-size: 12px;
-}
-.ti-malicious {
-color: var(--critical);
-font-weight: 700;
-}
-.ti-clean {
-color: var(--low);
-font-weight: 700;
-}
-.ti-error {
-color: #f59e0b;
-font-weight: 700;
-}
-.ti-source {
-font-size: 12px;
-color: var(--muted);
-}
-.ti-score {
-font-family: Consolas, monospace;
-}
-footer { text-align: center; color: var(--muted); font-size: 12px; padding: 24px; border-top: 1px solid var(--border); }
-@media (max-width: 900px) {
-.grid-4, .grid-3, .grid-2 { grid-template-columns: 1fr; }
-.chart-container { grid-template-columns: 1fr; }
-.risk-header { flex-direction: column; align-items: flex-start; gap: 16px; }
-}
-@media print {
-body { background: white !important; color: black !important; font-size: 12pt; }
-header { background: none !important; border-bottom: 2px solid #000; padding: 10px 0; }
-header h1 { color: black !important; }
-main { max-width: 100%; padding: 10px 0; }
-.card, .chart-box, .risk-banner, table, .exec-summary, .evidence-box { background: white !important; border: 1px solid #ccc !important; color: black !important; }
-.card .label, .card .value, th, td, .chart-desc, .evidence-key { color: black !important; }
-.badge { border: 1px solid #000; }
-.table-scroll { max-height: none !important; overflow: visible !important; }
-section { page-break-inside: avoid; margin-bottom: 20px; }
-}
+:root { --bg: #0f172a; --panel: #1e293b; --panel-alt: #172033; --border: #334155; --text: #e2e8f0; --muted: #94a3b8; --accent: #2563eb; --info: #38bdf8; --low: #22c55e; --medium: #eab308; --high: #f97316; --critical: #ef4444; } * { box-sizing: border-box; } html { scroll-behavior: smooth; } body { margin: 0; font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; } header { background: linear-gradient(135deg, #1e3a8a, #0f172a); padding: 32px 40px; border-bottom: 1px solid var(--border); } header h1 { margin: 0 0 6px; font-size: 26px; } header p { margin: 0; color: var(--muted); } main { max-width: 1200px; margin: 0 auto; padding: 32px 40px 80px; } section { margin-bottom: 40px; } h2 { font-size: 18px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 20px; } .grid { display: grid; gap: 16px; } .grid-4 { grid-template-columns: repeat(4, 1fr); } .grid-3 { grid-template-columns: repeat(3, 1fr); } .grid-2 { grid-template-columns: repeat(2, 1fr); } .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; } .card .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; } .card .value { font-size: 20px; font-weight: 600; margin-top: 4px; overflow-wrap: break-word; word-break: normal; } .exec-summary { background: var(--panel); border-left: 4px solid var(--accent); border-radius: 6px; padding: 18px 24px; font-size: 15px; line-height: 1.6; color: var(--text); } table { width: 100%; border-collapse: collapse; background: var(--panel); border-radius: 10px; overflow: hidden; table-layout: fixed; } caption { caption-side: top; text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 8px 12px; background: var(--panel-alt); border-bottom: 1px solid var(--border); } th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--border); font-size: 13px; word-wrap: break-word; } th { background: var(--panel-alt); color: var(--muted); text-transform: uppercase; font-size: 11px; letter-spacing: 0.04em; position: sticky; top: 0; z-index: 10; } tr:last-child td { border-bottom: none; } /* Kanıt hücresi uzundur; ortalanan başlık ve önem, satırın görünmeyen yerinde kalıyordu. */ table.findings td { vertical-align: top; } .chart-container { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; align-items: start; } .chart-box { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center; } .chart-box img { max-width: 100%; max-height: 550px; height: auto; border-radius: 6px; display: block; margin: auto; } .chart-desc { color: var(--muted); font-size: 13px; margin-bottom: 12px; } .table-scroll { max-height: 420px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; } .empty-state { color: var(--muted); font-style: italic; padding: 24px; text-align: center; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; } .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.03em; color: #0f172a; } .badge.INFO { background: var(--info); color: #0f172a; } .badge.LOW { background: var(--low); } .badge.MEDIUM { background: var(--medium); } .badge.HIGH { background: var(--high); } .badge.CRITICAL { background: var(--critical); color: #ffffff; } .risk-banner { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 20px 24px; } .risk-header { display: flex; align-items: center; justify-content: space-between; } .risk-banner .risk-level { font-size: 28px; font-weight: 700; } .risk-banner.clean .risk-level { color: var(--low); } .risk-banner.low .risk-level { color: var(--low); } .risk-banner.medium .risk-level { color: var(--medium); } .risk-banner.high .risk-level { color: var(--high); } .risk-banner.critical .risk-level { color: var(--critical); } .progress-bar-bg { width: 100%; background: var(--panel-alt); border-radius: 999px; height: 12px; margin-top: 14px; overflow: hidden; border: 1px solid var(--border); } .progress-bar-fill { height: 100%; border-radius: 999px; transition: width 0.00s ease; } .clean .progress-bar-fill, .low .progress-bar-fill { background: var(--low); } .medium .progress-bar-fill { background: var(--medium); } .high .progress-bar-fill { background: var(--high); } .critical .progress-bar-fill { background: var(--critical); } .evidence-box { background: var(--panel-alt); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 11px; } .evidence-row { display: flex; /* flex-wrap + `.evidence-val.block` birlikte şunu sağlar: kısa değerler ("Sorgu Sayısı: 45") etiketle aynı satırda kalır, uzun değerler kendi satırına inip kutunun tam genişliğini kullanır. Aksi halde "Örneklenen Sorgular:" gibi uzun bir etiket değere ~40px bırakıp satırı yüzlerce piksel uzatıyordu. */ flex-wrap: wrap; justify-content: space-between; padding: 3px 0; border-bottom: 1px dashed var(--border); } .evidence-row:last-child { border-bottom: none; } /* flex-shrink: 0 -> etiket ("Sorgu Sayısı:") kırpılmasın, daima okunur kalsın. */ .evidence-key { font-weight: 600; color: var(--muted); padding-right: 8px; flex-shrink: 0; } /* min-width: 0 zorunlu: flex öğelerinin varsayılan min-width'i "auto"dur, yani öğe içeriğinden daha dar olamaz. Bu yüzden DNS tünelleme/DGA bulgularındaki gibi boşluksuz uzun diziler (örneklenen sorgular, alan adları) satır sonuna gelince sarmalanmak yerine kutunun dışına taşıp kırpılıyordu -- yani KANIT sütunundaki delil sessizce okunamaz hale geliyordu. overflow-wrap: anywhere ise bu dizilerin herhangi bir noktadan bölünmesine izin verir. */ /* white-space: pre-line -> reporter._format_evidence_value liste tipindeki kanıtları (alan adları, örneklenen sorgular/portlar) "\n" ile ayırarak düz metin döndürür; bu kural o satır sonlarını görünür kılar. HTML üretmek yerine düz metin + CSS tercih edildi ki Jinja autoescape devrede kalsın (kanıt verisi capture'dan gelir, güvenilmez girdidir). */ .evidence-val { overflow-wrap: anywhere; text-align: right; flex: 1 1 auto; min-width: 0; white-space: pre-line; } /* Çok satırlı ya da uzun kanıt kendi satırına iner ve sola yaslanır; sağa yaslı, ortadan bölünmüş alan adlarının nerede başladığı okunmuyordu. */ .evidence-val.block { flex-basis: 100%; text-align: left; margin-top: 2px; } .finding-title { font-weight: 600; color: var(--text); margin-bottom: 4px; } .finding-desc { color: var(--muted); font-size: 12px; } .ti-malicious { color: var(--critical); font-weight: 700; } .ti-clean { color: var(--low); font-weight: 700; } .ti-error { color: #f59e0b; font-weight: 700; } .ti-source { font-size: 12px; color: var(--muted); } .ti-score { font-family: Consolas, monospace; } footer { text-align: center; color: var(--muted); font-size: 12px; padding: 24px; border-top: 1px solid var(--border); } @media (max-width: 900px) { .grid-4, .grid-3, .grid-2 { grid-template-columns: 1fr; } .chart-container { grid-template-columns: 1fr; } .risk-header { flex-direction: column; align-items: flex-start; gap: 16px; } } @media print { body { background: white !important; color: black !important; font-size: 12pt; } header { background: none !important; border-bottom: 2px solid #000; padding: 10px 0; } header h1 { color: black !important; } main { max-width: 100%; padding: 10px 0; } .card, .chart-box, .risk-banner, table, .exec-summary, .evidence-box { background: white !important; border: 1px solid #ccc !important; color: black !important; } .card .label, .card .value, th, td, .chart-desc, .evidence-key { color: black !important; } .badge { border: 1px solid #000; } .table-scroll { max-height: none !important; overflow: visible !important; } section { page-break-inside: avoid; margin-bottom: 20px; } }
 </style>
+
 </head>
+
 <body>
+
 <header>
-<h1>PCAP Adli Analiz Raporu</h1>
+
+<h1>
+PCAP Adli Analiz Raporu
+</h1>
+
 <p>
-snapshot.pcap &nbsp;•&nbsp;
-Oluşturulma: 2026-01-01 00:00:00 UTC &nbsp;•&nbsp;
-Tool: v1.5.0
+snapshot.pcap &nbsp;•&nbsp; Oluşturulma: 2026-01-01 00:00:00 UTC &nbsp;•&nbsp; Tool: v1.5.0
 </p>
+
 </header>
+
 <main>
+
 <!-- Executive Summary -->
+
 <section>
-<h2>Yönetici Özeti</h2>
+
+<h2>
+Yönetici Özeti
+</h2>
+
 <div class="exec-summary">
-Analiz edilen <strong>snapshot.pcap</strong> isimli PCAP dosyasında toplam
-<strong>15,000</strong> paket başarıyla incelenmiştir.
-Yürütülen adli analiz sonucunda
-toplam <strong>1</strong> adet güvenlik tehdidi tespit edilmiş olup dağılımı:
+Analiz edilen
 <strong>
-HIGH: 1                </strong>şeklindedir. Sistem genelinde belirlenen risk seviyesi <strong>YÜKSEK</strong> (Ağırlıklı Skor: 15) olarak değerlendirilmiştir.
+snapshot.pcap
+</strong>
+isimli PCAP dosyasında toplam
+<strong>
+15,000
+</strong>
+paket başarıyla incelenmiştir. Yürütülen adli analiz sonucunda toplam
+<strong>
+1
+</strong>
+adet güvenlik tehdidi tespit edilmiş olup dağılımı:
+<strong>
+HIGH: 1
+</strong>
+şeklindedir. Sistem genelinde belirlenen risk seviyesi
+<strong>
+YÜKSEK
+</strong>
+(Ağırlıklı Skor: 15) olarak değerlendirilmiştir.
 </div>
+
 </section>
+
 <!-- 1. Genel Özet -->
+
 <section>
-<h2>1. Genel Özet</h2>
+
+<h2>
+1. Genel Özet
+</h2>
+
 <div class="grid grid-4">
+
 <div class="card">
-<div class="label">Dosya Adı</div>
-<div class="value" style="font-size:15px;">snapshot.pcap</div>
+
+<div class="label">
+Dosya Adı
 </div>
+
+<div class="value" style="font-size:15px;">
+snapshot.pcap
+</div>
+
+</div>
+
 <div class="card">
-<div class="label">Analiz Süresi</div>
+
+<div class="label">
+Analiz Süresi
+</div>
+
 <div class="value">
 0.00s
 </div>
+
 </div>
+
 <div class="card">
-<div class="label">Toplam Paket</div>
-<div class="value">
-15,000                </div>
+
+<div class="label">
+Toplam Paket
 </div>
+
+<div class="value">
+15,000
+</div>
+
+</div>
+
 <div class="card">
-<div class="label">Toplam Hacim</div>
+
+<div class="label">
+Toplam Hacim
+</div>
+
 <div class="value">
-10.00 MB                </div>
+10.00 MB
 </div>
+
 </div>
+
+</div>
+
 <div class="grid grid-4" style="margin-top:16px;">
+
 <div class="card">
-<div class="label">Yakalama Başlangıcı</div>
-<div class="value" style="font-size:14px;">
-2026-01-01 00:00:00 UTC                </div>
+
+<div class="label">
+Yakalama Başlangıcı
 </div>
-<div class="card">
-<div class="label">Yakalama Bitişi</div>
+
 <div class="value" style="font-size:14px;">
-2026-01-01 00:00:00 UTC                </div>
+2026-01-01 00:00:00 UTC
 </div>
+
+</div>
+
 <div class="card">
-<div class="label">Geçen Süre (Duration)</div>
+
+<div class="label">
+Yakalama Bitişi
+</div>
+
 <div class="value" style="font-size:14px;">
-0.00s                </div>
+2026-01-01 00:00:00 UTC
 </div>
+
+</div>
+
 <div class="card">
-<div class="label">En Aktif Host (Top IP)</div>
+
+<div class="label">
+Geçen Süre (Duration)
+</div>
+
+<div class="value" style="font-size:14px;">
+0.00s
+</div>
+
+</div>
+
+<div class="card">
+
+<div class="label">
+En Aktif Host (Top IP)
+</div>
+
 <div class="value" style="font-size:14px;">
 192.168.1.50
 </div>
+
 </div>
+
 </div>
+
 <div class="grid grid-4" style="margin-top:16px;">
+
 <div class="card">
-<div class="label">IPv4 / IPv6</div>
+
+<div class="label">
+IPv4 / IPv6
+</div>
+
 <div class="value" style="font-size:15px;">
 14000 / 1000
 </div>
+
 </div>
+
 <div class="card">
-<div class="label">TCP / UDP</div>
+
+<div class="label">
+TCP / UDP
+</div>
+
 <div class="value" style="font-size:15px;">
 10000 / 4000
 </div>
+
 </div>
+
 <div class="card">
-<div class="label">HTTP / DNS</div>
+
+<div class="label">
+HTTP / DNS
+</div>
+
 <div class="value" style="font-size:15px;">
 4000 / 1000
 </div>
+
 </div>
+
 <div class="card">
-<div class="label" title="HTTPS iki taşıma üzerinde koşar: TLS (TCP) ve QUIC (UDP / HTTP-3).">TLS / QUIC (HTTPS)</div>
+
+<div class="label" title="HTTPS iki taşıma üzerinde koşar: TLS (TCP) ve QUIC (UDP / HTTP-3).">
+TLS / QUIC (HTTPS)
+</div>
+
 <div class="value" style="font-size:15px;">
 0 / 0
 </div>
+
 </div>
+
 </div>
+
 <div class="grid grid-4" style="margin-top:16px;">
+
 <div class="card" style="grid-column: 1 / -1;">
-<div class="label">SHA-256 (Chain of Custody — Kaynak Dosya Bütünlüğü)</div>
+
+<div class="label">
+SHA-256 (Chain of Custody — Kaynak Dosya Bütünlüğü)
+</div>
+
 <div class="value" style="font-size:13px; font-family: Consolas, monospace; font-weight:400;">
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 </div>
+
 </div>
+
 </div>
+
 </section>
+
 <!-- 2. Trafik Grafikleri ve Analist Tabloları -->
+
 <section id="protocol_distribution">
-<h2>2. Protokol Dağılımı</h2>
-<p class="chart-desc">Yakalanan her paket, tespit edilebilen en üst katmanın protokolüyle tam olarak bir kez sayılır (uygulama → taşıma → ağ katmanı). Tek bir protokolün baskın olduğu capture&#39;larda küçük protokollerin de görünebilmesi için ölçek logaritmik olabilir; bar uçlarındaki sayılar her zaman gerçek paket sayısıdır.</p>
-<div class="chart-container">
-<div class="chart-box">
-<img src="data:image/png;base64,SNAPSHOT_BASE64_PLACEHOLDER" alt="Protokol Dağılımı">
-</div>
-<div class="table-scroll">
-<table>
-<caption>Protokol Dağılımı - Özet Veri Tablosu</caption>
-<thead>
-<tr>
-<th scope="col">Parametre / Etiket</th>
-<th scope="col">Paket Sayısı</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>TCP</td>
-<td><strong>10,000 (66.7%)</strong></td>
-</tr>
-<tr>
-<td>UDP</td>
-<td><strong>4,000 (26.7%)</strong></td>
-</tr>
-<tr>
-<td>ICMP</td>
-<td><strong>1,000 (6.7%)</strong></td>
-</tr>
-</tbody>
-</table>
-</div>
-</div>
-</section>
-<section id="layered_protocol_distribution">
-<h2>3. Katman Bazlı Protokol Dağılımı</h2>
-<p class="chart-desc">Ağ, taşıma ve uygulama katmanlarının her biri ayrı ayrı. Bir üstteki grafik her paketi yalnızca en üst katmanıyla saydığı için, örneğin TLS paketlerinin aynı zamanda TCP paketi olduğu orada görünmez. Uygulama katmanındaki &#34;Belirlenemedi&#34; satırı, protokolü tespit edilemeyen paketleri gösterir.</p>
-<div class="chart-container">
-<div class="chart-box">
-<img src="data:image/png;base64,SNAPSHOT_BASE64_PLACEHOLDER" alt="Katman Bazlı Protokol Dağılımı">
-</div>
-<div class="table-scroll">
-<table>
-<caption>Katman Bazlı Protokol Dağılımı - Özet Veri Tablosu</caption>
-<thead>
-<tr>
-<th scope="col">Parametre / Etiket</th>
-<th scope="col">Paket Sayısı</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Ağ · IPv4</td>
-<td><strong>14,000 (93.3%)</strong></td>
-</tr>
-<tr>
-<td>Ağ · IPv6</td>
-<td><strong>1,000 (6.7%)</strong></td>
-</tr>
-<tr>
-<td>Taşıma · TCP</td>
-<td><strong>10,000 (66.7%)</strong></td>
-</tr>
-<tr>
-<td>Taşıma · UDP</td>
-<td><strong>4,000 (26.7%)</strong></td>
-</tr>
-<tr>
-<td>Taşıma · ICMP</td>
-<td><strong>1,000 (6.7%)</strong></td>
-</tr>
-<tr>
-<td>Uygulama · HTTPS</td>
-<td><strong>5,000 (50.0%)</strong></td>
-</tr>
-<tr>
-<td>Uygulama · HTTP</td>
-<td><strong>4,000 (40.0%)</strong></td>
-</tr>
-<tr>
-<td>Uygulama · DNS</td>
-<td><strong>1,000 (10.0%)</strong></td>
-</tr>
-</tbody>
-</table>
-</div>
-</div>
-</section>
-<section id="top_talkers">
-<h2>4. En Aktif Hostlar (Top Talkers)</h2>
-<p class="chart-desc">Ağ üzerinde en yüksek miktarda paket üreten/gönderen kaynak IP adresleri.</p>
-<div class="chart-container">
-<div class="chart-box">
-<img src="data:image/png;base64,SNAPSHOT_BASE64_PLACEHOLDER" alt="En Aktif Hostlar (Top Talkers)">
-</div>
-<div class="table-scroll">
-<table>
-<caption>En Aktif Hostlar (Top Talkers) - Özet Veri Tablosu</caption>
-<thead>
-<tr>
-<th scope="col">Parametre / Etiket</th>
-<th scope="col">Paket Sayısı</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>192.168.1.50</td>
-<td><strong>5,000</strong></td>
-</tr>
-<tr>
-<td>10.0.0.1</td>
-<td><strong>3,000</strong></td>
-</tr>
-</tbody>
-</table>
-</div>
-</div>
-</section>
-<section id="top_bandwidth_hosts">
-<h2>5. En Yüksek Bant Genişliği Kullananlar</h2>
-<p class="chart-desc">Toplam veri aktarım hacmi açısından ağ bant genişliğini en çok tüketen hostlar.</p>
-<div class="chart-container">
-<div class="chart-box">
-<img src="data:image/png;base64,SNAPSHOT_BASE64_PLACEHOLDER" alt="En Yüksek Bant Genişliği Kullananlar">
-</div>
-<div class="table-scroll">
-<table>
-<caption>En Yüksek Bant Genişliği Kullananlar - Özet Veri Tablosu</caption>
-<thead>
-<tr>
-<th scope="col">Parametre / Etiket</th>
-<th scope="col">Toplam Boyut</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>192.168.1.50</td>
-<td><strong>5.00 MB</strong></td>
-</tr>
-<tr>
-<td>10.0.0.1</td>
-<td><strong>2.50 MB</strong></td>
-</tr>
-</tbody>
-</table>
-</div>
-</div>
-</section>
-<section id="port_distribution">
-<h2>6. TCP Port Dağılımı</h2>
-<p class="chart-desc">Trafikte en sık hedef alınan ve kullanılan ilk TCP portlarının paket yoğunluğu.</p>
-<div class="chart-container">
-<div class="chart-box">
-<img src="data:image/png;base64,SNAPSHOT_BASE64_PLACEHOLDER" alt="TCP Port Dağılımı">
-</div>
-<div class="table-scroll">
-<table>
-<caption>TCP Port Dağılımı - Özet Veri Tablosu</caption>
-<thead>
-<tr>
-<th scope="col">Parametre / Etiket</th>
-<th scope="col">Paket Sayısı</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Port 443</td>
-<td><strong>5,000</strong></td>
-</tr>
-<tr>
-<td>Port 80</td>
-<td><strong>4,000</strong></td>
-</tr>
-</tbody>
-</table>
-</div>
-</div>
-</section>
-<section id="udp_port_distribution">
-<h2>7. UDP Port Dağılımı</h2>
-<p class="chart-desc">UDP üzerinde en sık görülen portlar (DNS, DHCP, NTP, QUIC/HTTP3 vb.) ve paket yoğunlukları.</p>
-<div class="chart-container">
-<div class="chart-box">
-<img src="data:image/png;base64,SNAPSHOT_BASE64_PLACEHOLDER" alt="UDP Port Dağılımı">
-</div>
-<div class="table-scroll">
-<table>
-<caption>UDP Port Dağılımı - Özet Veri Tablosu</caption>
-<thead>
-<tr>
-<th scope="col">Parametre / Etiket</th>
-<th scope="col">Paket Sayısı</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Port 53</td>
-<td><strong>1,000</strong></td>
-</tr>
-<tr>
-<td>Port 123</td>
-<td><strong>500</strong></td>
-</tr>
-</tbody>
-</table>
-</div>
-</div>
-</section>
-<section id="timeline">
-<h2>8. Zaman Çizelgesi (Paket Trafiği)</h2>
-<p class="chart-desc">Analiz edilen zaman aralığı boyunca ağ trafiğinde meydana gelen anlık yoğunlaşma ve dalgalanmalar.</p>
-<div class="chart-container">
-<div class="chart-box">
-<img src="data:image/png;base64,SNAPSHOT_BASE64_PLACEHOLDER" alt="Zaman Çizelgesi (Paket Trafiği)">
-</div>
-<div class="table-scroll">
-<table>
-<caption>Zaman Çizelgesi (Paket Trafiği) - Özet Veri Tablosu</caption>
-<thead>
-<tr>
-<th scope="col">Parametre / Etiket</th>
-<th scope="col">Paket Sayısı</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>00:00:00</td>
-<td><strong>1,000</strong></td>
-</tr>
-<tr>
-<td>00:01:00</td>
-<td><strong>2,000</strong></td>
-</tr>
-</tbody>
-</table>
-</div>
-</div>
-</section>
-<!-- 3. Tehdit Bulguları -->
-<section>
+
 <h2>
-9. Tehdit Bulguları
-(1 desen)
+2. Protokol Dağılımı
 </h2>
-<table class="findings">
-<caption>Tespit Edilen Adli Tehdit Bulguları Listesi</caption>
+
+<p class="chart-desc">
+Yakalanan her paket, tespit edilebilen en üst katmanın protokolüyle tam olarak bir kez sayılır (uygulama → taşıma → ağ katmanı). Tek bir protokolün baskın olduğu capture&#39;larda küçük protokollerin de görünebilmesi için ölçek logaritmik olabilir; bar uçlarındaki sayılar her zaman gerçek paket sayısıdır.
+</p>
+
+<div class="chart-container">
+
+<div class="chart-box">
+
+<img src="data:image/png;base64,SNAPSHOT_BASE64_PLACEHOLDER" alt="Protokol Dağılımı">
+
+</div>
+
+<div class="table-scroll">
+
+<table>
+
+<caption>
+Protokol Dağılımı - Özet Veri Tablosu
+</caption>
+
 <thead>
+
 <tr>
-<th scope="col" style="width: 11%;">Zaman</th>
-<th scope="col" style="width: 12%;">Kural</th>
-<th scope="col" style="width: 9%;">Önem</th>
-<th scope="col" style="width: 10%;">Kaynak IP</th>
-<th scope="col" style="width: 10%;">Hedef IP</th>
-<th scope="col" style="width: 20%;">Başlık &amp; Açıklama</th>
-<th scope="col" style="width: 28%;">Kanıt</th>
+
+<th scope="col">
+Parametre / Etiket
+</th>
+
+<th scope="col">
+Paket Sayısı
+</th>
+
 </tr>
+
 </thead>
+
 <tbody>
+
 <tr>
+
+<td>
+TCP
+</td>
+
+<td>
+
+<strong>
+10,000 (66.7%)
+</strong>
+
+</td>
+
+</tr>
+
+<tr>
+
+<td>
+UDP
+</td>
+
+<td>
+
+<strong>
+4,000 (26.7%)
+</strong>
+
+</td>
+
+</tr>
+
+<tr>
+
+<td>
+ICMP
+</td>
+
+<td>
+
+<strong>
+1,000 (6.7%)
+</strong>
+
+</td>
+
+</tr>
+
+</tbody>
+
+</table>
+
+</div>
+
+</div>
+
+</section>
+
+<section id="layered_protocol_distribution">
+
+<h2>
+3. Katman Bazlı Protokol Dağılımı
+</h2>
+
+<p class="chart-desc">
+Ağ, taşıma ve uygulama katmanlarının her biri ayrı ayrı. Bir üstteki grafik her paketi yalnızca en üst katmanıyla saydığı için, örneğin TLS paketlerinin aynı zamanda TCP paketi olduğu orada görünmez. Uygulama katmanındaki &#34;Belirlenemedi&#34; satırı, protokolü tespit edilemeyen paketleri gösterir.
+</p>
+
+<div class="chart-container">
+
+<div class="chart-box">
+
+<img src="data:image/png;base64,SNAPSHOT_BASE64_PLACEHOLDER" alt="Katman Bazlı Protokol Dağılımı">
+
+</div>
+
+<div class="table-scroll">
+
+<table>
+
+<caption>
+Katman Bazlı Protokol Dağılımı - Özet Veri Tablosu
+</caption>
+
+<thead>
+
+<tr>
+
+<th scope="col">
+Parametre / Etiket
+</th>
+
+<th scope="col">
+Paket Sayısı
+</th>
+
+</tr>
+
+</thead>
+
+<tbody>
+
+<tr>
+
+<td>
+Ağ · IPv4
+</td>
+
+<td>
+
+<strong>
+14,000 (93.3%)
+</strong>
+
+</td>
+
+</tr>
+
+<tr>
+
+<td>
+Ağ · IPv6
+</td>
+
+<td>
+
+<strong>
+1,000 (6.7%)
+</strong>
+
+</td>
+
+</tr>
+
+<tr>
+
+<td>
+Taşıma · TCP
+</td>
+
+<td>
+
+<strong>
+10,000 (66.7%)
+</strong>
+
+</td>
+
+</tr>
+
+<tr>
+
+<td>
+Taşıma · UDP
+</td>
+
+<td>
+
+<strong>
+4,000 (26.7%)
+</strong>
+
+</td>
+
+</tr>
+
+<tr>
+
+<td>
+Taşıma · ICMP
+</td>
+
+<td>
+
+<strong>
+1,000 (6.7%)
+</strong>
+
+</td>
+
+</tr>
+
+<tr>
+
+<td>
+Uygulama · HTTPS
+</td>
+
+<td>
+
+<strong>
+5,000 (50.0%)
+</strong>
+
+</td>
+
+</tr>
+
+<tr>
+
+<td>
+Uygulama · HTTP
+</td>
+
+<td>
+
+<strong>
+4,000 (40.0%)
+</strong>
+
+</td>
+
+</tr>
+
+<tr>
+
+<td>
+Uygulama · DNS
+</td>
+
+<td>
+
+<strong>
+1,000 (10.0%)
+</strong>
+
+</td>
+
+</tr>
+
+</tbody>
+
+</table>
+
+</div>
+
+</div>
+
+</section>
+
+<section id="top_talkers">
+
+<h2>
+4. En Aktif Hostlar (Top Talkers)
+</h2>
+
+<p class="chart-desc">
+Ağ üzerinde en yüksek miktarda paket üreten/gönderen kaynak IP adresleri.
+</p>
+
+<div class="chart-container">
+
+<div class="chart-box">
+
+<img src="data:image/png;base64,SNAPSHOT_BASE64_PLACEHOLDER" alt="En Aktif Hostlar (Top Talkers)">
+
+</div>
+
+<div class="table-scroll">
+
+<table>
+
+<caption>
+En Aktif Hostlar (Top Talkers) - Özet Veri Tablosu
+</caption>
+
+<thead>
+
+<tr>
+
+<th scope="col">
+Parametre / Etiket
+</th>
+
+<th scope="col">
+Paket Sayısı
+</th>
+
+</tr>
+
+</thead>
+
+<tbody>
+
+<tr>
+
+<td>
+192.168.1.50
+</td>
+
+<td>
+
+<strong>
+5,000
+</strong>
+
+</td>
+
+</tr>
+
+<tr>
+
+<td>
+10.0.0.1
+</td>
+
+<td>
+
+<strong>
+3,000
+</strong>
+
+</td>
+
+</tr>
+
+</tbody>
+
+</table>
+
+</div>
+
+</div>
+
+</section>
+
+<section id="top_bandwidth_hosts">
+
+<h2>
+5. En Yüksek Bant Genişliği Kullananlar
+</h2>
+
+<p class="chart-desc">
+Toplam veri aktarım hacmi açısından ağ bant genişliğini en çok tüketen hostlar.
+</p>
+
+<div class="chart-container">
+
+<div class="chart-box">
+
+<img src="data:image/png;base64,SNAPSHOT_BASE64_PLACEHOLDER" alt="En Yüksek Bant Genişliği Kullananlar">
+
+</div>
+
+<div class="table-scroll">
+
+<table>
+
+<caption>
+En Yüksek Bant Genişliği Kullananlar - Özet Veri Tablosu
+</caption>
+
+<thead>
+
+<tr>
+
+<th scope="col">
+Parametre / Etiket
+</th>
+
+<th scope="col">
+Toplam Boyut
+</th>
+
+</tr>
+
+</thead>
+
+<tbody>
+
+<tr>
+
+<td>
+192.168.1.50
+</td>
+
+<td>
+
+<strong>
+5.00 MB
+</strong>
+
+</td>
+
+</tr>
+
+<tr>
+
+<td>
+10.0.0.1
+</td>
+
+<td>
+
+<strong>
+2.50 MB
+</strong>
+
+</td>
+
+</tr>
+
+</tbody>
+
+</table>
+
+</div>
+
+</div>
+
+</section>
+
+<section id="port_distribution">
+
+<h2>
+6. TCP Port Dağılımı
+</h2>
+
+<p class="chart-desc">
+Trafikte en sık hedef alınan ve kullanılan ilk TCP portlarının paket yoğunluğu.
+</p>
+
+<div class="chart-container">
+
+<div class="chart-box">
+
+<img src="data:image/png;base64,SNAPSHOT_BASE64_PLACEHOLDER" alt="TCP Port Dağılımı">
+
+</div>
+
+<div class="table-scroll">
+
+<table>
+
+<caption>
+TCP Port Dağılımı - Özet Veri Tablosu
+</caption>
+
+<thead>
+
+<tr>
+
+<th scope="col">
+Parametre / Etiket
+</th>
+
+<th scope="col">
+Paket Sayısı
+</th>
+
+</tr>
+
+</thead>
+
+<tbody>
+
+<tr>
+
+<td>
+Port 443
+</td>
+
+<td>
+
+<strong>
+5,000
+</strong>
+
+</td>
+
+</tr>
+
+<tr>
+
+<td>
+Port 80
+</td>
+
+<td>
+
+<strong>
+4,000
+</strong>
+
+</td>
+
+</tr>
+
+</tbody>
+
+</table>
+
+</div>
+
+</div>
+
+</section>
+
+<section id="udp_port_distribution">
+
+<h2>
+7. UDP Port Dağılımı
+</h2>
+
+<p class="chart-desc">
+UDP üzerinde en sık görülen portlar (DNS, DHCP, NTP, QUIC/HTTP3 vb.) ve paket yoğunlukları.
+</p>
+
+<div class="chart-container">
+
+<div class="chart-box">
+
+<img src="data:image/png;base64,SNAPSHOT_BASE64_PLACEHOLDER" alt="UDP Port Dağılımı">
+
+</div>
+
+<div class="table-scroll">
+
+<table>
+
+<caption>
+UDP Port Dağılımı - Özet Veri Tablosu
+</caption>
+
+<thead>
+
+<tr>
+
+<th scope="col">
+Parametre / Etiket
+</th>
+
+<th scope="col">
+Paket Sayısı
+</th>
+
+</tr>
+
+</thead>
+
+<tbody>
+
+<tr>
+
+<td>
+Port 53
+</td>
+
+<td>
+
+<strong>
+1,000
+</strong>
+
+</td>
+
+</tr>
+
+<tr>
+
+<td>
+Port 123
+</td>
+
+<td>
+
+<strong>
+500
+</strong>
+
+</td>
+
+</tr>
+
+</tbody>
+
+</table>
+
+</div>
+
+</div>
+
+</section>
+
+<section id="timeline">
+
+<h2>
+8. Zaman Çizelgesi (Paket Trafiği)
+</h2>
+
+<p class="chart-desc">
+Analiz edilen zaman aralığı boyunca ağ trafiğinde meydana gelen anlık yoğunlaşma ve dalgalanmalar.
+</p>
+
+<div class="chart-container">
+
+<div class="chart-box">
+
+<img src="data:image/png;base64,SNAPSHOT_BASE64_PLACEHOLDER" alt="Zaman Çizelgesi (Paket Trafiği)">
+
+</div>
+
+<div class="table-scroll">
+
+<table>
+
+<caption>
+Zaman Çizelgesi (Paket Trafiği) - Özet Veri Tablosu
+</caption>
+
+<thead>
+
+<tr>
+
+<th scope="col">
+Parametre / Etiket
+</th>
+
+<th scope="col">
+Paket Sayısı
+</th>
+
+</tr>
+
+</thead>
+
+<tbody>
+
+<tr>
+
+<td>
+00:00:00
+</td>
+
+<td>
+
+<strong>
+1,000
+</strong>
+
+</td>
+
+</tr>
+
+<tr>
+
+<td>
+00:01:00
+</td>
+
+<td>
+
+<strong>
+2,000
+</strong>
+
+</td>
+
+</tr>
+
+</tbody>
+
+</table>
+
+</div>
+
+</div>
+
+</section>
+
+<!-- 3. Tehdit Bulguları -->
+
+<section>
+
+<h2>
+9. Tehdit Bulguları (1 desen)
+</h2>
+
+<table class="findings">
+
+<caption>
+Tespit Edilen Adli Tehdit Bulguları Listesi
+</caption>
+
+<thead>
+
+<tr>
+
+<th scope="col" style="width: 11%;">
+Zaman
+</th>
+
+<th scope="col" style="width: 12%;">
+Kural
+</th>
+
+<th scope="col" style="width: 9%;">
+Önem
+</th>
+
+<th scope="col" style="width: 10%;">
+Kaynak IP
+</th>
+
+<th scope="col" style="width: 10%;">
+Hedef IP
+</th>
+
+<th scope="col" style="width: 20%;">
+Başlık &amp; Açıklama
+</th>
+
+<th scope="col" style="width: 28%;">
+Kanıt
+</th>
+
+</tr>
+
+</thead>
+
+<tbody>
+
+<tr>
+
 <td>
 2026-01-01 00:00:00 UTC
 </td>
-<td><strong>RULE-SQLI-01</strong></td>
+
 <td>
-<span class="badge HIGH">HIGH</span>
+
+<strong>
+RULE-SQLI-01
+</strong>
+
 </td>
-<td>192.168.1.50:49152</td>
-<td>10.0.0.1:80</td>
+
 <td>
-<div class="finding-title">SQL Injection Attack Attempt</div>
-<div class="finding-desc">Potential SQL injection pattern detected in payload parameters</div>
+
+<span class="badge HIGH">
+HIGH
+</span>
+
 </td>
+
 <td>
+192.168.1.50:49152
+</td>
+
+<td>
+10.0.0.1:80
+</td>
+
+<td>
+
+<div class="finding-title">
+SQL Injection Attack Attempt
+</div>
+
+<div class="finding-desc">
+Potential SQL injection pattern detected in payload parameters
+</div>
+
+</td>
+
+<td>
+
 <div class="evidence-box">
+
 <div class="evidence-row">
-<span class="evidence-key">payload:</span>
-<span class="evidence-val">&#39; OR 1=1 --</span>
+
+<span class="evidence-key">
+payload:
+</span>
+
+<span class="evidence-val">
+&#39; OR 1=1 --
+</span>
+
 </div>
+
 <div class="evidence-row">
-<span class="evidence-key">parameter:</span>
-<span class="evidence-val">id</span>
+
+<span class="evidence-key">
+parameter:
+</span>
+
+<span class="evidence-val">
+id
+</span>
+
 </div>
+
 </div>
+
 </td>
+
 </tr>
+
 </tbody>
+
 </table>
+
 </section>
+
 <!-- Threat Intelligence -->
+
 <section>
-<h2>10. Threat Intelligence Sonuçları</h2>
+
+<h2>
+10. Threat Intelligence Sonuçları
+</h2>
+
 <div class="empty-state">
-Threat Intelligence zenginleştirmesi çalıştırılmadı: capture'da dış
-sağlayıcılara sorulabilecek genel (public) bir IP bulunmadı, hiçbir
-sağlayıcı için API anahtarı yapılandırılmadı ya da sorgu
-<code>--no-intel</code> ile kapatıldı.
-<strong>Bu, IP'lerin temiz olduğu anlamına GELMEZ.</strong>
+Threat Intelligence zenginleştirmesi çalıştırılmadı: capture'da dış sağlayıcılara sorulabilecek genel (public) bir IP bulunmadı, hiçbir sağlayıcı için API anahtarı yapılandırılmadı ya da sorgu
+<code>
+--no-intel
+</code>
+ile kapatıldı.
+<strong>
+Bu, IP'lerin temiz olduğu anlamına GELMEZ.
+</strong>
+
 </div>
+
 </section>
+
 <!-- 4. Genel Risk Özeti -->
+
 <section>
-<h2>11. Genel Risk Özeti</h2>
+
+<h2>
+11. Genel Risk Özeti
+</h2>
+
 <div class="risk-banner high">
+
 <div class="risk-header">
+
 <div>
-<div class="label" style="color:var(--muted); font-size:12px; text-transform:uppercase;">Risk Seviyesi</div>
-<div class="risk-level">YÜKSEK</div>
+
+<div class="label" style="color:var(--muted); font-size:12px; text-transform:uppercase;">
+Risk Seviyesi
 </div>
+
+<div class="risk-level">
+YÜKSEK
+</div>
+
+</div>
+
 <div style="display:flex; gap:20px; align-items:center;">
+
 <div style="text-align:center;">
-<span class="badge INFO">INFO</span>
-<div style="font-size:18px; font-weight:700; margin-top:6px;">0</div>
+
+<span class="badge INFO">
+INFO
+</span>
+
+<div style="font-size:18px; font-weight:700; margin-top:6px;">
+0
 </div>
+
+</div>
+
 <div style="text-align:center;">
-<span class="badge LOW">LOW</span>
-<div style="font-size:18px; font-weight:700; margin-top:6px;">0</div>
+
+<span class="badge LOW">
+LOW
+</span>
+
+<div style="font-size:18px; font-weight:700; margin-top:6px;">
+0
 </div>
+
+</div>
+
 <div style="text-align:center;">
-<span class="badge MEDIUM">MEDIUM</span>
-<div style="font-size:18px; font-weight:700; margin-top:6px;">0</div>
+
+<span class="badge MEDIUM">
+MEDIUM
+</span>
+
+<div style="font-size:18px; font-weight:700; margin-top:6px;">
+0
 </div>
+
+</div>
+
 <div style="text-align:center;">
-<span class="badge HIGH">HIGH</span>
-<div style="font-size:18px; font-weight:700; margin-top:6px;">1</div>
+
+<span class="badge HIGH">
+HIGH
+</span>
+
+<div style="font-size:18px; font-weight:700; margin-top:6px;">
+1
 </div>
+
+</div>
+
 <div style="text-align:center;">
-<span class="badge CRITICAL">CRITICAL</span>
-<div style="font-size:18px; font-weight:700; margin-top:6px;">0</div>
+
+<span class="badge CRITICAL">
+CRITICAL
+</span>
+
+<div style="font-size:18px; font-weight:700; margin-top:6px;">
+0
 </div>
+
+</div>
+
 <div style="border-left: 1px solid var(--border); padding-left: 20px; text-align:center;">
-<div class="label" style="color:var(--muted); font-size:11px; text-transform:uppercase;">Ağırlıklı Skor</div>
-<div style="font-size:22px; font-weight:700; margin-top:4px; color:var(--accent);">15</div>
+
+<div class="label" style="color:var(--muted); font-size:11px; text-transform:uppercase;">
+Ağırlıklı Skor
 </div>
+
+<div style="font-size:22px; font-weight:700; margin-top:4px; color:var(--accent);">
+15
 </div>
+
 </div>
+
+</div>
+
+</div>
+
 <div class="progress-bar-bg" title="Ağırlıklı risk skoru: 15 (aynı olayın tekrarları bir kez sayılır) — çubuk, skorun düştüğü risk bandını gösterir (her band çubuğun dörtte biri)">
-<div class="progress-bar-fill" style="width: 50%;"></div>
+
+<div class="progress-bar-fill" style="width: 50%;">
+
 </div>
+
 </div>
+
+</div>
+
 </section>
+
 </main>
+
 <footer>
-Automated PCAP Forensic Analysis Tool — Reporter v1.5.0 | Rapor Oluşturulma: 2026-01-01 00:00:00 UTC</footer>
+Automated PCAP Forensic Analysis Tool — Reporter v1.5.0 | Rapor Oluşturulma: 2026-01-01 00:00:00 UTC
+</footer>
+
 </body>
+
 </html>

@@ -24,6 +24,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 import config
+from modules.app_layer.http import escape_text
 
 logger = logging.getLogger(__name__)
 
@@ -130,8 +131,10 @@ def _parse_iso8601(value: Any) -> datetime | None:
         return None
     try:
         normalized = value.replace("Z", "+00:00")
-        return datetime.fromisoformat(normalized)
-    except ValueError:
+        moment = datetime.fromisoformat(normalized)
+        # Raporlar saati "UTC" diye yazar; ofsetsiz değer sağlayıcıların belgelerine göre UTC'dir.
+        return moment.astimezone(UTC) if moment.tzinfo else moment.replace(tzinfo=UTC)
+    except (ValueError, OverflowError):
         logger.warning("ISO 8601 tarih ayrıştırılamadı: %r", value)
         return None
 
@@ -237,7 +240,7 @@ def _failed_result(
         last_seen=None,
         queried_at=queried_at or _utc_now(),
         provider_error_code=code,
-        provider_error_message=message,
+        provider_error_message=escape_text(message),
         confidence=None,
     )
 
@@ -280,13 +283,15 @@ class ThreatIntelProvider(ABC):
                 queried_at,
             )
         try:
+            fields = self._read_payload(response.json())
+            # Etiketleri topluluk yazar: tek bir geçersiz karakter bütün raporların yazılmasını engelliyordu.
             return NormalizedIOCResult(
                 source=self.name,
                 ip=str(address),
                 queried_at=queried_at,
                 provider_error_code=None,
                 provider_error_message=None,
-                **self._read_payload(response.json()),
+                **(fields | {"categories": tuple(map(escape_text, fields["categories"]))}),
             )
         except (ValueError, TypeError, requests.exceptions.JSONDecodeError) as exc:
             self._log_warning("Yanıt ayrıştırılamadı: %s", exc)

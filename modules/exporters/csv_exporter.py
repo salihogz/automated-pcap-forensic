@@ -32,11 +32,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar, Final
 
+from modules.atomic_write import replace_when_done
 from modules.exporters.base import Exporter, ExportError, ExportPayload
 from modules.exporters.json_exporter import _json_default
 from modules.intel_consensus import summarize_threat_intel
 from modules.models import AnalysisDetails, GeneralStatistics, ThreatFinding
 from modules.output_paths import display_name
+from modules.presentation import format_risk_level
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +109,10 @@ _CONTROL_CHARACTERS: Final = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]"
 
 _FORMULA_ESCAPE_PREFIX: Final[str] = "'"
 
+# Türkçe Excel'in ayracı `;`'dir. Dosya öyle açılınca hücrenin İÇİNDEKİ `;=1+1` yeni bir hücre olur;
+# tırnaklama bunu önlemez, çünkü tırnak yalnız hücrenin en başında geçerlidir.
+_INNER_FORMULA: Final = re.compile(r"""(?<=[;\t\r\n])(?=["']*[=+\-@])""")
+
 
 def _defuse_formula(value: Any) -> Any:
     """Elektronik tablonun formül olarak yorumlayacağı hücreleri etkisizleştirir.
@@ -119,6 +125,7 @@ def _defuse_formula(value: Any) -> Any:
         return value
     # Uçbirimde açılan CSV'de ESC/BEL ekranı değiştirebilir; DNS adı bunları saldırgandan taşır.
     value = _CONTROL_CHARACTERS.sub(lambda match: f"\\x{ord(match.group()):02x}", value)
+    value = _INNER_FORMULA.sub(_FORMULA_ESCAPE_PREFIX, value)
     if not value.startswith(_FORMULA_TRIGGER_PREFIXES):
         return value
     return _FORMULA_ESCAPE_PREFIX + value
@@ -182,6 +189,11 @@ class CSVExporter(Exporter):
                 [
                     ("source", "file_name", display_name(payload.source_file)),
                     ("source", "sha256", payload.sha256 or ""),
+                    ("risk", "risk_level", format_risk_level(
+                        payload.risk_summary.risk_level, payload.details, payload.statistics.capture_notes
+                    )),
+                    ("risk", "risk_score", payload.risk_summary.risk_score),
+                    ("risk", "total_findings", payload.risk_summary.total_findings),
                     *self._detail_rows(payload.details),
                     *self._statistics_rows(payload.statistics),
                 ],
@@ -199,7 +211,10 @@ class CSVExporter(Exporter):
         her satırın arasına boş satır girer (\\r\\r\\n).
         """
         try:
-            with output_path.open("w", encoding=_CSV_ENCODING, newline="") as handle:
+            with (
+                replace_when_done(output_path) as temporary,
+                temporary.open("w", encoding=_CSV_ENCODING, errors="backslashreplace", newline="") as handle,
+            ):
                 writer = csv.writer(handle)
                 writer.writerow(header)
                 # Her hücre tek bir noktadan geçer (bkz. _defuse_formula):

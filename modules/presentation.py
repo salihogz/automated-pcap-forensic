@@ -38,6 +38,8 @@ def _format_evidence_value(value: Any) -> Any:
     HTML değil düz metin döner ki şablonun otomatik kaçışlaması bozulmasın; satır sonlarını
     `.evidence-val` sınıfı (`white-space: pre-line`) gösterir.
     """
+    if value is None:
+        return "-"
     if isinstance(value, (list, tuple)):
         if not value:
             return "-"

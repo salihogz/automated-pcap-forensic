@@ -60,8 +60,9 @@ Thumbs.db
 # ==========================
 # Alt klasörleri de kapsamalı: capture'lar samples/clean/ ve
 # samples/malicious/ altında tutuluyor, yalnızca .gitkeep izleniyor.
-*.pcap
-*.pcapng
+*.[pP][cC][aA][pP]*
+*.[cC][aA][pP]
+*.[cC][aA][pP].*
 
 # İstisna: depoya kasıtlı olarak eklenen sentetik demo capture. İçindeki tüm
 # adresler RFC 5737 / RFC 1918 aralıklarındandır, gerçek bir ağa ait değildir.

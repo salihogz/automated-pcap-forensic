@@ -97,11 +97,14 @@ def read_settings(path: Path) -> dict[str, Any]:
         SettingsError: Dosya okunamıyor, TOML değil ya da bir ayar geçersiz.
     """
     try:
+        # Yazanı olmayan bir boru (FIFO) süresiz bekletirdi.
+        if path.exists() and not path.is_file():
+            raise SettingsError(f"Ayar dosyası okunamadı, sıradan bir dosya değil: {path}")
         with path.open("rb") as file:
             raw = file.read(_MAX_FILE_BYTES + 1)
         if len(raw) > _MAX_FILE_BYTES:
             raise SettingsError(f"Ayar dosyası çok büyük: {path}")
-        document = tomllib.loads(raw.decode("utf-8"))
+        document = tomllib.loads(raw.decode("utf-8-sig"))
     except SettingsError:
         raise
     except OSError as error:
@@ -113,7 +116,9 @@ def read_settings(path: Path) -> dict[str, Any]:
     settings = {}
     for name, value in document.items():
         if name not in known:
-            raise SettingsError(f"Bilinmeyen ayar: {_show(name)}. Kullanılabilir adlar raporun sonunda yazar.")
+            raise SettingsError(
+                f"Bilinmeyen ayar: {_show(name)}. Kullanılabilir adlar JSON ve CSV çıktısında (settings) yazar."
+            )
         settings[name] = _convert(name, value)
     merged = known | settings
     for low, high in _ORDERED_PAIRS:

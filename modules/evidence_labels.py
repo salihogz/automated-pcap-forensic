@@ -127,7 +127,7 @@ EVIDENCE_LABELS: Final[dict[str, str]] = {
     "distinct_mac_count": "Farklı Donanım Adresi Sayısı",
     "invalid_mac_count": "Gerçek Olamayacak Donanım Adresi Sayısı",
     "random_mac_count": "Rastgele Üretilmiş Donanım Adresi Sayısı",
-    "request_count": "DHCP İsteği Sayısı",
+    "request_count": "İstek Sayısı",
     "offered_address_count": "Teklif Edilen Adres Sayısı",
     "relay_address": "Röle Adresi",
     "tls_versions": "TLS Sürümleri",
