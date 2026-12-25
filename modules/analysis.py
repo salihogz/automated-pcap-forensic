@@ -129,9 +129,9 @@ def analyze_packets(
     """
     start_time = perf_counter()
     settings = config.current_settings()
-    changed_settings = config.changed_settings(settings)
     if intel_limit is not None:
         settings["THREAT_INTEL_MAX_IPS"] = intel_limit
+    changed_settings = config.changed_settings(settings)
 
     statistics = build_general_statistics(packets)
     statistics.capture_notes = list(capture_notes)

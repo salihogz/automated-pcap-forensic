@@ -59,10 +59,12 @@ _PATTERNS: Final = (
         r"\bjava\.lang\.(?:runtime|processbuilder)\b|#_memberaccess\b|\bcall_user_func_array\b", _FLAGS)),
     # Değişkene ATAMA aranır: `${#liste}` şablon dillerinde sıradan bir uzunluk ifadesidir.
     ("Struts ifadesi (OGNL)", re.compile(
-        r"[%$]\{\s*+\(?\s*+#[a-z_]\w{0,40}\s*+=|@(?:java\.lang|ognl|org\.apache\.struts2?)\.[\w.$]{1,80}@", _FLAGS)),
+        r"[%$]\{\s*+\(?\s*+#[a-z_]\w{0,40}\s*+=|%\{\s*+\(?\s*+#context\b"
+        r"|@(?:java\.lang|ognl|org\.apache\.struts2?)\.[\w.$]{1,80}@", _FLAGS)),
     # `{{7*7}}` yalnız iki sayının çarpımıdır; hiçbir sayfa bunu göndermez, sonucu 49 mu diye bakılır.
     ("Şablon enjeksiyonu (SSTI)", re.compile(
-        r"(?:\{\{|[$#*]\{|<%=)\s*+\d{1,10}\s*+\*\s*+'?\d{1,10}'?\s*+(?:\}|%>)"
+        r"(?:\{\{|[$#*]\{|<%=)\s*+\d{1,10}\s*+\*\s*+'?\d{1,10}'?\s*+(?:\*\s*+\d{1,10}\s*+){0,4}(?:\}|%>)"
+        r"|\{\{\s*+config(?:\.items\(|\[|\s*+\}\})|\|\s*+attr\(\s*+['\"]__"
         r"|__(?:subclasses__\s*+\(|(?:mro|globals|builtins)__\s*+[.\[])"
         r"|\bfreemarker\.template\.utility\.execute\b", _FLAGS)),
 )
@@ -78,8 +80,16 @@ _CLASS_LOADER: Final = re.compile(
 )
 
 
+_TEMPLATE_OPEN: Final = re.compile(r"\{[{%]|[$#*]\{|<%")
+
+
 def _is_weak(value: RequestValue, match: re.Match[str]) -> bool:
     if is_prose(value.text, match.start()):
+        return True
+    # Python kaynak kodu bu adları içerir; saldırıda ise bir şablon ayracının içindedirler.
+    if value.location == BODY and match.group().startswith("__") and (
+        _TEMPLATE_OPEN.search(value.text, 0, match.start()) is None
+    ):
         return True
     # Gövdede ters tırnak Markdown'dur, satır başı da çok satırlı metindir.
     return value.location == BODY and (match.group()[0] in "`\n" or _WHOLE_SCRIPT.match(value.text) is not None)

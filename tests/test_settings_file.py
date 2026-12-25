@@ -104,6 +104,9 @@ def test_reading_changes_nothing_until_applied(tmp_path):
     ("PORT_SCAN_PORT_THRESHOLD = ", "TOML değil"),
     ("PORT_SCAN_PORT_THRESHOLD = 5\nPORT_SCAN_PORT_THRESHOLD = 6", "TOML değil"),
     (b"\xff\xfe", "TOML değil"),
+    ("PORT_SCAN_PORT_THRESHOLD = " + "9" * 5000, "TOML değil"),
+    ("PORT_SCAN_PORT_THRESHOLD = 0x" + "f" * 5000, "en çok"),
+    ("BEACON_MIN_REGULAR_RATIO = -inf", "sıfırdan büyük"),
     ("a = " + "[" * 5000, "TOML değil"),
     ("#" * (settings_file._MAX_FILE_BYTES + 1), "çok büyük"),
 ])
@@ -133,7 +136,7 @@ def test_extreme_numbers_do_not_crash_any_rule(number):
 
 
 def test_defaults_are_not_marked_and_changes_are():
-    unchanged = analyze_packets(_scan(3), use_intel=False, intel_limit=7).details
+    unchanged = analyze_packets(_scan(3), use_intel=False).details
     assert unchanged.changed_settings == {}
     assert describe_changed_settings(unchanged) == ""
 
@@ -147,6 +150,15 @@ def test_defaults_are_not_marked_and_changes_are():
     assert rows[config.setting_label("PORT_SCAN_PORT_THRESHOLD")] == "5 (DEĞİŞTİRİLDİ, varsayılan: 15)"
     assert rows[config.setting_label("SYN_SCAN_PORT_THRESHOLD")] == "10"
     assert "2 eşik" in describe_changed_settings(details)
+
+
+def test_command_line_limit_is_marked_like_any_other_change():
+    """`--intel-limit` dosyadan sonra uygulanır; işaret son kullanılan değere bakmalı (3. denetim)."""
+    apply_settings({"THREAT_INTEL_MAX_IPS": 50})
+    assert analyze_packets(_scan(3), use_intel=False, intel_limit=100).details.changed_settings == {}
+    assert analyze_packets(_scan(3), use_intel=False, intel_limit=5).details.changed_settings == {
+        "THREAT_INTEL_MAX_IPS": 100
+    }
 
 
 def test_long_change_list_is_shortened():

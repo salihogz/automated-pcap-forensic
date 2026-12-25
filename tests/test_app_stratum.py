@@ -17,7 +17,7 @@ def test_known_methods(payload, method, from_miner):
 
 
 @pytest.mark.parametrize("payload", [
-    b"", b"{", b'{"jsonrpc":"2.0","id":2,"result":true}\n', b'{"method":"login","params":{"user":"ali"}}',
+    b"", b"{", b'{"jsonrpc":"2.0","result":true}\n', b'{"method":"login","params":{"user":"ali"}}',
     b'{"method":"job","params":{}}', b'{"method":"eth_getBalance"}', b'GET /?"method":"mining.submit" HTTP/1.1',
     b'{"x":"' + b"a" * 2000 + b'","method":"mining.submit"}',
 ])

@@ -8,7 +8,7 @@ from typing import Final
 
 import config
 from modules.app_layer.reader import TlsHandshake
-from modules.app_layer.stratum import StratumMessage
+from modules.app_layer.stratum import RESULT, StratumMessage
 from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.dns_names import dns_client
@@ -122,7 +122,7 @@ def _collect_stratum(ctx: DetectionContext, machines: dict[str, _Activity]) -> N
     }
     for packet in ctx.packets:
         app = packet.app
-        if not isinstance(app, StratumMessage) or packet.epoch_time <= 0:
+        if not isinstance(app, StratumMessage) or app.method == RESULT or packet.epoch_time <= 0:
             continue
         miner, pool, port = (
             (packet.src_ip, packet.dst_ip, packet.dst_port) if app.from_miner

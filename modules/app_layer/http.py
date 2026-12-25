@@ -495,7 +495,7 @@ def read_http(payload: bytes) -> HttpMessage | None:
         host=text(b"host", _MAX_HOST),
         user_agent=mask_secrets(agent) if (agent := text(b"user-agent", _MAX_USER_AGENT)) else None,
         status=int(response.group(1)) if response else None,
-        content_type=text(b"content-type", _MAX_CONTENT_TYPE),
+        content_type=mask_secrets(kind) if (kind := text(b"content-type", _MAX_CONTENT_TYPE)) else None,
         content_length=length,
         body_start=body_start or "",
         body_cut=request is not None and max(length or 0, len(body)) > MAX_BODY,

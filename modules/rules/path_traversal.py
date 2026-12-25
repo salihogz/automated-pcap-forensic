@@ -2,10 +2,12 @@
 """Dizin atlama ve hassas dosya isteği kuralı: SEC-TRAVERSAL-001."""
 import logging
 import re
+from collections import defaultdict
 from typing import Final
 
 import config
 from modules.models import ThreatFinding, ThreatSeverity
+from modules.rules.connections import is_external_host
 from modules.rules.context import DetectionContext
 from modules.rules.web_requests import (
     BODY,
@@ -118,7 +120,7 @@ def _background_finding(hits: list[WebHit]) -> ThreatFinding:
         description=(
             f"{len(sources)} kaynak, {len(targets)} web sunucusundan `.env` ya da `.git` gibi unutulmuş dosyaları "
             f"toplam {len(hits)} kez istedi. Hiçbir isteğe 2xx yanıtı görülmedi ve hiçbir kaynak tek başına "
-            "tarama eşiğini geçmedi. İnternete açık her sunucu bu yoklamaları sürekli alır."
+            "tarama eşiğini geçmedi. İnternete açık sunucular bu yoklamaları sürekli alır."
         ),
         evidence=hit_evidence(hits) | {
             "distinct_source_count": len(sources),
@@ -126,6 +128,29 @@ def _background_finding(hits: list[WebHit]) -> ThreatFinding:
         },
         source=next(iter(sources)) if len(sources) == 1 else "VARIOUS",
         destination=next(iter(targets)) if len(targets) == 1 else None,
+        timestamp=hits[0].request.epoch_time,
+    )
+
+
+def _outbound_finding(hits: list[WebHit]) -> ThreatFinding:
+    """Dışarıdaki sunucularda unutulmuş dosya arayan iç makine."""
+    hits.sort(key=lambda hit: hit.request.epoch_time)
+    targets = {hit.request.dst_ip for hit in hits}
+    source = hits[0].request.src_ip
+    return ThreatFinding(
+        rule_id="SEC-TRAVERSAL-001",
+        title="Dışarıya Hassas Dosya Taraması",
+        severity=ThreatSeverity.MEDIUM,
+        description=(
+            f"{source} adresi {len(targets)} farklı web sunucusundan `.env` ya da `.git` gibi unutulmuş dosyaları "
+            f"toplam {len(hits)} kez istedi. Makine ele geçirilip tarama için kullanılıyor olabilir; yetkili bir "
+            "zafiyet taraması da aynı izi bırakır."
+        ),
+        evidence=hit_evidence(hits) | {
+            "distinct_host_count": len(targets), "sampled_hosts": sorted(targets)[:_MAX_SOURCES],
+        },
+        source=source,
+        destination=None,
         timestamp=hits[0].request.epoch_time,
     )
 
@@ -172,6 +197,15 @@ def detect_path_traversal(ctx: DetectionContext) -> list[ThreatFinding]:
                 timestamp=shown[0].request.epoch_time,
             )
         )
+
+    # Bir iç makinenin birçok dış sunucuyu yoklaması arka plan gürültüsü değildir: tarayan odur.
+    targets: dict[str, set[str]] = defaultdict(set)
+    for hit in background:
+        if not is_external_host(hit.request.src_ip) and is_external_host(hit.request.dst_ip):
+            targets[hit.request.src_ip].add(hit.request.dst_ip)
+    for source in sorted(ip for ip, hosts in targets.items() if len(hosts) >= config.SENSITIVE_PROBE_THRESHOLD):
+        findings.append(_outbound_finding([hit for hit in background if hit.request.src_ip == source]))
+        background = [hit for hit in background if hit.request.src_ip != source]
 
     if background:
         findings.append(_background_finding(background))

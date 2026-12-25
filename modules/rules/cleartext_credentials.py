@@ -83,6 +83,7 @@ def _collect_logins(packets: list[PacketInfo]) -> Iterator[tuple[PacketInfo, boo
     """
     public: set[tuple] = set()  # anonim hesapla konuşan bağlantılar
     asking: set[tuple] = set()  # AUTH gönderilmiş, sunucunun istemesi bekleniyor
+    allowed: dict[tuple, PacketInfo] = {}  # sunucu istedi; istemci vazgeçmezse parola gitmiştir
     prompted: set[tuple] = set()  # Telnet parola sorusu ekranda
     for packet in packets:
         app = packet.app
@@ -106,7 +107,11 @@ def _collect_logins(packets: list[PacketInfo]) -> Iterator[tuple[PacketInfo, boo
         elif app is LoginStep.CONTINUE and answered in asking:
             # Parola bir sonraki istemci paketindedir; o paket tanınan bir komut değildir.
             asking.discard(answered)
-            yield packet, False, ["AUTH komutu"]
+            if answered in allowed:
+                yield allowed[answered], False, ["AUTH komutu"]
+            allowed[answered] = packet
+        elif app is LoginStep.CANCELLED:
+            allowed.pop(sent, None)
         elif app is LoginStep.PASSWORD_ASKED:
             prompted.add(answered)
         elif app is LoginStep.NAME_ASKED:
@@ -114,6 +119,8 @@ def _collect_logins(packets: list[PacketInfo]) -> Iterator[tuple[PacketInfo, boo
         elif app is LoginStep.TYPED and sent in prompted:
             prompted.discard(sent)
             yield packet, True, ["parola sorusuna yazılan yanıt"]
+    for packet in allowed.values():
+        yield packet, False, ["AUTH komutu"]
 
 
 def _collect_sent(packets: list[PacketInfo]) -> list[_Sent]:

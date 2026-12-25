@@ -17,10 +17,12 @@ _MAX_LINE = 512
 # Yalnız parolayı olduğu gibi taşıyan yöntemler: CRAM-MD5, NTLM ve GSSAPI parolayı açık etmez.
 _AUTH = re.compile(rb"AUTH[ \t]+(?:PLAIN|LOGIN)(?:[ \t]+([^\s=*][^\s]*))?[ \t]*\r?\n?\Z", re.IGNORECASE)
 _PASSWORD_PROMPT = re.compile(
-    rb"(?:passwor[dt]|passwd|passphrase|parola|(?:s|\xc5\x9f|\xc5\x9e|\xfe|\xde)ifre)[^\r\n:]{0,40}:[\s\0]*\Z",
+    rb"(?:passwor[dt]|passwd|passphrase|parola|(?:s|\xc5\x9f|\xc5\x9e|\xfe|\xde)ifre)[^\r\n:]{0,40}:[\s\0]*(?:\xff[\xfb-\xfe][\x00-\xff])*\Z",
     re.IGNORECASE,
 )
-_NAME_PROMPT = re.compile(rb"(?:login|username|user name|user)[ \t]*:[\s\0]*\Z", re.IGNORECASE)
+_NAME_PROMPT = re.compile(
+    rb"(?:login|username|user name|user)[ \t]*:[\s\0]*(?:\xff[\xfb-\xfe][\x00-\xff])*\Z", re.IGNORECASE
+)
 _TELNET_COMMAND = 0xFF  # IAC: seçenek pazarlığı, kullanıcının yazdığı değil
 
 
@@ -29,6 +31,7 @@ class LoginStep(Enum):
 
     AUTH_STARTED = "auth_started"  # parola henüz gönderilmedi, sunucunun istemesi bekleniyor
     PASSWORD_SENT = "password_sent"
+    CANCELLED = "cancelled"  # istemci `*` ile vazgeçti; parola gönderilmedi
     CONTINUE = "continue"  # sunucu devamını istiyor
     PASSWORD_ASKED = "password_asked"
     NAME_ASKED = "name_asked"
@@ -37,6 +40,8 @@ class LoginStep(Enum):
 
 def read_auth_command(payload: bytes) -> LoginStep | None:
     """İstemcinin `AUTH PLAIN|LOGIN` komutu; parola komutla birlikte de gelebilir."""
+    if payload in (b"*\r\n", b"*\n"):
+        return LoginStep.CANCELLED
     if payload[:4].upper() != b"AUTH" or (match := _AUTH.match(payload[:_MAX_LINE])) is None:
         return None
     # AUTH LOGIN'in yanındaki değer kullanıcı adıdır; parola yine sunucunun sorusundan sonra gelir.

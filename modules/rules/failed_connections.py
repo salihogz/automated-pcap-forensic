@@ -1,6 +1,7 @@
 # modules/rules/failed_connections.py
 """Yanıtsız bağlantı kuralları: SEC-FAILED-TCP-001 ve SEC-HOST-SWEEP-001."""
 import logging
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from typing import Final
 
@@ -89,23 +90,41 @@ def detect_failed_tcp_connections(ctx: DetectionContext) -> list[ThreatFinding]:
     return findings
 
 
-def _named_web_servers(ctx: DetectionContext, port: int, hosts: set[str]) -> set[str]:
-    """Adı DNS'te sorulmuş genel web sunucuları: tarayıcının açtığı site, taranan adres değil.
+class _Browsing:
+    """İstemcilerin internetten aldıkları: hangi adlar çözüldü, paketler ne zaman geldi.
 
-    Yalnız web portunda ve genel adreste: iç ağı tarayan araç da makine adlarını çözebilir.
+    Tek geçişte kurulur; her pencere için kaydı yeniden taramak büyük kayıtta saniyeler sürüyordu.
     """
-    if port not in _WEB_PORTS:
-        return set()
-    return {host for host in hosts if host in ctx.resolved_names and is_external_host(host)}
 
+    def __init__(self, packets: list[PacketInfo], clients: set[str | None]) -> None:
+        self._arrivals: dict[str | None, list[float]] = defaultdict(list)
+        self._names: dict[str | None, set[str]] = defaultdict(set)
+        external: dict[str, bool] = {}
+        for packet in packets:
+            client, source = packet.dst_ip, packet.src_ip
+            if client not in clients or source is None or source == client:
+                continue  # kendi kendine yolladığı DNS yanıtı taramayı örtmesin
+            self._names[client].update(ip for ip, _name in packet.dns_answers)
+            if source not in external:
+                external[source] = is_external_host(source)
+            if external[source]:
+                self._arrivals[client].append(packet.epoch_time)
+        for times in self._arrivals.values():
+            times.sort()
 
-def _was_offline(ctx: DetectionContext, client: str, start: float, end: float) -> bool:
-    """Bu aralıkta istemciye internetten hiç paket gelmedi mi?"""
-    return not any(
-        packet.dst_ip == client and start <= packet.epoch_time <= end and packet.src_ip is not None
-        and is_external_host(packet.src_ip)
-        for packet in ctx.packets
-    )
+    def named_web_servers(self, client: str | None, port: int, hosts: set[str]) -> set[str]:
+        """Adını istemcinin öğrendiği genel web sunucuları: açtığı site, taradığı adres değil.
+
+        Yalnız web portunda ve genel adreste: iç ağı tarayan araç da makine adlarını çözebilir.
+        """
+        if port not in _WEB_PORTS:
+            return set()
+        return {host for host in hosts & self._names[client] if is_external_host(host)}
+
+    def was_offline(self, client: str | None, start: float, end: float) -> bool:
+        """Bu aralıkta istemciye internetten hiç paket gelmedi mi?"""
+        times = self._arrivals[client]
+        return bisect_left(times, start) == bisect_right(times, end)
 
 
 def detect_host_sweep(ctx: DetectionContext) -> list[ThreatFinding]:
@@ -135,16 +154,19 @@ def detect_host_sweep(ctx: DetectionContext) -> list[ThreatFinding]:
         if (pkt.src_ip, pkt.dst_ip, pkt.dst_port) not in ctx.answered_services:
             buckets[(pkt.src_ip, pkt.dst_port)].append(pkt)  # type: ignore[index]
 
+    browsing: _Browsing | None = None
     for (src_ip, dst_port), syns in buckets.items():
         sorted_pkts = sorted(syns, key=lambda p: p.epoch_time)
         for left, right, hosts in slide_distinct_windows(
             sorted_pkts, time_window, threshold, lambda p: p.dst_ip
         ):
+            if browsing is None:
+                browsing = _Browsing(ctx.packets, {client for client, _port in buckets})
             first_seen, last_seen = sorted_pkts[left].epoch_time, sorted_pkts[right - 1].epoch_time
             # Adı bilinmeyenler tek başına eşiği aşıyorsa adlı siteler taramayı örtemez.
             is_outage = (
-                len(hosts - _named_web_servers(ctx, dst_port, hosts)) < threshold
-                and _was_offline(ctx, src_ip, first_seen, last_seen)
+                len(hosts - browsing.named_web_servers(src_ip, dst_port, hosts)) < threshold
+                and browsing.was_offline(src_ip, first_seen, last_seen)
             )
             findings.append(
                 ThreatFinding(

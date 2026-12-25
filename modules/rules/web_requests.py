@@ -9,6 +9,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any, Final
 from urllib.parse import unquote
 
@@ -36,6 +37,7 @@ _IIS_ESCAPE: Final = re.compile(r"%u([0-9a-f]{4})", re.IGNORECASE)
 _ESCAPED_SPACE: Final = re.compile(r"\\x0[9a-d]")
 _MULTIPART_GAP: Final[str] = r"\x0d\x0a\x0d\x0a"
 _MULTIPART_END: Final[str] = r"\x0d\x0a--"
+_PART_NAME: Final = re.compile(r'\bname="([^"]{1,200})"', re.IGNORECASE)
 # Bitiş tırnağı aranmaz: gövde 1024 karakterde kesildiğinde son değer yarım kalır.
 _JSON_STRING: Final = re.compile(r'[:\[,]\s*+"((?:[^"\\]|\\.)*+)')
 _JSON_ESCAPE: Final = re.compile(r"\\(?:u([0-9a-fA-F]{4})|(.))")
@@ -105,11 +107,19 @@ def _unescape_json(match: re.Match[str]) -> str:
     return _JSON_SPACES.get(match.group(2), match.group(2))
 
 
+def _part_name(header: str) -> str:
+    """Çok parçalı gövdede alanın adı; yüklenen dosyanın içeriği alan değeri değildir, adsız kalır."""
+    header = header.rpartition(_MULTIPART_END)[2]
+    match = None if "filename" in header.lower() else _PART_NAME.search(header)
+    return match.group(1) if match else ""
+
+
 def _body_values(body: str) -> Iterator[RequestValue]:
     """Biçim içerikten anlaşılır; Content-Type saldırganın yazdığı bir iddiadır."""
     if body.startswith("--"):
-        for part in body.split(_MULTIPART_GAP)[1:]:
-            yield RequestValue(BODY, "", _ESCAPED_SPACE.sub("\n", part.partition(_MULTIPART_END)[0]))
+        parts = body.split(_MULTIPART_GAP)
+        for before, part in pairwise(parts):
+            yield RequestValue(BODY, _part_name(before), _ESCAPED_SPACE.sub("\n", part.partition(_MULTIPART_END)[0]))
         return
     text = _ESCAPED_SPACE.sub("\n", body)
     start = text.lstrip()[:1]

@@ -194,17 +194,23 @@ def detect_tcp_flood(ctx: DetectionContext) -> list[ThreatFinding]:
     return findings
 
 
+def _header_bytes(address: str) -> int:
+    """Veri taşımayan paketin boyu; IPv6 başlığı 20 bayt daha uzundur."""
+    return _HEADER_BYTES + (20 if ":" in address else 0)
+
+
 def _is_starved(flow: Flow) -> bool:
     """Uzun süre açık kalıp neredeyse hiç veri taşımayan bir web bağlantısı mı?
 
     Başlıklar düşülür: saldırı saatlerce sürerse yalnız onay paketleri bile
     kilobaytlar tutar ve bağlantı veri taşıyor gibi görünürdü.
     """
+    header = _header_bytes(flow.src_ip)
     return (
         flow.protocol == "TCP" and flow.established and flow.dst_port in config.SLOWLORIS_PORTS
         and flow.duration >= config.SLOWLORIS_MIN_DURATION_SECONDS
-        and flow.received_bytes - flow.received_packets * _HEADER_BYTES <= config.SLOWLORIS_MAX_REPLY_BYTES
-        and flow.sent_bytes - flow.sent_packets * _HEADER_BYTES
+        and flow.received_bytes - flow.received_packets * header <= config.SLOWLORIS_MAX_REPLY_BYTES
+        and flow.sent_bytes - flow.sent_packets * header
         <= flow.duration * config.SLOWLORIS_MAX_SENT_BYTES_PER_SECOND
     )
 
@@ -240,7 +246,7 @@ def _find_idle(packets: list[PacketInfo], flows: list[Flow]) -> set[ConnectionKe
             if isinstance(packet.app, HttpMessage) and packet.app.is_response and _is_complete(packet.app):
                 idle.add(key)
         # Keep-alive yoklaması en çok bir bayt taşır ve PSH içermez; kısa bir başlık satırı içerir.
-        elif packet.length > _HEADER_BYTES + 1 or "P" in (packet.tcp_flags or ""):
+        elif packet.length > _header_bytes(packet.src_ip or "") + 1 or "P" in (packet.tcp_flags or ""):
             idle.discard(key)
     return idle
 
@@ -261,7 +267,8 @@ def detect_slowloris(ctx: DetectionContext) -> list[ThreatFinding]:
 
     MEDIUM önem bilinçlidir: yanıtı bekleten (long polling) bir uygulamaya aynı
     adresten bağlanan çok sayıda istemci de aynı izi bırakır. Bağlantıların çoğu yanıtını
-    almış ve boşta bekliyorsa önem LOW'dur; saldırgan da önce bir istek tamamlayabilir.
+    almış ve boşta bekliyorsa önem LOW'dur; saldırgan da önce bir istek tamamlayabilir
+    ya da ikinci isteği yarım bırakabilir, bu yüzden bulgu susmaz.
     """
     logger.info("Slowloris kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []

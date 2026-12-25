@@ -107,7 +107,8 @@ def test_path_and_user_agent():
     ("a=1&b=x%27y", [("a", "1"), ("b", "x'y")]),
     (r'{"a": "x\"y", "n": 5, "b": "\u003cz"}', ["x\"y", "n", "b", "<z"]),
     ("<a>x</a>", ["<a>x</a>"]),
-    ('--B\r\nContent-Disposition: form-data; name="t"\r\n\r\nline1\r\nline2\r\n--B--', ["line1\n\nline2"]),
+    ('--B\r\nContent-Disposition: form-data; name="t"\r\n\r\nline1\r\nline2\r\n--B--', [("t", "line1\n\nline2")]),
+    ('--B\r\nContent-Disposition: form-data; name="f"; filename="a.txt"\r\n\r\n/etc/x\r\n--B--', ["/etc/x"]),
 ])
 def test_body_formats(body, expected):
     found = _texts(_post(body), BODY)

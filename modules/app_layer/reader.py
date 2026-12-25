@@ -115,16 +115,22 @@ class AppReader:
             return None
         if dst_port in LOGIN_PORTS and (login := read_login_command(payload)) is not None:
             return login
-        if (dst_port in _STEP_PORTS or src_port in _STEP_PORTS) and (
-            step := read_login_step(payload, src_port, dst_port)
-        ) is not None:
-            return step
-        if IMAP_PORT in (src_port, dst_port) and (mail := read_imap(payload, src_port == IMAP_PORT)) is not None:
-            return mail
         key = (src_ip, src_port, dst_ip, dst_port)
         is_message, message = self.messages.feed(key, sequence, payload, check)
-        if is_message:
+        if message is not None:
             return message
+        if not is_message and (tls := self._read_handshake(key, sequence, payload)) is not None:
+            return tls
+        # Adımlar EN SON denenir: Telnet portuna giden her yazı tuş sayıldığından, komut
+        # çalıştırma isteği ya da madenci yalnız 23 portunu seçerek bütün kurallardan kaçıyordu.
+        if dst_port in _STEP_PORTS or src_port in _STEP_PORTS:
+            if (step := read_login_step(payload, src_port, dst_port)) is not None:
+                return step
+            if IMAP_PORT in (src_port, dst_port):
+                return read_imap(payload, src_port == IMAP_PORT)
+        return None
+
+    def _read_handshake(self, key: tuple[str, int, str, int], sequence: int, payload: bytes) -> TlsHandshake | None:
         handshake = self._handshakes.feed(key, sequence, payload)
         if handshake is None:
             return None

@@ -34,12 +34,15 @@ class SettingsError(ValueError):
 
 
 def _show(value: object) -> str:
-    text = repr(value)
+    try:
+        text = repr(value)
+    except ValueError:  # Python çok uzun tam sayıyı onluk yazmayı reddeder
+        return "çok büyük bir sayı"
     return text if len(text) <= _MAX_SHOWN else f"{text[:_MAX_SHOWN]}..."
 
 
 def _check_number(name: str, value: int | float) -> None:
-    if not math.isfinite(value) or value <= 0:
+    if not 0 < value < math.inf:  # NaN da buraya düşer
         raise SettingsError(f"{name}: sıfırdan büyük bir sayı olmalı, verilen {_show(value)}")
     if "_PORT_MIN" in name or name.endswith(("_PORT", "_PORTS")):
         limit = _MAX_PORT
@@ -99,9 +102,11 @@ def read_settings(path: Path) -> dict[str, Any]:
         if len(raw) > _MAX_FILE_BYTES:
             raise SettingsError(f"Ayar dosyası çok büyük: {path}")
         document = tomllib.loads(raw.decode("utf-8"))
+    except SettingsError:
+        raise
     except OSError as error:
         raise SettingsError(f"Ayar dosyası okunamadı: {path} ({error.strerror})") from error
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError, RecursionError) as error:
+    except (ValueError, RecursionError) as error:
         raise SettingsError(f"Ayar dosyası geçerli bir TOML değil: {path} ({error})") from error
 
     known = config.current_settings()
