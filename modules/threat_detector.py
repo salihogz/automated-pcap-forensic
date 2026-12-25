@@ -6,12 +6,37 @@ Kural tabanlı tehdit tespit motoru. Kuralların kendisi `modules/rules/` altın
 
 import logging
 from collections.abc import Iterable
+from dataclasses import replace
+from typing import Any
 
+from modules.app_layer.http import escape_text
 from modules.models import GeneralStatistics, PacketInfo, RuleFailure, ThreatFinding
 from modules.rules import RULES
 from modules.rules.context import DetectionContext
 
 logger = logging.getLogger(__name__)
+
+
+def _escape_values(value: Any) -> Any:
+    """Kanıttaki bütün metinleri kaçışlar; değer türleri korunur."""
+    if isinstance(value, str) and not value.isprintable():
+        return escape_text(value)
+    if isinstance(value, dict):
+        return {key: _escape_values(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(map(_escape_values, value))
+    return value
+
+
+def _make_printable(finding: ThreatFinding) -> ThreatFinding:
+    """Bulgudaki görünmeyen karakterleri kaçışlı yazar.
+
+    Alan adları paketten ham gelir. Kaçış ayrıştırırken yapılsaydı ikili çöp adlar dört kat
+    uzar, tünel ve uzun ad kuralları onları veri sanırdı; bu yüzden yalnız çıktıya uygulanır.
+    """
+    return replace(
+        finding, description=escape_text(finding.description), evidence=_escape_values(finding.evidence)
+    )
 
 
 class ThreatDetector:
@@ -49,7 +74,7 @@ class ThreatDetector:
             # Tek bir kuralın hatası daha önce bütün analizi bitiriyor, diğer
             # kuralların bulguları dahil HİÇ rapor çıkmıyordu.
             try:
-                findings.extend(rule(ctx))
+                findings.extend(map(_make_printable, rule(ctx)))
             except MemoryError:
                 # Kurala özgü değildir; sonraki kurallar da aynı yerde düşerdi.
                 raise

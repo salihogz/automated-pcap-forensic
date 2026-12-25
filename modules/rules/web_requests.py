@@ -1,0 +1,207 @@
+# modules/rules/web_requests.py
+"""
+Web saldırısı kurallarının ortak zemini: HTTP istekleri, yanıt kodları ve çözülmüş alan değerleri.
+
+Yalnız şifresiz HTTP görünür. Bölünmüş isteğin gövdesi birleştirilmiştir, ama yalnız ilk
+1024 baytı okunur.
+"""
+import re
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
+from typing import Any, Final
+from urllib.parse import unquote
+
+import config
+from modules.app_layer.http import HttpMessage, escape_text, mask_secrets
+from modules.rules.http_common import HttpExchange
+
+PATH: Final[str] = "yol"
+QUERY: Final[str] = "sorgu"
+BODY: Final[str] = "gövde"
+USER_AGENT: Final[str] = "istemci kimliği"
+HEADER: Final[str] = "başlık"
+_MASKED: Final[str] = "gizlenen alan"
+
+# İkiden çok kodlama katmanı meşru trafikte de saldırıda da nadirdir; sınır olmazsa
+# iç içe kodlanmış bir metin çözücüyü boşuna döndürür.
+_MAX_DECODE_ROUNDS: Final[int] = 2
+_MAX_SAMPLES: Final[int] = 10
+_EXCERPT_BEFORE: Final[int] = 40
+_EXCERPT_LENGTH: Final[int] = 160
+_MAX_SAMPLE_PATH: Final[int] = 80
+
+_IIS_ESCAPE: Final = re.compile(r"%u([0-9a-f]{4})", re.IGNORECASE)
+# `read_http` satır sonlarını kaçışlı yazar; kurallar onları boşluk olarak görmelidir.
+_ESCAPED_SPACE: Final = re.compile(r"\\x0[9a-d]")
+_MULTIPART_GAP: Final[str] = r"\x0d\x0a\x0d\x0a"
+_MULTIPART_END: Final[str] = r"\x0d\x0a--"
+# Bitiş tırnağı aranmaz: gövde 1024 karakterde kesildiğinde son değer yarım kalır.
+_JSON_STRING: Final = re.compile(r'[:\[,]\s*+"((?:[^"\\]|\\.)*+)')
+_JSON_ESCAPE: Final = re.compile(r"\\(?:u([0-9a-fA-F]{4})|(.))")
+_JSON_SPACES: Final[dict[str, str]] = {"n": "\n", "r": "\n", "t": " "}
+
+
+@dataclass(frozen=True, slots=True)
+class RequestValue:
+    """İsteğin tek bir parçası: yol, sorgu ya da gövde alanı, istemci kimliği."""
+
+    location: str
+    name: str
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class WebRequest:
+    """Tek bir HTTP isteği; `status` yanıtı güvenle eşlenemediyse None'dır."""
+
+    epoch_time: float
+    src_ip: str
+    dst_ip: str
+    message: HttpMessage
+    values: tuple[RequestValue, ...]
+    status: int | None = None
+
+    @property
+    def accepted(self) -> bool:
+        """Sunucu 2xx döndürdü mü? Saldırının BAŞARISINI göstermez."""
+        return self.status is not None and 200 <= self.status < 300
+
+
+@dataclass(frozen=True, slots=True)
+class WebHit:
+    """Bir kuralın tek istekte bulduğu iz. `weak`: meşru bir metin de olabilir."""
+
+    request: WebRequest
+    technique: str
+    sample: str
+    weak: bool = False
+
+
+def decode_url(text: str) -> str:
+    """URL kodlamasını (IIS'in %uXXXX biçimi dahil) en çok iki kat çözer."""
+    for _ in range(_MAX_DECODE_ROUNDS):
+        if "%" not in text:
+            break
+        text = unquote(_IIS_ESCAPE.sub(lambda match: chr(int(match.group(1), 16)), text), errors="replace")
+    return text
+
+
+def _form_values(text: str, location: str) -> Iterator[RequestValue]:
+    """Alanlar ÇÖZÜLMEDEN ayrılır: kodlanmış `&` ve `=` değerin parçasıdır."""
+    for field in text.split("&"):
+        if not field:
+            continue
+        name, separator, value = field.replace("+", " ").partition("=")
+        if separator:
+            yield RequestValue(location, decode_url(name), decode_url(value))
+        else:
+            yield RequestValue(location, "", decode_url(name))
+
+
+def _unescape_json(match: re.Match[str]) -> str:
+    if match.group(1):
+        return chr(int(match.group(1), 16))
+    return _JSON_SPACES.get(match.group(2), match.group(2))
+
+
+def _body_values(body: str) -> Iterator[RequestValue]:
+    """Biçim içerikten anlaşılır; Content-Type saldırganın yazdığı bir iddiadır."""
+    if body.startswith("--"):
+        for part in body.split(_MULTIPART_GAP)[1:]:
+            yield RequestValue(BODY, "", _ESCAPED_SPACE.sub("\n", part.partition(_MULTIPART_END)[0]))
+        return
+    text = _ESCAPED_SPACE.sub("\n", body)
+    start = text.lstrip()[:1]
+    if start in ("{", "["):
+        strings = _JSON_STRING.findall(text)
+        for string in strings:
+            yield RequestValue(BODY, "", _JSON_ESCAPE.sub(_unescape_json, string))
+        if strings:
+            return
+    if start in ("{", "[", "<"):
+        yield RequestValue(BODY, "", text)
+        return
+    yield from _form_values(text, BODY)
+
+
+def _read_values(message: HttpMessage) -> tuple[RequestValue, ...]:
+    path, _, query = (message.target or "").partition("?")
+    values = [RequestValue(PATH, "", decode_url(path))]
+    values += _form_values(query, QUERY)
+    if message.body_start:
+        values += _body_values(message.body_start)
+    if message.user_agent:
+        values.append(RequestValue(USER_AGENT, "", message.user_agent))
+    values += (RequestValue(HEADER, name, decode_url(value)) for name, value in message.suspect_headers)
+    return tuple(values)
+
+
+def collect_web_requests(exchanges: Iterable[HttpExchange]) -> list[WebRequest]:
+    """HTTP isteklerini zaman sırasında, yanıt kodlarıyla birlikte verir.
+
+    Eşleştirme `pair_exchanges`indir; yanıtı belirsiz istek kodsuz kalır, çünkü yanlış
+    kod eksik koddan zararlıdır. Birbirinin aynı ardışık yanıtlar ise KABUL edilir:
+    saldırı aracı aynı sayfayı tekrar tekrar alır, atılsaydı denemelerin çoğu kodsuz kalırdı.
+    """
+    return [
+        WebRequest(
+            exchange.epoch_time, exchange.client_ip, exchange.server_ip, exchange.request,
+            _read_values(exchange.request), exchange.response.status if exchange.response is not None else None,
+        )
+        for exchange in exchanges if exchange.request is not None
+    ]
+
+
+def is_prose(text: str, position: int) -> bool:
+    """İz, uzun bir düz yazının içinde mi? (yorum, blog gönderisi, destek kaydı)"""
+    return len(text[:position].split()) >= config.WEB_PROSE_WORD_COUNT
+
+
+def make_hit(
+    request: WebRequest, value: RequestValue, position: int, technique: str, *, weak: bool = False
+) -> WebHit:
+    """Bulunan izin çevresinden kısa, güvenle gösterilebilir bir örnek alır."""
+    # Çözme parolayı ve denetim karakterlerini açığa çıkarabilir; örnek yeniden maskelenir ve
+    # kaçışlanır. Maske BÜTÜN metne uygulanır: örnek komutun ortasından başlarsa parola tanınmaz.
+    text = mask_secrets(value.text)
+    if text != value.text:
+        position = min(position, len(mask_secrets(value.text[:position])))
+    start = max(0, position - _EXCERPT_BEFORE)
+    excerpt = escape_text(text[start:start + _EXCERPT_LENGTH])[:_EXCERPT_LENGTH]
+    path = (request.message.target or "").partition("?")[0][:_MAX_SAMPLE_PATH]
+    return WebHit(request, technique, f"{request.message.method} {path} [{value.location}] {excerpt}", weak)
+
+
+def make_masked_hit(request: WebRequest, attack: str) -> WebHit | None:
+    """Rapora yazılmayan bir değerde (parola alanı) görülen saldırı; değer gösterilmez."""
+    if attack not in request.message.masked_attacks:
+        return None
+    path = (request.message.target or "").partition("?")[0][:_MAX_SAMPLE_PATH]
+    return WebHit(request, "Parola alanında (değer gizlendi)", f"{request.message.method} {path} [{_MASKED}] ***")
+
+
+def group_hits(
+    requests: Iterable[WebRequest], inspect: Callable[[WebRequest], WebHit | None]
+) -> dict[tuple[str, str], list[WebHit]]:
+    """`inspect`in iz bulduğu istekleri (kaynak, hedef) başına toplar."""
+    groups: dict[tuple[str, str], list[WebHit]] = defaultdict(list)
+    for request in requests:
+        if (hit := inspect(request)) is not None:
+            groups[(request.src_ip, request.dst_ip)].append(hit)
+    return dict(groups)
+
+
+def hit_evidence(hits: list[WebHit]) -> dict[str, Any]:
+    """Web kurallarının ortak kanıt alanları; `hits` zaman sırasındadır ve boş değildir."""
+    statuses = Counter(hit.request.status for hit in hits if hit.request.status is not None)
+    return {
+        "request_count": len(hits),
+        "success_status_count": sum(hit.request.accepted for hit in hits),
+        "response_statuses": [f"{status} ({count} kez)" for status, count in sorted(statuses.items())][:_MAX_SAMPLES],
+        "attack_techniques": sorted({hit.technique for hit in hits}),
+        "web_hosts": sorted({hit.request.message.host for hit in hits if hit.request.message.host})[:_MAX_SAMPLES],
+        "sampled_requests": list(dict.fromkeys(hit.sample for hit in hits))[:_MAX_SAMPLES],
+        "first_seen_epoch": hits[0].request.epoch_time,
+        "last_seen_epoch": hits[-1].request.epoch_time,
+    }

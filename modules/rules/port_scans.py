@@ -6,6 +6,7 @@ from collections import defaultdict
 import config
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
 from modules.rules.connections import (
+    ConnectionKey,
     connection_key,
     is_initial_syn,
     is_valid_transport_packet,
@@ -30,20 +31,48 @@ def _is_probable_response_packet(packet: PacketInfo) -> bool:
     erişim" olarak okunur ve tamamen temiz bir capture yanlışlıkla
     HIGH severity port taraması bulgusu üretir.
 
-    BİLİNEN SINIRLILIK: Kaynak portunu bilinçli olarak düşük bir servis
-    portuna sabitleyen taramalar (ör. `nmap -g 53`, güvenlik duvarı
-    atlatma amaçlı) bu filtre tarafından elenir. Bu, bilinçli bir
-    değiş-tokuştur: söz konusu teknik nadirdir, buna karşılık filtrenin
-    engellediği yanlış-pozitif (her DNS/NTP/QUIC yanıtı) her capture'da
-    ortaya çıkar ve raporun risk seviyesini tümüyle anlamsızlaştırır.
-    TCP tabanlı taramalar ayrıca `detect_syn_scan` tarafından bayrak
-    (flag) düzeyinde, bu filtreden bağımsız olarak yakalanmaya devam eder.
+    Kaynak portunu 53'e sabitleyen tarama (`nmap -g 53`) da bu tahmine
+    takılır; onu `_refused_sequential_pairs` geri alır.
     """
     src_port = packet.src_port
     dst_port = packet.dst_port
     if src_port is None or dst_port is None:
         return False
     return src_port < config.EPHEMERAL_PORT_MIN <= dst_port
+
+
+def _refused_sequential_pairs(packets: list[PacketInfo]) -> set[tuple[str | None, str | None]]:
+    """Servis portundan geçici portlara gitse de yanıt değil tarama olan UDP çiftleri.
+
+    Hedef portları "ulaşılamadı" diye reddetmiş VE portlar ardışık olmalıdır. Tek başına
+    ret yetmez: soranı çoktan kapanmış DNS yanıtları da reddedilir (DET tünel kaydında
+    125 kez), ama onların portları rastgeledir.
+    """
+    threshold = config.PORT_SCAN_PORT_THRESHOLD
+    refusals: dict[tuple[str | None, str | None], int] = defaultdict(int)
+    for pkt in packets:
+        if (pkt.transport_protocol, pkt.icmp_type) in (("ICMP", 3), ("ICMPv6", 1)):
+            refusals[pkt.dst_ip, pkt.src_ip] += 1
+    suspects = {pair for pair, count in refusals.items() if count >= threshold}
+    if not suspects:
+        return suspects
+    # Portlar zaman dilimi başına toplanır: uzun bir kayıtta rastgele portlar da bütün aralığı
+    # doldurur ve ardışık görünür.
+    ports: dict[tuple[tuple[str | None, str | None], int], set[int]] = defaultdict(set)
+    for pkt in packets:
+        pair = (pkt.src_ip, pkt.dst_ip)
+        if pkt.transport_protocol == "UDP" and pair in suspects and _is_probable_response_packet(pkt):
+            ports[pair, int(pkt.epoch_time // config.PORT_SCAN_TIME_WINDOW_SECONDS)].add(pkt.dst_port or 0)
+    return {
+        pair for (pair, _slot), seen in ports.items()
+        if len(seen) >= threshold and sum(port + 1 in seen or port - 1 in seen for port in seen) * 2 > len(seen)
+    }
+
+
+def _is_traceroute_probe(packet: PacketInfo) -> bool:
+    return packet.transport_protocol == "UDP" and (
+        config.TRACEROUTE_UDP_FIRST_PORT <= (packet.dst_port or 0) <= config.TRACEROUTE_UDP_LAST_PORT
+    )
 
 
 def _scan_window_for_threshold(
@@ -55,11 +84,16 @@ def _scan_window_for_threshold(
     title: str,
     severity: ThreatSeverity,
     description_fmt: str,
+    served: set[ConnectionKey],
 ) -> list[ThreatFinding]:
     """Aynı IP çifti için zaman penceresindeki port kümesini tarar ve bulgu üretir."""
     findings: list[ThreatFinding] = []
     if not packets_for_pair:
         return findings
+    # FTP'nin pasif kipi her dosya için yeni bir porta GERÇEK bağlantı açar. Portların
+    # yarısından çoğu veri alışverişi yapan bağlantıysa bu bir tarama değildir; açık
+    # portlar taramada her zaman azınlıktadır.
+    served_ports = {p.dst_port for p in packets_for_pair if connection_key(p) in served}
 
     # Zaman sırasına göre sırala
     sorted_pkts = sorted(packets_for_pair, key=lambda p: p.epoch_time)
@@ -68,6 +102,8 @@ def _scan_window_for_threshold(
     for left, right, distinct_ports in slide_distinct_windows(
         sorted_pkts, time_window, port_threshold, lambda p: p.dst_port
     ):
+        if len(distinct_ports & served_ports) * 2 > len(distinct_ports):
+            continue
         window_packets = sorted_pkts[left:right]
         first_seen = window_packets[0].epoch_time
         last_seen = window_packets[-1].epoch_time
@@ -122,10 +158,27 @@ def detect_port_scan(ctx: DetectionContext) -> list[ThreatFinding]:
     # (src_ip, dst_ip) -> list[PacketInfo]
     pair_buckets: dict[tuple[str, str], list[PacketInfo]] = defaultdict(list)
 
+    refused_pairs = _refused_sequential_pairs(ctx.packets)
+    # Yansıtma saldırısında 8.8.8.8 gibi sunucular kurbanın sahte isteklerdeki rastgele portlarına
+    # yanıt verir. Yalnız AMPLIFICATION bulgusuna giren çiftin yanıtları sayılmaz: büyük paketler ve
+    # isteği reddeden küçük DNS yanıtları. Saldırıya karışıp kaynak portunu 53 yapan bir tarayıcının
+    # küçük yoklamaları görünür kalır.
+    reflected = {
+        (server, reflection.victim, reflection.service_port)
+        for reflection in ctx.reflections for server in reflection.servers
+    }
+
     for pkt in ctx.packets:
         if (
             is_valid_transport_packet(pkt)
-            and not _is_probable_response_packet(pkt)
+            and not (_is_probable_response_packet(pkt) and (pkt.src_ip, pkt.dst_ip) not in refused_pairs)
+            and not _is_traceroute_probe(pkt)
+            and not (
+                reflected and pkt.transport_protocol == "UDP"
+                and (pkt.dns_is_response or pkt.length >= config.AMPLIFICATION_SAME_PORT_MIN_BYTES)
+                and (pkt.src_ip, pkt.dst_ip, pkt.src_port) in reflected
+                and (pkt.src_ip, pkt.dst_ip) not in refused_pairs
+            )
             and initiators[connection_key(pkt)] == (pkt.src_ip, pkt.src_port or 0)
         ):
             pair_buckets[(pkt.src_ip, pkt.dst_ip)].append(pkt)  # type: ignore[arg-type]
@@ -147,6 +200,7 @@ def detect_port_scan(ctx: DetectionContext) -> list[ThreatFinding]:
                 "{src_ip} adresinden {dst_ip} adresine {time_window} saniye "
                 "içinde {count} farklı porta erişim tespiti yapıldı."
             ),
+            served=ctx.served_connections,
         )
         findings.extend(scan_findings)
 
@@ -185,6 +239,7 @@ def detect_syn_scan(ctx: DetectionContext) -> list[ThreatFinding]:
                 "{src_ip} adresinden {dst_ip} adresine {time_window} saniye "
                 "içinde {count} farklı porta SYN taraması yapıldığı tespit edildi."
             ),
+            served=ctx.served_connections,
         )
         findings.extend(scan_findings)
 

@@ -24,7 +24,8 @@ def _packet_kind(flags: str) -> str | None:
         return "RST"
     if "A" in flags:
         return "SYN-ACK" if "S" in flags else "ACK"
-    return None
+    # ACK taşımayan FIN, PSH, URG ya da bayraksız paket hiçbir geçerli bağlantıda bulunmaz.
+    return "FIN" if "F" in flags else "Geçersiz bayrak"
 
 
 def _flood_candidates(flows: list[Flow], threshold: int) -> set[ConnectionKey]:

@@ -1,13 +1,22 @@
 # modules/rules/logins.py
-"""Oturum denemesi kuralları: SEC-LOGIN-BURST-001 ve SEC-LOGIN-SPRAY-001."""
+"""
+Oturum denemesi kuralları: SEC-LOGIN-BURST-001 ve SEC-LOGIN-SPRAY-001.
+
+Servislerin çoğunda bağlantı sayılır. SMB ve IMAP'te sıradan istemciler de sık bağlanır;
+orada yalnız sunucunun REDDETTİĞİ parola sayılır.
+"""
 import logging
 from collections import defaultdict
 from collections.abc import Iterator
+from dataclasses import dataclass
 from statistics import median
 from typing import Final
 
 import config
-from modules.models import ThreatFinding, ThreatSeverity
+from modules.app_layer.ftp import LoginCommand
+from modules.app_layer.mail_login import ImapLogin, ImapRefusal
+from modules.app_layer.smb import SmbMessage
+from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.flows import Flow
 from modules.rules.windows import slide_count_windows, slide_distinct_windows
@@ -15,9 +24,11 @@ from modules.rules.windows import slide_count_windows, slide_distinct_windows
 logger = logging.getLogger(__name__)
 
 _SERVICE_NAMES: Final[dict[int, str]] = {
-    21: "FTP", 22: "SSH", 23: "Telnet", 1433: "MSSQL", 3306: "MySQL", 3389: "RDP", 5900: "VNC",
+    21: "FTP", 22: "SSH", 23: "Telnet", 110: "POP3", 139: "SMB", 143: "IMAP", 445: "SMB", 1433: "MSSQL",
+    2222: "SSH", 3306: "MySQL", 3389: "RDP", 5900: "VNC", 22222: "SSH",
 }
-_SSH_PORT: Final = 22
+# 22 en çok bu iki porta taşınır.
+_SSH_PORTS: Final = frozenset({22, 2222, 22222})
 
 
 def _collect_login_flows(ctx: DetectionContext) -> dict[tuple[str, str, int], list[Flow]]:
@@ -55,7 +66,7 @@ def _find_bursts(dst_port: int, flows: list[Flow]) -> Iterator[tuple[int, list[F
         yield window, flows[left:right]
 
     # Genel eşik aşıldıysa kaynak zaten bildirildi; kalan birkaç bağlantı yeni bir olay değildir.
-    if found or dst_port != _SSH_PORT:
+    if found or dst_port not in _SSH_PORTS:
         return
     window = config.SSH_BURST_TIME_WINDOW_SECONDS
     attempts = [
@@ -64,6 +75,89 @@ def _find_bursts(dst_port: int, flows: list[Flow]) -> Iterator[tuple[int, list[F
     ]
     for left, right in slide_count_windows(attempts, window, config.SSH_BURST_CONNECTION_THRESHOLD):
         yield window, attempts[left:right]
+
+
+@dataclass(frozen=True, slots=True)
+class _Attempt:
+    """Tek bir parola denemesi."""
+
+    epoch_time: float
+    src_ip: str
+    src_port: int
+
+
+type _Service = tuple[str, str, int]  # kaynak, hedef, port
+
+
+def _collect_refusals(packets: list[PacketInfo]) -> dict[_Service, list[_Attempt]]:
+    """SMB ve IMAP sunucularının reddettiği parolalar, zamana göre sıralı."""
+    refusals: dict[_Service, list[_Attempt]] = defaultdict(list)
+    logins: dict[tuple, set[bytes]] = defaultdict(set)
+    for packet in packets:
+        app = packet.app
+        if isinstance(app, ImapLogin):
+            logins[packet.src_ip, packet.src_port, packet.dst_ip].update(app.tags)
+            continue
+        if packet.epoch_time <= 0:
+            continue
+        if isinstance(app, SmbMessage):
+            count = sum(command.refuses_login for command in app.commands)
+        elif isinstance(app, ImapRefusal):
+            asked = logins.get((packet.dst_ip, packet.dst_port, packet.src_ip), ())
+            count = sum(is_login or tag in asked for tag, is_login in app.answers)
+        else:
+            continue
+        attempt = _Attempt(packet.epoch_time, packet.dst_ip, packet.dst_port)
+        refusals[packet.dst_ip, packet.src_ip, packet.src_port] += [attempt] * count
+    for attempts in refusals.values():
+        attempts.sort(key=lambda attempt: attempt.epoch_time)
+    return refusals
+
+
+def _find_repeated_passwords(ctx: DetectionContext, reported: set[_Service]) -> list[ThreatFinding]:
+    """Bağlantı sayısından bağımsız, parola başına sayılan denemeler.
+
+    FTP/POP3: sunucu bağlantıyı kapatmıyorsa saldırgan yüzlerce parolayı tek bağlantıda
+    dener ve bağlantı sayan ölçü tek bir oturum görür. SMB/IMAP: bkz. dosya başı.
+    """
+    groups: dict[_Service, list[_Attempt]] = defaultdict(list)
+    for packet in ctx.packets:
+        if isinstance(packet.app, LoginCommand) and packet.epoch_time > 0:
+            groups[packet.src_ip, packet.dst_ip, packet.dst_port].append(
+                _Attempt(packet.epoch_time, packet.src_ip, packet.src_port)
+            )
+    refusals = _collect_refusals(ctx.packets)
+    findings = []
+    window = config.LOGIN_BURST_TIME_WINDOW_SECONDS
+    for service, tries in (groups | refusals).items():
+        if service in reported:
+            continue
+        src_ip, dst_ip, dst_port = service
+        action = "reddedilen {} parola denemesi yaptı" if service in refusals else "{} kez parola gönderdi"
+        tries.sort(key=lambda attempt: attempt.epoch_time)
+        for left, right in slide_count_windows(tries, window, config.LOGIN_BURST_CONNECTION_THRESHOLD):
+            attempts = tries[left:right]
+            findings.append(ThreatFinding(
+                rule_id="SEC-LOGIN-BURST-001",
+                title="Yoğun Oturum Açma Denemesi Tespiti",
+                severity=ThreatSeverity.MEDIUM,
+                description=(
+                    f"{src_ip}, {dst_ip} adresindeki {_SERVICE_NAMES[dst_port]} servisine (port {dst_port}) {window} "
+                    f"saniye içinde {action.format(len(attempts))}."
+                ),
+                evidence={
+                    "attempt_count": len(attempts),
+                    "connection_count": len({attempt.src_port for attempt in attempts}),
+                    "target_port": dst_port,
+                    "time_window_seconds": window,
+                    "first_seen_epoch": attempts[0].epoch_time,
+                    "last_seen_epoch": attempts[-1].epoch_time,
+                },
+                source=src_ip,
+                destination=dst_ip,
+                timestamp=attempts[0].epoch_time,
+            ))
+    return findings
 
 
 def detect_login_bursts(ctx: DetectionContext) -> list[ThreatFinding]:
@@ -109,7 +203,48 @@ def detect_login_bursts(ctx: DetectionContext) -> list[ThreatFinding]:
                 )
             )
 
+    findings += _find_repeated_passwords(ctx, {(f.source, f.destination, f.evidence["target_port"]) for f in findings})
     logger.info("Yoğun oturum denemesi kuralı tamamlandı. %d bulgu üretildi.", len(findings))
+    return findings
+
+
+def _find_distributed_refusals(ctx: DetectionContext) -> list[ThreatFinding]:
+    """Çok sayıda kaynağın aynı SMB ya da IMAP sunucusunda reddedilen parolaları."""
+    window = config.LOGIN_BURST_TIME_WINDOW_SECONDS
+    servers: dict[tuple[str, int], list[_Attempt]] = defaultdict(list)
+    for (_, dst_ip, dst_port), attempts in _collect_refusals(ctx.packets).items():
+        # Tek başına yoğun deneyen kaynak SEC-LOGIN-BURST-001'de zaten yazıyor.
+        if not any(slide_count_windows(attempts, window, config.LOGIN_BURST_CONNECTION_THRESHOLD)):
+            servers[dst_ip, dst_port] += attempts
+    findings = []
+    for (dst_ip, dst_port), attempts in servers.items():
+        attempts.sort(key=lambda attempt: attempt.epoch_time)
+        for left, right, sources in slide_distinct_windows(
+            attempts, window, config.LOGIN_SPRAY_SOURCE_THRESHOLD, lambda attempt: attempt.src_ip
+        ):
+            found = attempts[left:right]
+            findings.append(ThreatFinding(
+                rule_id="SEC-LOGIN-SPRAY-001",
+                title="Dağıtık Oturum Açma Denemesi Tespiti",
+                severity=ThreatSeverity.MEDIUM,
+                description=(
+                    f"{dst_ip} adresindeki {_SERVICE_NAMES[dst_port]} servisi (port {dst_port}) {window} saniye içinde "
+                    f"{len(sources)} farklı kaynaktan gelen {len(found)} parola denemesini reddetti. Birçok adrese "
+                    "bölünmüş bir parola denemesi olabilir."
+                ),
+                evidence={
+                    "distinct_source_count": len(sources),
+                    "attempt_count": len(found),
+                    "target_port": dst_port,
+                    "time_window_seconds": window,
+                    "first_seen_epoch": found[0].epoch_time,
+                    "last_seen_epoch": found[-1].epoch_time,
+                    "sampled_sources": sorted(sources)[:10],
+                },
+                source="VARIOUS",
+                destination=dst_ip,
+                timestamp=found[0].epoch_time,
+            ))
     return findings
 
 
@@ -132,7 +267,7 @@ def detect_distributed_logins(ctx: DetectionContext) -> list[ThreatFinding]:
         # Tek başına yoğun deneyen kaynak SEC-LOGIN-BURST-001'de zaten yazıyor.
         if any(_find_bursts(dst_port, flows)):
             continue
-        limit = config.LOGIN_SPRAY_SSH_MAX_SENT_BYTES if dst_port == _SSH_PORT else config.LOGIN_SPRAY_MAX_SENT_BYTES
+        limit = config.LOGIN_SPRAY_SSH_MAX_SENT_BYTES if dst_port in _SSH_PORTS else config.LOGIN_SPRAY_MAX_SENT_BYTES
         services[dst_ip, dst_port].extend(flow for flow in flows if _is_brief(flow, limit))
 
     for (dst_ip, dst_port), attempts in services.items():
@@ -170,5 +305,6 @@ def detect_distributed_logins(ctx: DetectionContext) -> list[ThreatFinding]:
                 )
             )
 
+    findings += _find_distributed_refusals(ctx)
     logger.info("Dağıtık oturum denemesi kuralı tamamlandı. %d bulgu üretildi.", len(findings))
     return findings

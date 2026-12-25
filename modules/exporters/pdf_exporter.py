@@ -34,6 +34,7 @@ import matplotlib
 from modules.charts import ChartBuilder, build_chart_sections
 from modules.exporters.base import Exporter, ExportError, ExportPayload
 from modules.intel_consensus import CONSENSUS_SEVERITY_ORDER, summarize_threat_intel
+from modules.output_paths import display_name
 from modules.presentation import (
     describe_failed_rules,
     describe_intel_coverage,
@@ -205,7 +206,7 @@ class PDFExporter(Exporter):
             rightMargin=_PAGE_MARGIN * mm,
             topMargin=_PAGE_MARGIN * mm,
             bottomMargin=(_PAGE_MARGIN + 5) * mm,
-            title=f"PCAP Adli Analiz Raporu - {payload.source_file.name}",
+            title=f"PCAP Adli Analiz Raporu - {display_name(payload.source_file)}",
             author="Automated PCAP Forensic Analysis Tool",
             subject="Network forensic analysis report",
         )
@@ -291,7 +292,7 @@ class PDFExporter(Exporter):
     ) -> list[Any]:
         """Başlık + delil (chain of custody) bilgileri."""
         rows = [
-            ("Kaynak Dosya", payload.source_file.name),
+            ("Kaynak Dosya", display_name(payload.source_file)),
             # SHA-256 tek satıra sığmaz; Paragraph içinde sarılması için
             # aşağıda hücre paragrafa çevriliyor.
             ("SHA-256", payload.sha256 or "Hesaplanamadı"),
@@ -342,7 +343,7 @@ class PDFExporter(Exporter):
             )
         )
 
-        risk_level = _esc(format_risk_level(summary.risk_level, payload.details))
+        risk_level = _esc(format_risk_level(summary.risk_level, payload.details, payload.statistics.capture_notes))
         level_color = _RISK_CLASS_COLORS.get(summary.risk_class, _DEFAULT_TEXT_COLOR)
         return [
             Paragraph("2. Risk Özeti", styles["heading"]),
@@ -368,8 +369,10 @@ class PDFExporter(Exporter):
     ) -> list[Any]:
         """Trafik özeti kartlarının PDF karşılığı (HTML raporla aynı değerler)."""
         stats = prepare_statistics_for_template(payload.statistics)
+        duplicates = payload.statistics.duplicate_packets
         rows = [
             ("Toplam Paket", f"{stats['total_packets']:,}"),
+            *([("Sayılmayan İkinci Kopya", f"{duplicates:,} paket")] if duplicates else []),
             ("Toplam Boyut", stats["total_bytes_formatted"]),
             ("Capture Süresi", stats["duration_formatted"]),
             ("İlk Paket", stats["start_time_formatted"]),

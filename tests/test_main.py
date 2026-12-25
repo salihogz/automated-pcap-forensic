@@ -227,6 +227,7 @@ class _PipelinePatches:
     def __enter__(self):
         parser = MagicMock()
         parser.parse.return_value = self.packets
+        parser.duplicate_packets = 0
         detector = MagicMock()
         detector.detect.return_value = self.findings
 

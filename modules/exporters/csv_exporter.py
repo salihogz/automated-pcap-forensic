@@ -25,6 +25,7 @@ gruplanmış veri bunu imkânsız kılar.
 import csv
 import json
 import logging
+import re
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,6 +35,7 @@ from modules.exporters.base import Exporter, ExportError, ExportPayload
 from modules.exporters.json_exporter import _json_default
 from modules.intel_consensus import summarize_threat_intel
 from modules.models import AnalysisDetails, GeneralStatistics, ThreatFinding
+from modules.output_paths import display_name
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +109,9 @@ _FORMULA_TRIGGER_PREFIXES: Final[tuple[str, ...]] = ("=", "+", "-", "@", "\t", "
 # Tek tırnak öneki elektronik tablolarda "bunu metin olarak ele al" anlamına
 # gelir ve hücre görüntülenirken gösterilmez. Değer SİLİNMEZ, yalnızca
 # etkisizleştirilir; adli çıktıda kanıtın kaybolmaması bundan daha önemlidir.
+# Sekme ve satır sonu hücrenin kendi içeriği olabilir, tırnaklama onları korur.
+_CONTROL_CHARACTERS: Final = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
 _FORMULA_ESCAPE_PREFIX: Final[str] = "'"
 
 
@@ -117,7 +122,11 @@ def _defuse_formula(value: Any) -> Any:
     olarak yazılmaz ve negatif bir sayının başındaki "-" işaretini kaçırmak
     veriyi bozardı (-5 sayısı "'-5" metnine dönüşürdü).
     """
-    if not isinstance(value, str) or not value.startswith(_FORMULA_TRIGGER_PREFIXES):
+    if not isinstance(value, str):
+        return value
+    # Uçbirimde açılan CSV'de ESC/BEL ekranı değiştirebilir; DNS adı bunları saldırgandan taşır.
+    value = _CONTROL_CHARACTERS.sub(lambda match: f"\\x{ord(match.group()):02x}", value)
+    if not value.startswith(_FORMULA_TRIGGER_PREFIXES):
         return value
     return _FORMULA_ESCAPE_PREFIX + value
 
@@ -186,7 +195,7 @@ class CSVExporter(Exporter):
                 # Dosya adındaki kısa özet yeniden adlandırınca kaybolur; delilin
                 # tam özeti tablonun içinde de bulunmalı.
                 [
-                    ("source", "file_name", payload.source_file.name),
+                    ("source", "file_name", display_name(payload.source_file)),
                     ("source", "sha256", payload.sha256 or ""),
                     *self._detail_rows(payload.details),
                     *self._statistics_rows(payload.statistics),
@@ -297,6 +306,7 @@ class CSVExporter(Exporter):
         rows: list[tuple[str, str, Any]] = [
             ("summary", "total_packets", stats.total_packets),
             ("summary", "total_bytes", stats.total_bytes),
+            ("summary", "duplicate_packets_excluded", stats.duplicate_packets),
             ("summary", "capture_duration_seconds", f"{stats.capture_duration:.6f}"),
             ("summary", "first_packet_time_epoch", stats.first_packet_time or ""),
             ("summary", "last_packet_time_epoch", stats.last_packet_time or ""),

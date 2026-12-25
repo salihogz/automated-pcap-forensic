@@ -26,8 +26,8 @@ from modules.fast_dns import DnsFields, read_dns
 
 _ETHERNET_HEADER = 14
 _VLAN_TAG = 4
-# 802.1Q ve 802.1ad; ikincisi sağlayıcı ağlarında dış etikettir (QinQ).
-_VLAN_TYPES = frozenset({b"\x81\x00", b"\x88\xa8"})
+# 802.1Q, 802.1ad ve eski QinQ türü 0x9100; son ikisi sağlayıcı ağlarında dış etikettir.
+_VLAN_TYPES = frozenset({b"\x81\x00", b"\x88\xa8", b"\x91\x00"})
 _MAX_VLAN_TAGS = 2
 _DNS_PORT = 53
 # Scapy bundan kısa bir TCP/DNS mesajını reddeder.

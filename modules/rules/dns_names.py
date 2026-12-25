@@ -10,15 +10,33 @@ from typing import Any
 import config
 from modules.models import PacketInfo
 
-_VOWELS = frozenset("aeiouy")
-# Doğal dilde başka bir sessizle yan yana nadiren gelen harfler.
-_RARE_CONSONANTS = frozenset("jqxzvw")
+# Sözcüklerde seyrek geçen harf çiftleri: her öbekte ilk harf, ardından onu nadiren izleyenler.
+# İngilizce, Almanca, Türkçe, Fransızca, İspanyolca, İtalyanca, Felemenkçe, Lehçe, Portekizce ve
+# İsveççe sözlüklerde eşit ağırlıkla sayıldı; 676 çiftin en seyrek 350'si, metnin %4'ünü oluşturur.
+_RARE_PAIR_TABLE = (
+    "aeqx bbcdfghjkmnpqtvwxyz cbdfgjmnpqsvwxy dbcfghjkmpqtvwxy eq fbcdghjkmnpqsvwxyz gbcdfjkmpqtvwxyz "
+    "hbcdfghjkmnpqsvwxyz ihiqwx jbcdfghjklmnpqrstvwxyz kbcdfgjkmpqvwxyz lbcfhjpqrvwxz mcdfghjkqrtvwxyz "
+    "nbjpqrwx ohjqxy pbcdfgjkmnqvwxyz qabcdefghijklmnopqrstvwxyz rhjqwx sdgjqrwx tbdfgjkpqvxz uhoquvwxy "
+    "vbcdfghjklmnpqrstuvwxyz wbcdfghjklmpqrstuvwxz xabcdefghjklmnoqrsuvwxyz ybdfghjkqrvwxyz "
+    "zbcdfghjklmpqrstvwxz"
+)
+_RARE_PAIRS = frozenset(
+    group[0] + follower for group in _RARE_PAIR_TABLE.split() for follower in group[1:]
+)
+# Rakamlarla karışık etikette sözcük sayılacak en kısa harf dizisi.
+_MIN_WORD_LENGTH = 6
 
 # Ters DNS (in-addr.arpa / ip6.arpa) adında bulunması normal olan etiketler:
 # sekizli ve RFC 2317 aralıkları ("0-25"), IPv6 yarım baytı ("f") ve DNS-SD gezinme
 # adları ("lb._dns-sd._udp"). Başka bir etiket, bölgenin veri taşımak için
 # kötüye kullanıldığını gösterebilir ve muaf TUTULMAZ.
 _REVERSE_LABEL = re.compile(r"^(?:\d{1,3}(?:[-/]\d{1,3})?|[0-9a-f]|_[a-z-]{1,15}|[a-z]{1,2})$")
+
+_DIGEST = re.compile(r"(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})")
+
+# 32 yarım bayt ve "ip6.arpa".
+_IPV6_REVERSE_LABELS = 34
+_REAL_IPV6_STARTS = frozenset("023f")
 
 # Uluslararası adlar DNS'te punycode (xn--) ile, yani yine bu karakterlerle taşınır.
 _REGISTRABLE_NAME = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
@@ -68,19 +86,52 @@ def compute_base_domain(query_name: str) -> str:
     return last_two
 
 
+def has_public_suffix_shape(name: str) -> bool:
+    """Adın son etiketi bir üst düzey alan adı olabilir mi (rakamsız, kısa ya da punycode)?"""
+    suffix = name.rstrip(".").rpartition(".")[2]
+    return suffix.startswith("xn--") or (len(suffix) <= 24 and not any(c.isdigit() for c in suffix))
+
+
+def carries_encoded_data(subdomain: str) -> bool:
+    """Alt alan adında kodlanmış veri olabilecek kesintisiz uzun ya da rastgele bir parça var mı?"""
+    return any(
+        len(chunk) >= config.DNS_TUNNEL_MIN_CHUNK_LENGTH
+        for chunk in re.split(r"[.-]", subdomain)
+    ) or any(looks_generated(label) for label in subdomain.split("."))
+
+
+def is_digest_lookup(subdomain: str) -> bool:
+    """Tek bir dosya özeti (MD5, SHA-1, SHA-256) taşıyan ad mı? Antivirüsler böyle sorar."""
+    chunks = [label for label in subdomain.split(".") if len(label) >= config.DNS_TUNNEL_MIN_CHUNK_LENGTH]
+    return len(chunks) == 1 and _DIGEST.fullmatch(chunks[0]) is not None
+
+
 def is_infrastructure_name(name: str) -> bool:
     """Ad, ağın kendi işleyişine ait mi (mDNS `.local` ya da geçerli bir ters DNS adı)?
 
     Bu adlar doğaları gereği uzun ve çok sayıdadır: bir ip6.arpa adı 72
-    karakterdir, bir log sunucusu saniyede onlarca PTR sorar. `.local`
-    yerel ağdan çıkmadığı için dışarı veri taşıyamaz.
+    karakterdir, bir log sunucusu saniyede onlarca PTR sorar. `.local` hiçbir
+    çözümleyicide dışarı yönlendirilmez; yalnız DOĞRUDAN dış sunucuya sorulursa
+    veri taşıyabilir, tünel kuralı onu ayrıca denetler.
     """
     labels = name.lower().rstrip(".").split(".")
     if labels[-1] == "local":
         return True
     if labels[-2:] in (["in-addr", "arpa"], ["ip6", "arpa"]):
-        return all(_REVERSE_LABEL.match(label) for label in labels[:-2])
+        return all(_REVERSE_LABEL.match(label) for label in labels[:-2]) and not is_fake_reverse_name(name)
     return False
+
+
+def is_fake_reverse_name(name: str) -> bool:
+    """IPv6 ters adı biçiminde ama hiçbir ağa verilmemiş bir adres mi?
+
+    Tünel, yarım baytları ters DNS adı gibi dizerek saklanabilir. Gerçek adresler ::/4, 2000::/3
+    ve f000::/4 içindedir; adın son yarım baytı adresin ilkidir.
+    """
+    labels = name.lower().rstrip(".").split(".")
+    if len(labels) != _IPV6_REVERSE_LABELS or labels[-2:] != ["ip6", "arpa"]:
+        return False
+    return labels[-3] not in _REAL_IPV6_STARTS
 
 
 def dns_client(packet: PacketInfo) -> str | None:
@@ -99,42 +150,38 @@ def is_registrable_name(name: str) -> bool:
     return _REGISTRABLE_NAME.fullmatch(name) is not None
 
 
+def _rare_pair_ratio(text: str) -> float:
+    """Yan yana harf çiftlerinin ne kadarı sözcüklerde seyrek geçer?"""
+    pairs = [a + b for a, b in pairwise(text) if a.isalpha() and b.isalpha()]
+    return sum(pair in _RARE_PAIRS for pair in pairs) / len(pairs) if pairs else 1.0
+
+
+def _is_mostly_words(label: str) -> bool:
+    """Etiketin yarıdan çoğu okunabilir sözcüklerden mi oluşuyor (`p7s1produktion`)?"""
+    words = (run for run in re.split(r"[\W\d_]", label) if len(run) >= _MIN_WORD_LENGTH)
+    return sum(len(w) for w in words if _rare_pair_ratio(w) < config.DGA_MIN_RARE_PAIR_RATIO) * 2 > len(label)
+
+
 def looks_generated(label: str) -> bool:
     """Etiket, bir algoritma tarafından üretilmiş gibi mi görünüyor?
 
-    Entropi TEK BAŞINA yetmez: kısa metinde yalnızca "harfler tekrar
-    etmiyor" demektir ve "stackoverflow" (3,55) DGA sayılıyordu. Ek olarak
-    doğal dilde görülmeyen bir yapı aranır. Ölçüm (20.000 birleşik kelime):
-    yanlış pozitif %13,9'dan %0,9'a indi; 16 karakterlik rastgele adlarda
-    yakalama harf+rakam için %97, onaltılık için %85, yalnız harf için %48
-    (yalnız entropiyle bu da en fazla %54'tü).
+    Entropi TEK BAŞINA yetmez: kısa metinde yalnızca "harfler tekrar etmiyor" demektir
+    ve "stackoverflow" (3,55) DGA sayılıyordu. Harf çiftleri sözcüklerdekine benzemiyor
+    olmalıdır. Önceki ölçü (ünlü oranı, art arda ünsüz) Almanca ve Lehçe adlarda %2-5
+    yanılıyor, "rolandschweiger.com" gibi adlar HIGH bulgu üretiyordu; harf çiftleri bütün
+    dillerde %0,3'ün altında kaldı, rastgele adları yakalama oranı değişmedi.
     """
     if len(label) < config.DGA_MIN_LABEL_LENGTH or label.startswith("xn--"):
         return False  # Punycode kodlaması her zaman rastgele görünür
 
     entropy = shannon_entropy(label)
-    pairs = list(pairwise(label))
     digit_switches = sum(
-        a.isalnum() and b.isalnum() and a.isdigit() != b.isdigit() for a, b in pairs
+        a.isalnum() and b.isalnum() and a.isdigit() != b.isdigit() for a, b in pairwise(label)
     )
     # Onaltılık alfabe yalnızca 16 simgelidir; entropisi harflerinkinden düşük kalır.
     if digit_switches >= config.DGA_MIN_DIGIT_SWITCHES and entropy >= config.DGA_MIXED_ENTROPY_THRESHOLD:
-        return True
-    if entropy < config.DGA_ENTROPY_THRESHOLD:
-        return False
-
-    letters = [c for c in label if c.isalpha()]
-    vowel_ratio = sum(c in _VOWELS for c in letters) / len(letters) if letters else 0.0
-    longest_consonants = max(len(run) for run in re.split(r"[aeiouy\W\d_]", label))
-    rare_pairs = sum(
-        a.isalpha() and b.isalpha() and not {a, b} & _VOWELS and bool({a, b} & _RARE_CONSONANTS)
-        for a, b in pairs
-    )
-    return (
-        vowel_ratio < config.DGA_MAX_VOWEL_RATIO
-        or longest_consonants >= config.DGA_MIN_CONSONANT_RUN
-        or rare_pairs >= config.DGA_MIN_RARE_PAIRS
-    )
+        return not _is_mostly_words(label)
+    return entropy >= config.DGA_ENTROPY_THRESHOLD and _rare_pair_ratio(label) >= config.DGA_MIN_RARE_PAIR_RATIO
 
 
 def collect_unique_query_domains(packets: list[PacketInfo]) -> dict[str, list[PacketInfo]]:

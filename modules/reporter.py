@@ -49,7 +49,7 @@ from modules.charts import ChartBuilder, ChartSection, build_chart_sections
 from modules.integrity import compute_sha256
 from modules.intel_consensus import ThreatIntelSummary, summarize_threat_intel
 from modules.models import AnalysisDetails, GeneralStatistics, ThreatFinding
-from modules.output_paths import resolve_output_dir, resolve_output_stem
+from modules.output_paths import display_name, resolve_output_dir, resolve_output_stem
 from modules.presentation import (
     describe_failed_rules,
     describe_intel_coverage,
@@ -158,7 +158,7 @@ class Reporter:
                 durum en erken noktada, açık bir mesajla yükseltilir).
         """
         metadata = ReportMetadata(
-            source_file=source_file.name,
+            source_file=display_name(source_file),
             analysis_duration_seconds=analysis_duration,
             sha256=sha256 if sha256 is not None else compute_sha256(source_file),
         )
@@ -243,7 +243,9 @@ class Reporter:
                 failed_rule_notes=describe_failed_rules(details),
                 intel_coverage_notes=describe_intel_coverage(details),
                 settings_rows=describe_settings(details),
-                risk_level_text=format_risk_level(risk_summary.risk_level, details),
+                risk_level_text=format_risk_level(
+                    risk_summary.risk_level, details, statistics.get("capture_notes", ())
+                ),
             )
         except UndefinedError as exc:
             logger.error("Şablonda tanımlanmamış değişken hatası (UndefinedError): %s", exc)

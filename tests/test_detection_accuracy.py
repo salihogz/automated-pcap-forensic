@@ -159,7 +159,24 @@ def test_one_way_capture_treats_client_ack_as_established():
     for i in range(40):
         flow = {"dst": f"93.184.216.{i + 1}", "sport": 50000 + i, "dport": 443}
         packets += [_packet(i * 0.1, tcp_flags="S", **flow), _packet(i * 0.1 + 0.03, tcp_flags="A", **flow)]
+        packets.append(_packet(i * 0.1 + 0.04, tcp_flags="PA", **flow))
     assert _rules(packets) == set()
+
+
+def test_scanner_cannot_hide_behind_its_own_acks():
+    """Her SYN'in ardına ACK ekleyen tarayıcı bağlantıyı kurulmuş gösteremez."""
+    packets = []
+    for i in range(40):
+        flow = {"dst": f"10.0.0.{i + 1}", "sport": 50000 + i, "dport": 445}
+        packets += [_packet(i * 0.1, tcp_flags="S", **flow), _packet(i * 0.1 + 0.03, tcp_flags="A", **flow)]
+    assert _findings(packets, "SEC-HOST-SWEEP-001")
+    # Kurban RST gönderiyorsa kayıt tek yönlü değildir; ek paket de işe yaramaz.
+    refused = []
+    for i in range(40):
+        there = {"dst": "10.0.0.9", "sport": 50000 + i, "dport": 8000}
+        refused += [_packet(i + d, tcp_flags=f, **there) for d, f in ((0, "S"), (0.1, "A"), (0.2, "A"))]
+        refused.append(_packet(i + 0.3, src="10.0.0.9", dst=CLIENT, sport=8000, dport=50000 + i, tcp_flags="RA"))
+    assert _findings(refused, "SEC-FAILED-TCP-001")
 
 
 def test_server_answering_low_port_nat_clients_is_not_a_scanner():
@@ -197,7 +214,9 @@ def test_path_monitoring_is_not_an_icmp_flood():
 def test_icmp_errors_count_only_when_the_target_did_not_cause_them():
     gateway = "192.168.1.1"
     errors = [_icmp(i * 0.01, gateway, CLIENT, 3) for i in range(450)]
-    causes = [_packet(i * 0.01, src=CLIENT, dst=f"198.51.100.{i % 250}", dport=80) for i in range(450)]
+    causes = [
+        _packet(i * 0.01, src=CLIENT, dst=f"198.51.100.{i % 250}", dport=80, tcp_flags="S") for i in range(450)
+    ]
     assert not _findings(errors + causes, "SEC-ICMP-FLOOD-001")
     assert _findings(errors + causes[:449], "SEC-ICMP-FLOOD-001")
     # Ölü adreslere atılan ping de hata doğurur; hedefin yanıtları ve hata mesajları doğurmaz.

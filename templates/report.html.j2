@@ -320,6 +320,9 @@
                 <div class="value">
                     {% if statistics.total_packets_formatted is defined %}{{ statistics.total_packets_formatted }}{% else %}{{ "{:,}".format(statistics.total_packets) }}{% endif %}
                 </div>
+                {% if statistics.duplicate_packets %}
+                <div class="label">{{ "{:,}".format(statistics.duplicate_packets) }} paket ikinci kopya olduğu için sayılmadı</div>
+                {% endif %}
             </div>
             <div class="card">
                 <div class="label">Toplam Hacim</div>

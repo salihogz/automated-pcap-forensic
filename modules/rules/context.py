@@ -19,6 +19,9 @@ from modules.rules.connections import (
 )
 from modules.rules.dns_names import collect_unique_query_domains
 from modules.rules.flows import Flow, build_flows
+from modules.rules.http_common import HttpExchange, pair_exchanges
+from modules.rules.reflection import Reflection, find_reflections
+from modules.rules.web_requests import WebRequest, collect_web_requests
 
 
 class DetectionContext:
@@ -43,6 +46,11 @@ class DetectionContext:
         return build_flows(self.packets)
 
     @cached_property
+    def served_connections(self) -> set[ConnectionKey]:
+        """Kurulup iki tarafça kullanılmış TCP bağlantıları (bkz. `Flow.served`)."""
+        return {flow.key for flow in self.flows if flow.protocol == "TCP" and flow.served}
+
+    @cached_property
     def resolved_names(self) -> dict[str, set[str]]:
         """IP -> DNS yanıtlarında o IP'ye çözülen bütün adlar (küçük harf)."""
         names: dict[str, set[str]] = defaultdict(set)
@@ -50,6 +58,21 @@ class DetectionContext:
             for ip, hostname in packet.dns_answers:
                 names[ip].add(hostname.lower().rstrip("."))
         return dict(names)
+
+    @cached_property
+    def http_exchanges(self) -> list[HttpExchange]:
+        """Şifresiz HTTP istekleri ve eşleşen yanıtları, zamana göre sıralı."""
+        return pair_exchanges(self.packets)
+
+    @cached_property
+    def web_requests(self) -> list[WebRequest]:
+        """HTTP istekleri, eşlenen yanıt kodları ve çözülmüş alan değerleriyle, zaman sırasında."""
+        return collect_web_requests(self.http_exchanges)
+
+    @cached_property
+    def reflections(self) -> list[Reflection]:
+        """Yansıtma saldırısının kurbana yanıt yağdırdığı pencereler."""
+        return find_reflections(self.packets)
 
     @cached_property
     def failed_syns(self) -> list[PacketInfo]:

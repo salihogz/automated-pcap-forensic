@@ -5,12 +5,17 @@ from collections import defaultdict
 
 import config
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
+from modules.rules.connections import is_external_host
 from modules.rules.context import DetectionContext
 from modules.rules.dns_names import (
+    carries_encoded_data,
     compute_base_domain,
     dns_client,
     earliest_packet,
     first_valid_time,
+    has_public_suffix_shape,
+    is_digest_lookup,
+    is_fake_reverse_name,
     is_infrastructure_name,
     is_registrable_name,
     looks_generated,
@@ -19,6 +24,43 @@ from modules.rules.dns_names import (
 from modules.rules.windows import slide_count_windows, slide_distinct_windows
 
 logger = logging.getLogger(__name__)
+
+# dnscat2, alan adı olmadan doğrudan kendi sunucusuna sorduğunda adın tamamı veridir.
+_NO_DOMAIN = "(alan adsız)"
+
+
+def _single_or_various(clients: set[str]) -> str:
+    """Tek istemci varsa adı, çoksa "VARIOUS"."""
+    return next(iter(clients)) if len(clients) == 1 else "VARIOUS"
+
+
+def _tunnel_base_domain(name: str) -> str:
+    """Sorguların toplanacağı alan adı.
+
+    Alan adsız kipte her adın son iki etiketi başkadır; her sorgu ayrı kovaya
+    düşüyor ve dakikada 1200 sorguluk tünel bile görünmüyordu.
+    """
+    if is_registrable_name(name) and not has_public_suffix_shape(name):
+        return _NO_DOMAIN
+    return compute_base_domain(name)
+
+
+def _is_exempt(packet: PacketInfo) -> bool:
+    """Altyapı adı mı? Dış sunucuya sorulan `.local` adı değildir.
+
+    `.local` yerel ağda çözülür; `<veri>.local` adlarını kendi sunucusuna gönderen
+    bir tünel bu muafiyetin arkasına saklanıyordu.
+    """
+    if not is_infrastructure_name(packet.dns_query_name or ""):
+        return False
+    server = packet.src_ip if packet.dns_is_response else packet.dst_ip
+    is_local_name = (packet.dns_query_name or "").lower().rstrip(".").endswith(".local")
+    return not (is_local_name and server and is_external_host(server))
+
+
+def _subdomain(packet: PacketInfo, base_domain: str) -> str:
+    name = (packet.dns_query_name or "").lower().rstrip(".")
+    return name if base_domain == _NO_DOMAIN else name.removesuffix(base_domain).rstrip(".")
 
 
 def detect_dns_tunneling(ctx: DetectionContext) -> list[ThreatFinding]:
@@ -30,7 +72,10 @@ def detect_dns_tunneling(ctx: DetectionContext) -> list[ThreatFinding]:
     taşınmasıdır; önbelleğe takılmamak için her sorgu FARKLIDIR. Aranan:
 
     * CRITICAL: veri taşıyabilecek (uzun alt alanlı ya da TXT/NULL/CNAME
-      tipinde) çok sayıda FARKLI ad.
+      tipinde) çok sayıda FARKLI ad. Uzunluk yetmez, kodlanmış bir parça
+      aranır: EC2 adları ve IPv6 kara liste sorguları da uzundur.
+    * LOW: adların hepsi tek bir dosya özeti taşıyorsa; antivirüsün bulut
+      sorgusu ile 16 baytlık parçalara bölünmüş veri birbirinden ayrılamaz.
     * HIGH: aynı ada yoğun TXT/NULL/CNAME sorgusu. Veri burada yanıtla iner
       (komuta-kontrol kanalı), ad değişmek zorunda değildir.
     """
@@ -52,9 +97,11 @@ def detect_dns_tunneling(ctx: DetectionContext) -> list[ThreatFinding]:
             and pkt.dns_query_name
             and client
             and pkt.epoch_time > 0
-            and not is_infrastructure_name(pkt.dns_query_name)
+            and not _is_exempt(pkt)
         ):
-            base_domain = compute_base_domain(pkt.dns_query_name.lower())
+            base_domain = _tunnel_base_domain(pkt.dns_query_name.lower().rstrip("."))
+            if base_domain in config.DNS_TUNNEL_PROVIDER_DOMAINS:
+                continue
             buckets[(client, base_domain)][pkt.dns_is_response].append(pkt)
 
     for (client, base_domain), (queries, responses) in buckets.items():
@@ -67,9 +114,10 @@ def detect_dns_tunneling(ctx: DetectionContext) -> list[ThreatFinding]:
         suspicious = [p for p in dns_pkts if p.dns_query_type in suspicious_qtypes]
         carriers = [
             p for p in dns_pkts
-            if p.dns_query_type in suspicious_qtypes
-            or len(p.dns_query_name or "") - len(base_domain) - 1
-            >= config.DNS_TUNNEL_MIN_SUBDOMAIN_LENGTH
+            if p.dns_query_type in suspicious_qtypes or (
+                len(sub := _subdomain(p, base_domain)) >= config.DNS_TUNNEL_MIN_SUBDOMAIN_LENGTH
+                and (carries_encoded_data(sub) or is_fake_reverse_name(p.dns_query_name or ""))
+            )
         ]
         windows = [
             (carriers[left:right], ThreatSeverity.CRITICAL)
@@ -86,6 +134,8 @@ def detect_dns_tunneling(ctx: DetectionContext) -> list[ThreatFinding]:
             names = list({(p.dns_query_name or "").lower(): p.dns_query_name for p in window_pkts}.values())
             suspicious_count = sum(p.dns_query_type in suspicious_qtypes for p in window_pkts)
             first_seen = window_pkts[0].epoch_time
+            if not suspicious_count and all(is_digest_lookup(_subdomain(p, base_domain)) for p in window_pkts):
+                severity = ThreatSeverity.LOW
             findings.append(
                 ThreatFinding(
                     rule_id="SEC-DNS-TUNNEL-001",
@@ -122,10 +172,12 @@ def detect_long_domains(ctx: DetectionContext) -> list[ThreatFinding]:
     findings: list[ThreatFinding] = []
 
     long_domains_evidence: list[dict[str, float | str | int | None]] = []
+    clients: set[str] = set()
 
     for domain, domain_pkts in ctx.query_domains.items():
         if len(domain) > config.LONG_DOMAIN_LENGTH:
             first_pkt = earliest_packet(domain_pkts)
+            clients |= {dns_client(p) or "UNKNOWN" for p in domain_pkts}
             long_domains_evidence.append({
                 # Gruplama küçük harfle yapılır, kanıt capture'daki haliyle yazılır.
                 "domain": first_pkt.dns_query_name,
@@ -148,7 +200,7 @@ def detect_long_domains(ctx: DetectionContext) -> list[ThreatFinding]:
                 "total_long_domains": len(long_domains_evidence),
                 "domains": long_domains_evidence[:10],
             },
-            source="VARIOUS",
+            source=_single_or_various(clients),
             destination=None,
             timestamp=first_seen,
         )
@@ -174,6 +226,7 @@ def detect_dga_domains(ctx: DetectionContext) -> list[ThreatFinding]:
 
     generated: list[dict[str, float | str]] = []
     subdomains: list[dict[str, float | str]] = []
+    clients: dict[int, set[str]] = defaultdict(set)
 
     for domain, domain_pkts in ctx.query_domains.items():
         base_label, *_ = compute_base_domain(domain).split(".")
@@ -189,6 +242,7 @@ def detect_dga_domains(ctx: DetectionContext) -> list[ThreatFinding]:
             continue
 
         first_pkt = earliest_packet(domain_pkts)
+        clients[id(target)] |= {dns_client(p) or "UNKNOWN" for p in domain_pkts}
         target.append({
             "domain": first_pkt.dns_query_name or domain,
             "label": label,
@@ -222,7 +276,7 @@ def detect_dga_domains(ctx: DetectionContext) -> list[ThreatFinding]:
                     f"{noun} tespit edildi."
                 ),
                 evidence={"total_dga_domains": len(evidence), "domains": evidence[:10]},
-                source="VARIOUS",
+                source=_single_or_various(clients[id(evidence)]),
                 destination=None,
                 timestamp=first_valid_time(evidence),
             )

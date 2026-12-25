@@ -17,7 +17,10 @@ _SNAME = slice(44, 108)
 _FILE = slice(108, 236)
 
 _ROUTER, _DNS, _HOSTNAME, _REQUESTED, _OVERLOAD, _TYPE, _SERVER = 3, 6, 12, 50, 52, 53, 54
-_WANTED = frozenset({_ROUTER, _DNS, _HOSTNAME, _REQUESTED, _OVERLOAD, _TYPE, _SERVER})
+_ROUTES, _OLD_ROUTES, _PROXY = 121, 249, 252  # 249: 121'in eski Windows'taki numarası
+_WANTED = frozenset({
+    _ROUTER, _DNS, _HOSTNAME, _REQUESTED, _OVERLOAD, _TYPE, _SERVER, _ROUTES, _OLD_ROUTES, _PROXY,
+})
 _PAD, _END = 0, 255
 # Tek seçeneğin taşıyabileceği en uzun değer. Bölünmüş seçenek birleştirilirken de
 # aşılmaz; yoksa binlerce parça her seferinde büyüyen bir değeri kopyalatırdı.
@@ -42,6 +45,10 @@ class DhcpMessage:
     router: str | None  # birden çoksa ilki: istemci önce onu kullanır
     dns_servers: tuple[str, ...]
     hostname: str
+    # Sınıfsız statik rotaların (RFC 3442) sonraki durakları. İstemci bunları `router`dan
+    # önce kullanır; sahte sunucu ağ geçidini hiç değiştirmeden trafiği üstüne çekebilir.
+    route_gateways: tuple[str, ...] = ()
+    proxy_url: str = ""  # WPAD: tarayıcıların vekil ayarını alacağı adres
 
 
 def _iterate_options(data: bytes) -> Iterator[tuple[int, bytes]]:
@@ -78,6 +85,22 @@ def _first_address(value: bytes) -> str | None:
     return inet_ntoa(address) if len(address) == 4 and any(address) else None
 
 
+def _route_gateways(value: bytes) -> tuple[str, ...]:
+    """Her rota: önek uzunluğu, önekin anlamlı baytları, 4 baytlık sonraki durak."""
+    gateways: list[str] = []
+    offset = 0
+    while offset < len(value) and value[offset] <= 32:
+        gateway = offset + 1 + (value[offset] + 7) // 8
+        address = value[gateway : gateway + 4]
+        if len(address) < 4:
+            break
+        # 0.0.0.0: ağ doğrudan bağlı, trafik kimseye yönlenmiyor.
+        if any(address) and (text := inet_ntoa(address)) not in gateways:
+            gateways.append(text)
+        offset = gateway + 4
+    return tuple(gateways)
+
+
 def read_dhcp(message: bytes) -> DhcpMessage | None:
     """DHCPv4 mesajını okur; eski BOOTP ve bilinmeyen mesaj tipinde None."""
     if (
@@ -110,4 +133,6 @@ def read_dhcp(message: bytes) -> DhcpMessage | None:
         router=_first_address(options.get(_ROUTER, b"")),
         dns_servers=_addresses(options.get(_DNS, b"")),
         hostname=escape_text(options.get(_HOSTNAME, b"").rstrip(b"\x00")),
+        route_gateways=_route_gateways(options.get(_ROUTES) or options.get(_OLD_ROUTES, b"")),
+        proxy_url=escape_text(options.get(_PROXY, b"").strip(b"\x00\r\n ")),
     )

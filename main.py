@@ -7,12 +7,14 @@ import logging
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
 load_dotenv()
 import config
 from modules.analysis import AnalysisResult, analyze
+from modules.app_layer.http import escape_text
 from modules.exporters import EXPORTERS, ExportError, ExportPayload
 from modules.output_paths import resolve_output_dir
 from modules.reporter import Reporter
@@ -27,19 +29,32 @@ ALL_FORMATS_KEYWORD = "all"
 SUPPORTED_FORMATS: tuple[str, ...] = (HTML_FORMAT, *EXPORTERS)
 
 
+class _SafeFormatter(logging.Formatter):
+    """İletideki görünmeyen karakterleri kaçışlı yazar.
+
+    Dosya adı, alan adı ya da hata metni dışarıdan gelir; içindeki uçbirim kodu ekrandaki
+    kanıtı silebilir, satır sonu da sahte bir günlük satırı ekleyebilirdi.
+    """
+
+    def formatMessage(self, record: logging.LogRecord) -> str:  # noqa: N802 - logging'in kendi adı
+        record.message = escape_text(record.message)
+        return super().formatMessage(record)
+
+    def formatException(self, ei: Any) -> str:  # noqa: N802
+        return "\n".join(map(escape_text, super().formatException(ei).splitlines()))
+
+
 def setup_logging(verbose: bool = False) -> None:
     """Merkezi loglama yapılandırmasını başlatır."""
     log_level = logging.DEBUG if verbose else logging.INFO
     config.LOGS_DIR.mkdir(parents=True, exist_ok=True)
-    logging.basicConfig(
-        level=log_level,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        handlers=[
-            logging.StreamHandler(sys.stdout),
-            logging.FileHandler(config.LOGS_DIR / config.DEFAULT_LOG_NAME, encoding="utf-8"),
-        ],
-        force=True,
-    )
+    handlers = [
+        logging.StreamHandler(sys.stdout),
+        logging.FileHandler(config.LOGS_DIR / config.DEFAULT_LOG_NAME, encoding="utf-8"),
+    ]
+    for handler in handlers:
+        handler.setFormatter(_SafeFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    logging.basicConfig(level=log_level, handlers=handlers, force=True)
     # Scapy'nin SSLv2 katmanındaki "Unknown cipher suite ..." gürültüsünü sustur.
     # Bu bir hata değil, pcap içindeki eski/rastgele cipher-suite ID'lerinden kaynaklanıyor.
     logging.getLogger("scapy").setLevel(logging.ERROR)
