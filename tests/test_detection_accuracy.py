@@ -241,8 +241,10 @@ def _ipv6_transfer(src, dst, sport, dport, count=60):
 def test_ipv6_upload_is_exfiltration_but_download_is_not():
     inside, outside = "2a02:ff0::10", "2606:4700::1"
     opening = [_packet(-1, inside, outside, 50000, 443, tcp_flags="S")]
-    upload = _findings(opening + _ipv6_transfer(inside, outside, 50000, 443), "SEC-EXFIL-001")
-    assert [(f.source, f.severity) for f in upload] == [(inside, ThreatSeverity.HIGH)]
+    for port, severity in ((443, ThreatSeverity.MEDIUM), (4444, ThreatSeverity.HIGH)):
+        syn = _packet(-1, inside, outside, 50000, port, tcp_flags="S")
+        upload = _findings([syn, *_ipv6_transfer(inside, outside, 50000, port)], "SEC-EXFIL-001")
+        assert [(f.source, f.severity) for f in upload] == [(inside, severity)]
     assert not _findings(opening + _ipv6_transfer(outside, inside, 443, 50000), "SEC-EXFIL-001")
 
 

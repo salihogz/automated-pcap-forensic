@@ -83,7 +83,12 @@ SPOOFED_FLOOD_MIN_SOURCES: int = 50
 # nmap yanıtsız bir portu en çok 10 kez yeniden dener; porta bundan çok SYN düşüyorsa tarama değildir.
 SYN_SCAN_MAX_PROBES_PER_PORT: int = 10
 
-# traceroute her sondada UDP hedef portunu bir artırır; bu aralık port taraması sayılmaz.
+# Yanıtlanıp hemen RST ile kapatılan (yük dengeleyicinin sağlık denetimi) ya da sunucu yönü hiç
+# yakalanmamış bağlantıların SYN'leri bu katın altında LOW kalır; üstündeki hiçbir denetim olağan değildir.
+SYN_FLOOD_EXPLAINED_FACTOR: int = 10
+
+# traceroute her sondada UDP hedef portunu bir artırır; yoldaki yönlendiriciler "süre doldu" diye
+# yanıtlıyorsa bu aralık port taraması sayılmaz, yanıtlamıyorsa bulgu LOW'dur.
 TRACEROUTE_UDP_FIRST_PORT: int = 33434
 TRACEROUTE_UDP_LAST_PORT: int = 33534
 
@@ -285,3 +290,6 @@ SLOWLORIS_PORTS: tuple[int, ...] = (80, 443, 8000, 8080, 8443, 8888)
 # pencerenin neden şart olduğu: rules/exfiltration.detect_exfiltration.
 EXFILTRATION_TIME_WINDOW_SECONDS: int = 300
 EXFILTRATION_THRESHOLD = 50 * 1024 * 1024
+# Yedekleme, bulut eşitlemesi ve video yükleme bu portlardan gider: 2 dakikada 60 MB'lık bir HTTPS
+# yüklemesi CRITICAL sayılıyordu. Yalnız hacim varsa bulgu MEDIUM'dur, silinmez: saldırgan da 443'ü seçer.
+EXFILTRATION_USUAL_PORTS: tuple[int, ...] = (22, 443)

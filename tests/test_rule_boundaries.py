@@ -109,7 +109,7 @@ ATTACKS = [
     ),
     Attack(
         "SEC-EXFIL-001", config.EXFILTRATION_THRESHOLD // MB, config.EXFILTRATION_TIME_WINDOW_SECONDS,
-        lambda g, _i: _packet(_attacker(g), "93.184.216.34", 50000, 443, tcp_flags="A", length=MB),
+        lambda g, _i: _packet(_attacker(g), "93.184.216.34", 50000, 4444, tcp_flags="A", length=MB),
         _attacker, lambda _g: "93.184.216.34", "total_megabytes",
     ),
     Attack(

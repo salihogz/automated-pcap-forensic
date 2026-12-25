@@ -79,6 +79,17 @@ _CALL_MAX_BYTES_PER_SECOND = 1_000_000
 _CALL = " Karşı taraftan da benzer hacimde veri geldi; görüntülü görüşme olabilir."
 
 
+# Olağan portun yanına birkaç paketlik başka trafik karışması kararı değiştirmesin.
+_MAX_UNUSUAL_SHARE = 0.1
+_USUAL = " Aktarım yedekleme ve bulut eşitlemesinin de kullandığı bir porttan yapıldı; hacimden başka iz yok."
+
+
+def _is_usual_upload(window: list[PacketInfo], total_bytes: int) -> bool:
+    """Aktarım, yüklü veri göndermenin olağan olduğu portlardan mı yapıldı?"""
+    unusual = sum(packet.length for packet in window if packet.dst_port not in config.EXFILTRATION_USUAL_PORTS)
+    return unusual <= total_bytes * _MAX_UNUSUAL_SHARE
+
+
 def _collect_started(ctx: DetectionContext) -> set[ConnectionKey]:
     """Başlangıcı kayıtta görülen bağlantılar."""
     capture_start = min((flow.first_seen for flow in ctx.flows), default=0.0)
@@ -208,16 +219,19 @@ def detect_exfiltration(ctx: DetectionContext) -> list[ThreatFinding]:
             first_seen = window_pkts[0].epoch_time
             last_seen = window_pkts[-1].epoch_time
             mb_size = total_bytes / (1024 * 1024)
+            is_usual = not served and _is_usual_upload(window_pkts, total_bytes)
             is_call = not served and _is_call(window_pkts, total_bytes, inbound.get((src_ip, dst_ip)))
 
             finding = ThreatFinding(
                 rule_id="SEC-EXFIL-001",
                 title="Yüksek Hacimli Veri Sızdırma (Data Exfiltration) Tespiti",
-                severity=ThreatSeverity.LOW if is_call else severity,
+                severity=(
+                    ThreatSeverity.LOW if is_call else ThreatSeverity.MEDIUM if is_usual else severity
+                ),
                 description=(
                     f"{src_ip} iç IP adresinden {dst_ip} dış IP adresine {time_window} "
                     f"saniye içinde {mb_size:.2f} MB boyutunda şüpheli veri aktarımı tespiti yapıldı."
-                    + note + (_CALL if is_call else "")
+                    + note + (_CALL if is_call else _USUAL if is_usual else "")
                 ),
                 evidence={
                     "total_bytes": total_bytes,

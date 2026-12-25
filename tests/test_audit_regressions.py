@@ -7,6 +7,7 @@ Her saldırı testinin yanında, aynı kuralı susması gereken meşru trafik de
 import random
 import string
 import zlib
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -180,7 +181,9 @@ def test_passive_ftp_is_not_a_scan_but_open_ports_do_not_hide_one():
 def test_traceroute_is_not_a_scan_but_other_udp_ports_are():
     def probes(first):
         return [_udp(i * 0.1, CLIENT, 40000, OUTSIDE, first + i) for i in range(40)]
-    assert not _found(probes(config.TRACEROUTE_UDP_FIRST_PORT), "SEC-PORT-SCAN-001")
+    traceroute = probes(config.TRACEROUTE_UDP_FIRST_PORT)
+    assert not _found([*traceroute, _icmp(0.05, "192.168.1.1", CLIENT, 11)], "SEC-PORT-SCAN-001")
+    assert _severities(traceroute, "SEC-PORT-SCAN-001") == [ThreatSeverity.LOW]
     assert _found(probes(1000), "SEC-PORT-SCAN-001")
 
 
@@ -190,9 +193,10 @@ def test_udp_scan_from_a_service_port_needs_refused_sequential_ports():
     unreachable = [_icmp(i * 0.1 + 0.01, SERVER, OUTSIDE, 3) for i in range(30)]
     assert _found(scan + unreachable, "SEC-PORT-SCAN-001")
     # Ret yoksa bunlar yakalanmamış sorguların yanıtları olabilir; portlar rastgeleyse geç kalmış yanıtlardır.
-    assert not _found(scan, "SEC-PORT-SCAN-001")
+    assert _severities(scan, "SEC-PORT-SCAN-001") == [ThreatSeverity.LOW]
     late = [_udp(i * 0.1, OUTSIDE, 53, SERVER, 33000 + i * 977) for i in range(30)]
-    assert not _found(late + unreachable, "SEC-PORT-SCAN-001")
+    assert not _found(late, "SEC-PORT-SCAN-001")
+    assert not _found([replace(p, dns_is_response=True) for p in late] + unreachable, "SEC-PORT-SCAN-001")
     # Saatler içinde bütün aralık dolsa da aynı anda gelen portlar dağınıktır.
     crowded = [_udp(i * 2.5, OUTSIDE, 53, SERVER, 33000 + i * 977 % 1000) for i in range(1000)]
     refused = [_icmp(i * 2.5 + 0.01, SERVER, OUTSIDE, 3) for i in range(1000)]

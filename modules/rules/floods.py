@@ -8,7 +8,7 @@ from collections.abc import Iterator
 
 import config
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
-from modules.rules.connections import connection_key, is_initial_syn
+from modules.rules.connections import ConnectionKey, connection_key, is_initial_syn
 from modules.rules.context import DetectionContext
 from modules.rules.windows import slide_count_windows
 
@@ -76,6 +76,37 @@ def _drop_ping_fragments(packets: list[PacketInfo]) -> list[PacketInfo]:
     return messages if explained else packets
 
 
+def _explained_connections(ctx: DetectionContext) -> set[ConnectionKey]:
+    """SYN'i selden başka bir nedeni olabilecek bağlantılar.
+
+    Yük dengeleyici sunucuyu SYN, SYN-ACK, RST ile yoklar; 9 saniyede 600 yoklama HIGH sayılıyordu.
+    Yalnız istemci yönü yakalanmış kalabalık bir web sunucusunda ise yanıt hiç görünmez. İkisini de
+    saldırgan taklit edebilir (gerçek adresli bir selde de çekirdek SYN-ACK'e RST döner); bu yüzden
+    yalnız önem düşer. Yanıtsız ya da yalnız ACK'le sürdürülen bağlantı burada yoktur.
+    """
+    speakers = {packet.src_ip for packet in ctx.packets if packet.transport_protocol == "TCP"}
+    explained = {
+        flow.key for flow in ctx.flows
+        if flow.protocol == "TCP" and flow.established and not flow.received_packets and flow.sent_packets >= 3
+        and flow.dst_ip not in speakers
+    }
+    answered: dict[ConnectionKey, str | None] = {}  # SYN-ACK alan istemci
+    for packet in ctx.packets:
+        if packet.transport_protocol != "TCP" or not (flags := packet.tcp_flags):
+            continue
+        if "S" in flags and "A" in flags:
+            answered[connection_key(packet)] = packet.dst_ip
+        elif "R" in flags and answered.get(key := connection_key(packet)) == packet.src_ip:
+            explained.add(key)
+    return explained
+
+
+_EXPLAINED = (
+    " Bağlantıların çoğu yanıtlanıp hemen kapatılmış ya da sunucunun yanıtları kayda hiç girmemiş; yük "
+    "dengeleyicinin sağlık denetimi ve tek yönlü yakalanmış yoğun trafik de böyle görünür."
+)
+
+
 def detect_syn_flood(ctx: DetectionContext) -> list[ThreatFinding]:
     """Tek bir hedef servise yönelen hacimsel SYN yoğunluğunu tespit eder.
 
@@ -83,6 +114,9 @@ def detect_syn_flood(ctx: DetectionContext) -> list[ThreatFinding]:
     yanıtsız SYN'leri sayar; ayakta kalıp SYN-ACK veren sunucuya yapılan flood ikisinde de
     görünmez. İstemcinin sürdürdüğü bağlantılar (`served_connections`) sayılmaz: yoğun ama
     sağlıklı bir web sunucusu flood altında görünüyordu.
+
+    Açıklanabilen bağlantılar düşülünce eşiğin altında kalan yoğunluk LOW'dur
+    (bkz. `_explained_connections`).
 
     HEDEFE göre gruplanır: flood'da kaynak IP'ler çoğu zaman sahtedir, kaynağa göre gruplamak
     saldırıyı binlerce tek paketlik kovaya bölerdi.
@@ -94,6 +128,7 @@ def detect_syn_flood(ctx: DetectionContext) -> list[ThreatFinding]:
     threshold = config.SYN_FLOOD_PACKET_THRESHOLD
 
     reported: set[str] = set()
+    explained: set[ConnectionKey] | None = None
     # (dst_ip, dst_port) -> saf SYN paketleri
     target_buckets: dict[tuple[str, int], list[PacketInfo]] = defaultdict(list)
 
@@ -132,15 +167,21 @@ def detect_syn_flood(ctx: DetectionContext) -> list[ThreatFinding]:
             source = next(iter(sources)) if len(sources) == 1 else "VARIOUS"
 
             reported.add(dst_ip)
+            is_explained = False
+            if count < threshold * config.SYN_FLOOD_EXPLAINED_FACTOR:
+                if explained is None:
+                    explained = _explained_connections(ctx)
+                # Bağlantı başına tek SYN düşülür: aynı bağlantıyı yineleyen sel açıklanmış sayılmaz.
+                is_explained = count - len({connection_key(p) for p in window_pkts} & explained) < threshold
             findings.append(
                 ThreatFinding(
                     rule_id="SEC-SYN-FLOOD-001",
                     title="TCP SYN Flood Saldırısı Tespiti",
-                    severity=ThreatSeverity.HIGH,
+                    severity=ThreatSeverity.LOW if is_explained else ThreatSeverity.HIGH,
                     description=(
                         f"{where} {time_window} saniye içinde "
                         f"{count} adet TCP SYN paketi gönderildi "
-                        f"({len(sources)} farklı kaynak IP)."
+                        f"({len(sources)} farklı kaynak IP)." + (_EXPLAINED if is_explained else "")
                     ),
                     evidence={
                         "packet_count": count,
