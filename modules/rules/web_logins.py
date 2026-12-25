@@ -8,6 +8,7 @@ from typing import Final
 from urllib.parse import unquote
 
 import config
+from modules.app_layer.evidence_masking import mask_path
 from modules.app_layer.http import HttpMessage
 from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
@@ -124,7 +125,7 @@ def detect_web_logins(ctx: DetectionContext) -> list[ThreatFinding]:
                     evidence={
                         "attempt_count": len(burst),
                         "target_port": server_port,
-                        "login_path": path[:120],
+                        "login_path": mask_path(path)[:120],
                         "time_window_seconds": time_window,
                         "status_codes": status_summary(
                             exchange.response.status if exchange.response else None for exchange in burst

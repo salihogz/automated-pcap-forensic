@@ -19,6 +19,7 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).resolve().parent / ".env")
 import config
 from modules.analysis import AnalysisResult, analyze
+from modules.app_layer.evidence_masking import mask_evidence
 from modules.app_layer.http import escape_text
 from modules.exporters import EXPORTERS, ExportError, ExportPayload
 from modules.output_paths import resolve_output_dir
@@ -217,7 +218,7 @@ def _print_verbose_details(result: AnalysisResult) -> None:
     if result.packets:
         print("\n--- İLK 3 PAKET (Dataclass Örneği) ---")
         for packet in result.packets[:3]:
-            print(packet)
+            print(mask_evidence(str(packet)))
 
     if result.findings:
         print("\n--- THREAT FINDINGS ---")

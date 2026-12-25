@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from typing import Final
 
 import config
+from modules.app_layer.evidence_masking import mask_path
 from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.http_common import HttpExchange, status_summary, url_path
@@ -110,7 +111,7 @@ def detect_web_scan(ctx: DetectionContext) -> list[ThreatFinding]:
                         "status_codes": status_summary(exchange.response.status for _, _, exchange in scan),
                         "first_seen_epoch": scan[0][0],
                         "last_seen_epoch": scan[-1][0],
-                        "sampled_paths": [path[:120] for path in missing[:10]],
+                        "sampled_paths": list(dict.fromkeys(mask_path(path)[:120] for path in missing[:10])),
                     },
                     source=client_ip,
                     destination=server_ip,

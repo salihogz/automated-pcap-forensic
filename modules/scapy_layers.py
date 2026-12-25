@@ -218,12 +218,13 @@ def read_dns_answers(packet: Packet) -> tuple[tuple[str, str], ...]:
         return ()
 
     results: list[tuple[str, str]] = []
-    for i in range(dns_layer.ancount):
+    # Başlıktaki sayı değil gerçekten çözülen kayıtlar gezilir: 65.535 yanıt yazan 77 baytlık paket
+    # 0,3 sn, 1 MB'lık kayıt bir saat sürüyordu.
+    for rr in dns_layer.an or ():
         try:
-            rr = dns_layer.an[i]
             if rr.type in _DNS_A_AAAA_TYPES and isinstance(rr.rdata, str):
                 results.append((rr.rdata, query_name))
-        except (AttributeError, IndexError):
+        except AttributeError:
             continue
 
     return tuple(results)

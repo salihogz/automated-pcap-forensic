@@ -137,6 +137,10 @@ def _cut_around_attacks(text: str) -> Iterator[str]:
         yield text[:_MAX_SUSPECT_VALUE]
 
 
+def _count_hints(text: str) -> int:
+    return sum(1 for _ in _ATTACK_HINT_TEXT.finditer(text))
+
+
 def _read_suspect_headers(head: bytes, masker: Masker) -> tuple[tuple[str, str], ...]:
     """Saldırı izi taşıyan başlıklar. Çerezin yalnız izi taşıyan parçası alınır."""
     found = []
@@ -163,7 +167,12 @@ def _read_suspect_headers(head: bytes, masker: Masker) -> tuple[tuple[str, str],
             if len(part) > _MAX_SUSPECT_VALUE and b"%" in part:
                 part = unquote_to_bytes(part)
             header = decode_text(name, 64)
-            text = masker.mask(hide_session_key(header, part.strip().decode("utf-8", "backslashreplace")))
+            text = part.strip().decode("utf-8", "backslashreplace")
+            # `%7C%7Csleep` ham halde sözcük sınırı taşımaz: izin yeri ancak çözülmüş metinde bulunur.
+            if "%" in text and _count_hints(unquote(text)) > _count_hints(text):
+                text = unquote(text, errors="backslashreplace")
+            attack = _ATTACK_HINT_TEXT.search(text)
+            text = masker.mask(hide_session_key(header, text, attack.start() if attack else len(text)))
             # Maske bütün metne uygulandıktan SONRA kesilir: yarım kalan `password:` sözcüğü tanınmazdı.
             for piece in _cut_around_attacks(text):
                 found.append((header, escape_text(piece)[:_MAX_SUSPECT_VALUE]))

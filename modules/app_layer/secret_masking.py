@@ -49,7 +49,7 @@ _SUSPICIOUS = re.compile(
     r"""['"`;<$|]|--|/\*|%(?:25)*(?:2[247]|3[BC]|60|7C|2D%(?:25)*2D)|\\u00(?:2[247]|3[bc])|&(?:\#|apos|quot|lt)""",
     re.IGNORECASE,
 )
-_MASK = "***"
+MASK = "***"
 
 # Adı parola alanına benzemeyen gizli değerler: adres içindeki oturum anahtarı, tek kullanımlık
 # bağlantı, komut satırındaki parola ve ad/değer nitelikleri ayrı yazılmış XML.
@@ -67,9 +67,10 @@ _VALUE = (
 )
 
 
-def _shell(pattern: str) -> str:
-    """Komut deseni: boşluk her kodlamasıyla, `VALUE` gizlenecek değerle eşleşir."""
-    return _START + pattern.replace(" ", _SPACE).replace("VALUE", _VALUE)
+def shell_pattern(pattern: str, *, anchored: bool = True) -> str:
+    """Komut deseni: boşluk her kodlamasıyla, `VALUE` gizlenecek değerle, `QUOTE1/2` tırnakla eşleşir."""
+    pattern = pattern.replace(" ", _SPACE).replace("VALUE", _VALUE)
+    return (_START if anchored else "") + pattern.replace("QUOTE1", _QUOTE_1).replace("QUOTE2", _QUOTE_2)
 
 
 _SECRETS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
@@ -77,28 +78,40 @@ _SECRETS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     r"/(?:[\w-]{0,24}(?:reset|recover|verify|activat|confirm|invit|magic|unsubscribe)[\w-]{0,24})"
     r"/((?=[A-Za-z_-]*\d)[\w.~-]{8,})",
     # `mysql -p ad` parola SORAR, `ad` veritabanıdır; ötekilerde boşluktan sonrası paroladır.
-    _shell(r"(?:mysql\w*|mariadb)\b[^|;&]{0,120}? -pVALUE"),
-    _shell(r"(?:sshpass|useradd|usermod)\b[^|;&]{0,120}? -p *VALUE"),
-    _shell(r"redis-cli\b[^|;&]{0,120}? -a *VALUE"),
-    _shell(r"openssl\b[^|;&]{0,120}? -(?:k|pass(?:in|out)? +pass:) *VALUE"),
-    _shell(r"(?:smbclient|rpcclient|smbmap)\b[^|;&]{0,120}? -U *[^\s%|;&+]{1,64}(?:%25|%)VALUE"),
-    _shell(r"(?:curl|wget)\b[^|;&]{0,200}? (?:-u|--user)(?: |=)*" + _QUOTE + r"?[^\s:|;&%+]{1,64}" + _COLON + "VALUE"),
-    _shell(r"net1? +user +[^\s%|;&+/]{1,64} +(?!/)VALUE"),
-    _shell(r"echo +" + _QUOTE + r"?[^\s:%|;&+]{1,64}" + _COLON + "VALUE" + _PIPE + r"chpasswd\b"),
-    _shell(r"echo +VALUE" + _PIPE + r"passwd\b"),
-    _shell(r"identified +(?:with +\S{1,64}? +)?by +VALUE"),
+    shell_pattern(r"(?:mysql\w*|mariadb)\b[^|;&]{0,120}? -pVALUE"),
+    shell_pattern(r"(?:sshpass|useradd|usermod)\b[^|;&]{0,120}? -p *VALUE"),
+    shell_pattern(r"redis-cli\b[^|;&]{0,120}? -a *VALUE"),
+    shell_pattern(r"openssl\b[^|;&]{0,120}? -(?:k|pass(?:in|out)? +pass:) *VALUE"),
+    shell_pattern(r"(?:smbclient|rpcclient|smbmap)\b[^|;&]{0,120}? -U *[^\s%|;&+]{1,64}(?:%25|%)VALUE"),
+    shell_pattern(
+        r"(?:curl|wget)\b[^|;&]{0,200}? (?:-u|--user)(?: |=)*" + _QUOTE + r"?[^\s:|;&%+]{1,64}" + _COLON + "VALUE"
+    ),
+    shell_pattern(r"net1? +user +[^\s%|;&+/]{1,64} +(?!/)VALUE"),
+    shell_pattern(r"echo +" + _QUOTE + r"?[^\s:%|;&+]{1,64}" + _COLON + "VALUE" + _PIPE + r"chpasswd\b"),
+    shell_pattern(r"echo +VALUE" + _PIPE + r"passwd\b"),
+    shell_pattern(r"identified +(?:with +\S{1,64}? +)?by +VALUE"),
     # `Bearer` düz yazıda da geçen bir sözcüktür; anahtar ise en az bu kadar uzundur.
-    _shell(r"bearer +([\w.~/%=+-]{8,})"),
-    _shell(r"authorization['\"]?(?: |:|%(?:25)*3A)+(?:basic|token|digest) +([\w.~/%=+-]{4,})"),
+    shell_pattern(r"bearer +([\w.~/%=+-]{8,})"),
+    shell_pattern(r"authorization['\"]?(?: |:|%(?:25)*3A)+(?:basic|token|digest) +([\w.~/%=+-]{4,})"),
     r"""name=["'][^"'<>]{0,64}?""" + _KEY + r"""[^"'<>]{0,64}["'][^<>]{0,64}?value=["']([^"'<>]+)""",
 ))
 _SECRET_HINTS = ("sess", "reset", "recover", "verify", "activat", "confirm", "invit", "magic", "unsubscribe",
                  " -", "+-", "20-", "value=", "bearer", "authorization", "identified", "echo", "net")
 # Adı oturum anahtarı söyleyen başlık ya da çerez: baştaki anahtar silinir, ardındaki saldırı izi kalır.
 _SECRET_HEADER = re.compile(r"key|token|auth|secret|sess|sid", re.IGNORECASE)
-_LEADING_SECRET = re.compile(r"\s*([\w.~+/=-]{6,})")
+_MIN_SECRET = 6
+# Express çerezi `s%3A<anahtar>.<imza>` yazar: ayraç ve base64 karakterleri kodlanmış olabilir.
+_LEADING_SECRET = re.compile(r"\s*(?:[\w.~+/=:|-]|%(?:25)*(?:3[ADF]|2[BCF]|7C)){6,}", re.IGNORECASE)
+_RANDOM_VALUE = re.compile(r"\s*(?=[a-z\d_~+/=-]{0,64}\d)(?=[a-z\d_~+/=-]{0,64}[a-z])[a-z\d_~+/=-]{12,}", re.IGNORECASE)
+_BREAKOUT_BEFORE = re.compile(r"\w?[^\w]*\Z")
+# Adres, sürüm ya da dil taşıyan başlıklar; baştaki değer analistin baktığı kanıttır.
+_PLAIN_HEADERS = frozenset({
+    "referer", "origin", "host", "user-agent", "accept", "accept-language", "accept-encoding", "content-type",
+    "content-disposition", "content-encoding", "forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip",
+    "client-ip", "x-client-ip", "true-client-ip", "via", "from",
+})
 
-SQL_ATTACK, JNDI_ATTACK = "SQL", "JNDI"
+SQL_ATTACK, JNDI_ATTACK, COMMAND_ATTACK = "SQL", "JNDI", "CMD"
 # Yalnız gizlenecek değerde aranır. Parolada tırnak, `$` ve `;` olağandır; bunlar tek başına iz
 # sayılmaz, insanın parola seçmeyeceği bir sorgu ya da ifade yapısı aranır.
 _MASKED_ATTACKS = (
@@ -107,6 +120,12 @@ _MASKED_ATTACKS = (
         r"""|['")\d]\s*+union\s+(?:all\s+)?select\b|\b(?:sleep|benchmark|extractvalue|updatexml)\s*+\(\s*+[\w'"]"""
         r"""|\bwaitfor\s+delay\b|['")]\s*+;\s*+(?:drop|insert|delete|update|exec(?:ute)?|declare)\s""", re.IGNORECASE)),
     (JNDI_ATTACK, re.compile(r"\$\{\s*+jndi\s*+:|\$\{[^{}]{0,64}\$\{[^{}]{0,64}:", re.IGNORECASE)),
+    # `ip=1;x --password=1;cat /etc/passwd`: değer `&`e kadar gizlendiği için komut da kayboluyordu.
+    # Komut adı yetmez, ardından yol, seçenek ya da adres aranır; parola böyle görünmez.
+    (COMMAND_ATTACK, re.compile(
+        r"(?:[;|`\n]|&&|\$\()\s*+(?:/(?:usr/)?(?:local/)?s?bin/)?+(?:(?:cat|head|tail|tac|ls|nc|ncat|(?:ba|da|z|k)?sh"
+        r"|wget|curl|python[23]?|perl|php|ruby|powershell|ping|chmod|rm|busybox|certutil)\s++(?:-\w|/\w|\.\./|https?:)"
+        r"|(?:whoami|ifconfig|ipconfig)\s*+(?:\Z|[;|&)`]))", re.IGNORECASE)),
 )
 # `UN/**/ION` ve `/*!50000SELECT*/` boşluk yerine yorum koyar. Sürümlü yorumun içi çalışan koddur;
 # yalnız işaretleri silinir. Kapanmayan yorum da sona dek eşleşir, yoksa arama karesel sürer.
@@ -170,7 +189,9 @@ class Masker:
         if _SUSPICIOUS.search(value) is not None:
             self.suspicious = True
             self.attacks |= _name_attacks(value)
-        return _MASK
+        elif "%0" in value or "\n" in value:  # satır sonu da kabukta komut ayracıdır
+            self.attacks |= _name_attacks(value)
+        return MASK
 
     def _hide_group(self, match: re.Match[str]) -> str:
         # Desenin birden çok seçeneği olabilir; değer, eşleşen tek gruptur.
@@ -220,13 +241,24 @@ def mask_secrets(text: str) -> str:
     return Masker().mask(text)
 
 
-def hide_session_key(name: str, text: str) -> str:
-    """`X-Api-Key: <anahtar>' UNION ...` değerinde baştaki anahtarı siler, saldırıyı bırakır."""
+def hide_session_key(name: str, text: str, attack_start: int) -> str:
+    """`X-Api-Key: <anahtar>' UNION ...` değerinde baştaki anahtarı siler, saldırıyı bırakır.
+
+    Çerezde ada bakılmaz: her uygulama oturum çerezine başka ad verir (`oturum=`, `PHPSESSID=`).
+    `attack_start` ilk saldırı izinin yeridir. Anahtar ondan önce biter; yoksa `a=1+union+select`
+    bütünüyle anahtar sanılır ve saldırı kurallardan saklanırdı.
+    """
+    start = 0
     if name == "cookie":
-        name, separator, value = text.partition("=")
-        prefix = name + separator
-    else:
-        prefix, value = "", text
-    if not _SECRET_HEADER.search(name) or (match := _LEADING_SECRET.match(value)) is None:
+        start = text.find("=") + 1
+    elif name in _PLAIN_HEADERS or (_SECRET_HEADER.search(name) is None and _RANDOM_VALUE.match(text) is None):
+        return text  # tanınmayan başlıkta yalnız anahtara benzeyen değer silinir; sürüm numarası kanıttır
+    if (match := _LEADING_SECRET.match(text, start)) is None:
         return text
-    return f"{prefix}{_MASK}{value[match.end():]}"
+    end = match.end()
+    if attack_start < end:
+        # İzin önündeki sorgudan çıkış (`1' union`, `1+union`) saldırının parçasıdır.
+        end = _BREAKOUT_BEFORE.search(text, start, attack_start).start()
+        if end - start < _MIN_SECRET:
+            return text
+    return f"{text[:start]}{MASK}{text[end:]}"

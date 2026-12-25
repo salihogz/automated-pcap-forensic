@@ -4,6 +4,7 @@ import logging
 import re
 from typing import Final
 
+from modules.app_layer.secret_masking import COMMAND_ATTACK
 from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.web_requests import (
@@ -15,6 +16,7 @@ from modules.rules.web_requests import (
     hit_evidence,
     is_prose,
     make_hit,
+    make_masked_hit,
 )
 
 logger = logging.getLogger(__name__)
@@ -120,7 +122,7 @@ def _inspect(request: WebRequest) -> WebHit | None:
             if not _is_weak(value, match):
                 return make_hit(request, value, match.start(), technique)
             weak = weak or make_hit(request, value, match.start(), technique, weak=True)
-    return weak
+    return make_masked_hit(request, COMMAND_ATTACK) or weak
 
 
 def _severity(strong: list[WebHit]) -> ThreatSeverity:

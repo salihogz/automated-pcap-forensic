@@ -27,6 +27,7 @@ _SERVICE_NAMES: Final[dict[int, str]] = {
     21: "FTP", 2121: "FTP", 22: "SSH", 23: "Telnet", 110: "POP3", 139: "SMB", 143: "IMAP", 445: "SMB", 1433: "MSSQL",
     2222: "SSH", 3306: "MySQL", 3389: "RDP", 5900: "VNC", 22222: "SSH",
 }
+_SMB_PORTS: Final = frozenset({139, 445})
 # 22 en çok bu iki porta taşınır.
 _SSH_PORTS: Final = frozenset({22, 2222, 22222})
 
@@ -101,6 +102,10 @@ def _collect_refusals(packets: list[PacketInfo]) -> dict[_Service, list[_Attempt
         if packet.epoch_time <= 0:
             continue
         if isinstance(app, SmbMessage):
+            # İstemci de "reddedildi" biçiminde mesaj yollayabilir; böyle 25 paket kuralı düşürüp SSH kaba
+            # kuvvetini saklıyordu. Reddi yalnız sunucu verir.
+            if packet.src_port not in _SMB_PORTS:
+                continue
             count = sum(command.refuses_login for command in app.commands)
         elif isinstance(app, ImapRefusal):
             asked = logins.get((packet.dst_ip, packet.dst_port, packet.src_ip), ())
@@ -134,6 +139,7 @@ def _find_repeated_passwords(ctx: DetectionContext, reported: set[_Service]) -> 
             continue
         src_ip, dst_ip, dst_port = service
         action = "reddedilen {} parola denemesi yaptı" if service in refusals else "{} kez parola gönderdi"
+        name = _SERVICE_NAMES.get(dst_port, "oturum")
         tries.sort(key=lambda attempt: attempt.epoch_time)
         for left, right in slide_count_windows(tries, window, config.LOGIN_BURST_CONNECTION_THRESHOLD):
             attempts = tries[left:right]
@@ -142,7 +148,7 @@ def _find_repeated_passwords(ctx: DetectionContext, reported: set[_Service]) -> 
                 title="Yoğun Oturum Açma Denemesi Tespiti",
                 severity=ThreatSeverity.MEDIUM,
                 description=(
-                    f"{src_ip}, {dst_ip} adresindeki {_SERVICE_NAMES[dst_port]} servisine (port {dst_port}) {window} "
+                    f"{src_ip}, {dst_ip} adresindeki {name} servisine (port {dst_port}) {window} "
                     f"saniye içinde {action.format(len(attempts))}."
                 ),
                 evidence={
@@ -218,6 +224,7 @@ def _find_distributed_refusals(ctx: DetectionContext) -> list[ThreatFinding]:
             servers[dst_ip, dst_port] += attempts
     findings = []
     for (dst_ip, dst_port), attempts in servers.items():
+        name = _SERVICE_NAMES.get(dst_port, "oturum")
         attempts.sort(key=lambda attempt: attempt.epoch_time)
         for left, right, sources in slide_distinct_windows(
             attempts, window, config.LOGIN_SPRAY_SOURCE_THRESHOLD, lambda attempt: attempt.src_ip
@@ -228,7 +235,7 @@ def _find_distributed_refusals(ctx: DetectionContext) -> list[ThreatFinding]:
                 title="Dağıtık Oturum Açma Denemesi Tespiti",
                 severity=ThreatSeverity.MEDIUM,
                 description=(
-                    f"{dst_ip} adresindeki {_SERVICE_NAMES[dst_port]} servisi (port {dst_port}) {window} saniye içinde "
+                    f"{dst_ip} adresindeki {name} servisi (port {dst_port}) {window} saniye içinde "
                     f"{len(sources)} farklı kaynaktan gelen {len(found)} parola denemesini reddetti. Birçok adrese "
                     "bölünmüş bir parola denemesi olabilir."
                 ),

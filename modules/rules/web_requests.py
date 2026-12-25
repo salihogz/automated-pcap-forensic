@@ -14,8 +14,8 @@ from typing import Any, Final
 from urllib.parse import unquote
 
 import config
+from modules.app_layer.evidence_masking import mask_evidence, mask_path
 from modules.app_layer.http import HttpMessage, escape_text
-from modules.app_layer.secret_masking import mask_secrets
 from modules.rules.http_common import HttpExchange
 
 PATH: Final[str] = "yol"
@@ -185,18 +185,24 @@ def is_prose(text: str, position: int) -> bool:
     return len(text[:position].split()) >= config.WEB_PROSE_WORD_COUNT
 
 
+def _sample_path(request: WebRequest) -> str:
+    """Örnekte gösterilen yol; maske kesmeden ÖNCE uygulanır, yarım kalan anahtar tanınmazdı."""
+    return mask_path(mask_evidence((request.message.target or "").partition("?")[0]))[:_MAX_SAMPLE_PATH]
+
+
 def make_hit(
     request: WebRequest, value: RequestValue, position: int, technique: str, *, weak: bool = False
 ) -> WebHit:
     """Bulunan izin çevresinden kısa, güvenle gösterilebilir bir örnek alır."""
     # Çözme parolayı ve denetim karakterlerini açığa çıkarabilir; örnek yeniden maskelenir ve
     # kaçışlanır. Maske BÜTÜN metne uygulanır: örnek komutun ortasından başlarsa parola tanınmaz.
-    text = mask_secrets(value.text)
+    mask = (lambda text: mask_path(mask_evidence(text))) if value.location == PATH else mask_evidence
+    text = mask(value.text)
     if text != value.text:
-        position = min(position, len(mask_secrets(value.text[:position])))
+        position = min(position, len(mask(value.text[:position])))
     start = max(0, position - _EXCERPT_BEFORE)
     excerpt = escape_text(text[start:start + _EXCERPT_LENGTH])[:_EXCERPT_LENGTH]
-    path = (request.message.target or "").partition("?")[0][:_MAX_SAMPLE_PATH]
+    path = _sample_path(request)
     return WebHit(request, technique, f"{request.message.method} {path} [{value.location}] {excerpt}", weak)
 
 
@@ -204,7 +210,7 @@ def make_masked_hit(request: WebRequest, attack: str) -> WebHit | None:
     """Rapora yazılmayan bir değerde (parola alanı) görülen saldırı; değer gösterilmez."""
     if attack not in request.message.masked_attacks:
         return None
-    path = (request.message.target or "").partition("?")[0][:_MAX_SAMPLE_PATH]
+    path = _sample_path(request)
     return WebHit(request, "Parola alanında (değer gizlendi)", f"{request.message.method} {path} [{_MASKED}] ***")
 
 
