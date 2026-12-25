@@ -141,9 +141,26 @@ python main.py --format all
 | `-v`, `--verbose` | Enable DEBUG-level logging |
 | `--no-intel` | Never contact threat-intel providers, even if keys are configured |
 | `--intel-limit N` | Query at most N public IPs. Default: 100 |
+| `--config FILE.toml` | Change detection thresholds for this run (see [Custom thresholds](#custom-thresholds)) |
 | `--format` | Output formats to produce: `html`, `json`, `csv`, `pdf`, or `all`. Multiple values allowed. Default: `html` |
 
 All outputs are written to `reports/<clean|malicious>/`. The subfolder is derived from the capture's parent directory name (`samples/malicious/x.pcapng` → `reports/malicious/`); anything else falls back to `clean/`. File names carry the first 8 digits of the capture's SHA-256 (`dump_3fa91c02_report.html`), so two captures with the same name never overwrite each other; re-analysing the same capture replaces its own files.
+
+### Custom thresholds
+
+Every threshold a report lists can be changed without touching the code:
+
+```toml
+# office.toml
+PORT_SCAN_PORT_THRESHOLD = 30
+LATERAL_PORTS = [445, 3389]
+```
+
+```bash
+python main.py -f capture.pcapng --config office.toml
+```
+
+The names are the ones in `config/`. An unknown name, a wrong type or an impossible value stops the run instead of being ignored, so a typo cannot leave a rule on its default. Every output marks the changed values, because the same capture can give a different result with them.
 
 The exit code is 1 if an output could not be produced or a detection rule crashed. In the latter case the reports are still written and name the rule that did not run.
 
@@ -185,7 +202,7 @@ A capture cut off mid-write (Ctrl+C, full disk) or corrupted halfway is still ev
 
 ### The demo capture
 
-`samples/malicious/demo_capture.pcapng` is committed to the repository so the tool can be run immediately after cloning. It is **synthetic**: every address is from RFC 5737 (TEST-NET) or RFC 1918, so none of it can belong to a real host. It deliberately triggers 9 of the 12 rules (the others need a SYN flood, a 50 MB transfer or a provider verdict), and also contains ordinary DNS/NTP response traffic as a regression guard against the port-scan false positive.
+`samples/malicious/demo_capture.pcapng` is committed to the repository so the tool can be run immediately after cloning. It is **synthetic**: every address is from RFC 5737 (TEST-NET) or RFC 1918, so none of it can belong to a real host. It deliberately triggers 9 of the 60 rules (scans, floods and DNS), and also contains ordinary DNS/NTP response traffic as a regression guard against the port-scan false positive.
 
 Regenerate it (deterministic — same bytes every run) with:
 
@@ -201,8 +218,8 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 
 - PCAP / PCAPNG parsing
 - Streaming packet parsing (`RawPcapReader`, never `rdpcap`), with ordinary TCP/UDP headers read directly and Scapy reserved for the rest — but see [the memory limitation](#memory-on-very-large-captures)
-- General traffic statistics
-- Protocol statistics
+- Traffic and protocol statistics, the largest connections, and the server names seen in TLS with their JA4 client fingerprint
+- Detection thresholds adjustable from a file, changed values marked in every output
 - Rule-based threat detection (60 rules, see below)
 - Threat Intelligence enrichment
     - VirusTotal
@@ -258,7 +275,7 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 | `SEC-WEB-TOOL-001` | A client that names itself as an attack tool (sqlmap, Nikto, Hydra...) — MEDIUM; scanners such as Nmap LOW |
 | `SEC-EXE-DOWNLOAD-001` | A program downloaded over plain HTTP — MEDIUM or LOW, INFO from known update services |
 | `SEC-FILE-MISMATCH-001` | A program disguised as another file type — HIGH or MEDIUM |
-| `SEC-CLEARTEXT-CRED-001` | A password sent over plain HTTP — MEDIUM, LOW when only a header or an unclear field shows it. The password itself is never stored |
+| `SEC-CLEARTEXT-CRED-001` | A password sent over plain HTTP, FTP, POP3, IMAP, SMTP or Telnet — MEDIUM, LOW when only a header or an unclear field shows it. The password itself is never stored |
 | `SEC-NXDOMAIN-001` | Many different domains that do not exist, as malware looking for its controller asks — LOW or MEDIUM |
 | `SEC-DNS-REBIND-001` | A name that moves from a public to an internal address — MEDIUM |
 | `SEC-DNS-SPOOF-001` | Contradicting answers to one DNS query: HIGH when they repeatedly point inside the network, LOW or INFO when both are public (providers do this). Transaction ID guessing — HIGH |
@@ -299,7 +316,7 @@ All thresholds and time windows are defined in the `config/` package, which is t
 Automated-PCAP-Forensic/
 ├── modules/                 # analysis, parser, statistics, threat_detector, threat_intel, models, fast_headers, fast_dns
 │   │                        # risk, integrity, intel_consensus, intel_findings, presentation, charts, reporter
-│   ├── app_layer/           # HTTP, TLS, ARP, DHCP, LLMNR/NBNS readers (metadata only, secrets masked)
+│   ├── app_layer/           # HTTP, TLS, ARP, DHCP, mail, SMB, Kerberos... readers (metadata only, secrets masked)
 │   ├── rules/               # detection rules by family + shared helpers (RULES list)
 │   └── exporters/           # JSON / CSV / PDF export formats (shared ExportPayload)
 ├── templates/               # report.html.j2 (Jinja2 view layer)
@@ -369,7 +386,7 @@ Every capability the project set out to build is implemented, tested and running
 
 ### Remaining
 
-- **Additional detection rules** — open-ended by nature; a rule set is never "finished". The 60 shipped rules are a baseline, and the architecture (a threshold pair in `config.py` + a `detect_*` function listed in `modules/rules/__init__.py`) lets a new rule land without touching the existing ones.
+- **Additional detection rules** — open-ended by nature; a rule set is never "finished". The 60 shipped rules are a baseline, and the architecture (a threshold pair in `config/` + a `detect_*` function listed in `modules/rules/__init__.py`) lets a new rule land without touching the existing ones.
 - **Chunked processing for very large captures** — deliberately deferred, because getting the window overlap or deduplication wrong produces *silent false negatives*, the worst failure mode a forensic tool can have. See [Known Limitation](#memory-on-very-large-captures); analysis is never refused, only warned about.
 
 ---
@@ -475,7 +492,7 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
 
   Known misses: Impacket `smbexec` (its service call does not travel over SMB), encrypted SMB3, web attacks over HTTPS, and attack text after the first 1,024 bytes of a request body.
 - **What those 13 rules confuse or miss.** A busy mail server (60 servers in 4 minutes) triggers the spam rule, and a monitoring host that pings 40 machines triggers the ping rule. Management and backup servers look like lateral movement, and backups look like slow exfiltration; the findings say so. The normal captures contain no inbound connection from the internet to a private address, so the false alarm rate of the two exposed-service rules is unknown. Networks that use public addresses internally are not covered by those two. Slowloris over HTTPS or from many sources, reflection from fewer than 10 servers, P2P botnets on TCP or one fixed port, and ICMP tunnels with constant-size replies are missed.
-- **An independent audit found 35 defects in the 60-rule version**: missed attacks, false alarms and two reporting failures. 33 are fixed and covered by `tests/test_audit_regressions.py`. Not changed: SNMP packets are still read slowly (3-6 ms each), and a scan that lasts for an hour still gives one JSON/CSV finding per minute (the HTML and PDF reports merge them). The audit also lists attacks that remain out of reach: beacons with random timing, over UDP or inside one connection; tunnels split over many domains or kept slow; short or dictionary-based DGA names; a forged virtual-router MAC address; cleartext FTP, POP3 and Telnet passwords.
+- **An independent audit found 35 defects in the 60-rule version**: missed attacks, false alarms and two reporting failures. 33 are fixed and covered by `tests/test_audit_regressions.py`. Not changed: a scan that lasts for an hour still gives one JSON/CSV finding per minute (the HTML and PDF reports merge them, and the risk score counts it once). The audit also lists attacks that remain out of reach: beacons with random timing, over UDP or inside one connection; tunnels split over many domains or kept slow; short or dictionary-based DGA names; a forged virtual-router MAC address.
 - **A second independent audit found 25 more defects**, all fixed and covered by `tests/test_audit2_*.py`: attacks split over TCP segments or IP fragments, sent out of order or hidden behind exemptions, false alarms on office and Windows domain traffic, and passwords leaking into evidence. What it left out of reach:
   - *Copied packets* (mirror ports) are removed by comparing IP headers. Copies taken on both sides of a NAT device differ and are still counted twice. IPv6 packets carry no ID, so identical packets really sent within 5 ms of each other can be taken for copies.
   - *Password guessing over SMB and IMAP* is counted by refused logins. It is invisible when the login is encrypted (IMAPS, Kerberos inside SMB) or the capture holds only the client's side. POP3 is still counted by connections.
@@ -483,6 +500,10 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
   - *DNS spoofing* with an outside address looks like a CDN giving two answers and stays silent or LOW. Tunnel data hidden in valid-looking reverse names (`in-addr.arpa`, `ip6.arpa`) is not recognised.
   - *Reflectors* that send only small non-DNS replies can still be reported as port scanners.
   - *Fragments that contradict each other* are never guessed at. They are not analysed, and the report says so.
+- **Cleartext logins are recognised step by step.** An SMTP login sent in one packet with its password, an FTP command typed one byte at a time and a Telnet prompt split over two packets are not reported.
+- **Slowloris can be made to look idle.** An attacker who first completes a request and then holds half of the next one, or who sends one byte at a time without the PSH flag, is reported as LOW instead of MEDIUM.
+- **Web attack signatures are fixed patterns.** Template injection in a header, Smarty templates and some encoded Struts payloads do not match. In the other direction, `java.lang.Runtime` quoted in a harmless JSON body is reported as an attack.
+- **JA4 is information only.** No rule uses it: the same fingerprint is shared by every program built on the same TLS library.
 - **Password masking has limits.** Values are masked by field name, header or command option. A secret with no such marker still reaches the evidence: XML-RPC positional parameters, prose ("the password is ..."), SQL `VALUES (...)`, a `code=` in a `Referer`, a token inside a URL path. Command injection and path traversal typed into a *password field* are not reported (SQL injection and Log4Shell are, without the value).
 - **UDP flood detection relies on missing replies.** One-way streams (IP cameras, log collectors) and captures that see only one direction can look the same, hence MEDIUM (LOW for the recognisable ones); a flood whose target answers every source is not reported.
 - **Regular connections are not proof of malware.** `SEC-BEACON-001` also matches updaters and analytics; only those listed in `BEACON_KNOWN_SERVICES` drop to INFO. It misses malware that randomises its timing, keeps one connection open, uses UDP or DNS, or connects fewer than 10 times during the capture.
@@ -543,13 +564,13 @@ These 22 rules found nothing in the labelled captures, because no capture contai
 
 Parsing streams the file (`RawPcapReader`, never `rdpcap`), but the resulting `PacketInfo` objects are all held in memory, because the detection rules need to see the whole capture.
 
-Measured on a 300k-packet capture with realistic IP diversity: roughly **310 bytes per packet** held after parsing, peaking at ~500 bytes during detection. So roughly:
+Measured on two real captures of 440k packets: roughly **420 bytes per packet**, detection included (the process itself starts at about 100 MB). So roughly:
 
 | Capture | Approx. memory |
 | --- | --- |
-| 300k packets | ~90 MB |
-| 1M packets | ~310 MB |
-| 10M packets | ~3.1 GB |
+| 300k packets | ~130 MB |
+| 1M packets | ~420 MB |
+| 10M packets | ~4.2 GB |
 
 Memory scales with *packet count*, not file size — a capture of small packets holds far more packets per MB. The spread is wide enough that a single number would mislead: a 1.3 GB capture of 5.7 KB packets measured **269 MB** peak RSS with all four output formats (0.21× the file size, 7 seconds), while the same 1.3 GB made of minimum-size 64-byte packets would need roughly 5× the file size. Captures above 500 MB therefore log a warning giving that *range*, not one figure. The analysis is **not** refused, since refusing to process a large piece of evidence would be unacceptable in a forensic tool.
 
