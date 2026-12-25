@@ -200,6 +200,13 @@ def test_evidence_labels_are_unique():
     assert len(group_recurring_findings(mixed)) == 2
 
 
+def test_timeline_chart_survives_a_timestamp_outside_the_calendar():
+    """Bozuk zaman damgalı tek paket HTML ve PDF raporunun tamamını düşürüyordu."""
+    image, table = ChartBuilder().timeline_chart({1000.0: 5, 1636401600000.0: 1, 1e300: 1})
+    assert image and [row.value for row in table] == ["5", "1", "1"]
+    assert table[1].label == "1636401600000"
+
+
 def test_timeline_chart_shows_silence_and_stays_bounded():
     width, bins = ChartBuilder._resample_timeline([(1000.0, 5), (1001.0, 1), (1010.0, 7)])
     assert (width, len(bins)) == (1, 11)

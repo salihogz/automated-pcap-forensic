@@ -68,6 +68,17 @@ class ChartSection:
     val_header: str
 
 
+def _time_label(epoch: float, time_format: str) -> str:
+    """Zaman çizelgesi etiketi. Takvime sığmayan değer ham yazılır.
+
+    Bozuk zaman damgalı (yıl 53827) tek bir paket, HTML ve PDF raporunun tamamını düşürüyordu.
+    """
+    try:
+        return datetime.fromtimestamp(epoch, tz=UTC).strftime(time_format)
+    except (ValueError, OverflowError, OSError):
+        return f"{epoch:.15g}"
+
+
 class ChartBuilder:
     """İstatistik verilerinden base64 kodlu PNG grafikler ve detay tabloları inşa eder.
 
@@ -376,14 +387,10 @@ class ChartBuilder:
         # Bir günü aşan capture'da yalnızca saat yazmak iki farklı günü aynı gösterir.
         multi_day = items[-1][0] - items[0][0] >= 86400
         time_format = "%d.%m %H:%M:%S" if multi_day else "%H:%M:%S"
-        formatted_labels = [
-            datetime.fromtimestamp(ts, tz=UTC).strftime(time_format) for ts, _ in items
-        ]
+        formatted_labels = [_time_label(ts, time_format) for ts, _ in items]
         bin_width, bins = self._resample_timeline(items)
         values = [count for _, count in bins]
-        bin_labels = [
-            datetime.fromtimestamp(ts, tz=UTC).strftime(time_format) for ts, _ in bins
-        ]
+        bin_labels = [_time_label(ts, time_format) for ts, _ in bins]
 
         fig, ax = plt.subplots(figsize=self._FIGSIZE, dpi=self._DPI)
         ax.plot(range(len(values)), values, color="#dc2626", linewidth=1.5)
