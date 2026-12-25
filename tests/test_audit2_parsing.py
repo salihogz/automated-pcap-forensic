@@ -11,12 +11,29 @@ import struct
 import tracemalloc
 
 import pytest
-from scapy.all import IP, TCP, UDP, Dot1Q, Ether, IPv6, IPv6ExtHdrFragment, Raw, fragment, fragment6, wrpcap
+from scapy.all import (
+    ASN1_OID,
+    DNS,
+    DNSRR,
+    IP,
+    TCP,
+    UDP,
+    Dot1Q,
+    Ether,
+    IPv6,
+    IPv6ExtHdrFragment,
+    Raw,
+    fragment,
+    fragment6,
+    wrpcap,
+)
+from scapy.layers.snmp import SNMP, SNMPnext, SNMPvarbind
 
 from modules.app_layer.http import MAX_BODY, HttpMessage, read_http
 from modules.app_layer.message_streams import MAX_BUFFER
 from modules.app_layer.reader import AppReader
 from modules.app_layer.segments import has_valid_checksum
+from modules.app_layer.snmp import SnmpMessage
 from modules.ip_fragments import FragmentAssembler
 from modules.parser import PCAPParser
 from modules.threat_detector import ThreatDetector
@@ -473,6 +490,43 @@ def test_first_copy_is_kept_when_neither_checksum_is_valid(tmp_path):
         _segment(half, ATTACK[half:], bad=True),
     ])
     assert _targets(packets) == [read_http(ATTACK).target] and len(notes) == 1
+
+
+def test_joined_snmp_is_not_dissected_again(tmp_path, monkeypatch):
+    """161. porta giden parçalı çöp selinde her datagram Scapy'de iki kez çözülüyor, süre ikiye katlanıyordu."""
+    dissected = []
+    dissect = PCAPParser._dissect
+    monkeypatch.setattr(PCAPParser, "_dissect", staticmethod(lambda *a: dissected.append(a) or dissect(*a)))
+    datagram = UDP(sport=40000, dport=161) / Raw(b"\x0b" * 100)
+    parts = [ETHER / part for part in fragment(IP(src=CLIENT, dst=SERVER, id=9) / datagram, 48)]
+    _parse(tmp_path, parts)
+    assert len(dissected) == len(parts) == 3
+
+
+@pytest.mark.parametrize("version", [4, 6])
+def test_fragmented_snmp_and_mdns_are_read_from_the_whole(tmp_path, version):
+    """Kısayol SNMP içeriğini kaybetmemeli; mDNS'in DNS alanları ise yalnız bütünden okunur."""
+    snmp = SNMP(community="public", PDU=SNMPnext(varbindlist=[SNMPvarbind(oid=ASN1_OID("1.3.6.1.2.1"))] * 8))
+    mdns = DNS(id=7, qr=1, aa=1, an=[DNSRR(rrname=f"yazici{i}.local", rdata="192.168.1.9") for i in range(8)])
+    parts = []
+    for number, (port, message) in enumerate(((161, snmp), (5353, mdns)), 1):
+        datagram = UDP(sport=port, dport=port) / Raw(bytes(message))
+        if version == 4:
+            parts += fragment(IP(src=CLIENT, dst=SERVER, id=number) / datagram, 16)
+        else:
+            parts += fragment6(IPv6(src="fd00::1", dst="fd00::2") / IPv6ExtHdrFragment(id=number) / datagram, 72)
+    packets, _ = _parse(tmp_path, [ETHER / part for part in parts])
+    assert [(p.app.operation, p.app.is_default_community) for p in packets if isinstance(p.app, SnmpMessage)] == [
+        ("GETNEXT", True)
+    ]
+    assert [len(p.dns_answers) for p in packets if p.dns_answers] == [8]
+
+
+def test_fragmented_tcp_on_the_snmp_port_is_still_tcp(tmp_path):
+    """SNMP kısayolu yalnız UDP içindir: 161. porttaki bölünmüş web isteği okunmalı."""
+    request = IP(src=CLIENT, dst=SERVER, id=3) / TCP(sport=40000, dport=161, flags="PA", seq=1) / ATTACK
+    packets, _ = _parse(tmp_path, [ETHER / part for part in fragment(request, 40)])
+    assert _targets(packets) == [read_http(ATTACK).target]
 
 
 def test_fragments_that_do_not_fit_are_rejected():

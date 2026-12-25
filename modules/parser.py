@@ -50,6 +50,7 @@ from modules.models import PacketInfo, build_packet
 logger = logging.getLogger(__name__)
 
 _LINKTYPE_ETHERNET = 1
+_ETHERNET_HEADER = 14
 
 # BSD ve macOS loopback'inde IPv6'nın aile numarası işletim sistemine göre değişir; Scapy
 # yalnız çalıştığı sisteminkini tanır. Tanınmayınca kaydın tamamı "OTHER" olup TEMİZ çıkıyordu.
@@ -563,6 +564,16 @@ class PCAPParser:
         metadata = SimpleNamespace(wirelen=len(frame))
         try:
             fields = headers.read(frame)
+            if fields is None and (first.transport_protocol, first.application_protocol) == ("UDP", "SNMP"):
+                # Portlar ilk parçada okundu, gerisini `read_udp` veriyor. Scapy bütünü ASN.1 olarak bir
+                # daha çözseydi 161. porta giden çöp selinde ayrıştırma süresi ikiye katlanırdı. Öbür
+                # portlara genişletilemez: 5353'te DNS alanları ancak bütünden okunur.
+                payload = frame[_ETHERNET_HEADER + (40 if first.is_ipv6 else 20) + 8 :]
+                app = self._read_app(
+                    apps, "UDP", first.src_ip, first.src_port, first.dst_ip, first.dst_port, 0, payload
+                )
+                parsed[position] = replace(first, app=app)
+                return
             if fields is not None:
                 whole = self._from_headers(fields, frame, metadata, first.epoch_time, first.id, apps)
             else:
