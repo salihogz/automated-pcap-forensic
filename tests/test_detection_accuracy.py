@@ -275,7 +275,7 @@ def test_malicious_ip_reaches_risk_level(verdicts, expected):
         assert findings[0].timestamp == T0 + 2
         assert findings[0].evidence["contacted_by"] == [CLIENT]
         assert findings[0].evidence["packet_count"] == 2
-        assert set(findings[0].evidence) <= set(presentation._EVIDENCE_LABELS)
+        assert set(findings[0].evidence) <= set(presentation.EVIDENCE_LABELS)
 
 
 def test_every_rule_evidence_key_has_a_report_label():
@@ -291,7 +291,7 @@ def test_every_rule_evidence_key_has_a_report_label():
     packets += [_packet(i, dst="8.8.8.8", length=1024 * 1024, tcp_flags="A") for i in range(60)]
     findings = ThreatDetector().detect(packets)
     assert len({f.rule_id for f in findings}) == 11
-    missing = {key for f in findings for key in f.evidence} - set(presentation._EVIDENCE_LABELS)
+    missing = {key for f in findings for key in f.evidence} - set(presentation.EVIDENCE_LABELS)
     assert missing == set()
 
 
