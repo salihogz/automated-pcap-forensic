@@ -143,20 +143,11 @@ def _collect_egress(
 
 
 def detect_exfiltration(ctx: DetectionContext) -> list[ThreatFinding]:
-    """Zaman penceresi içinde aşırı dışa veri aktarımı (Data Exfiltration) durumlarını tespit eder.
+    """Zaman penceresi içinde aşırı dışa veri aktarımını (Data Exfiltration) tespit eder.
 
-    NOT: Önceki sürüm zaman penceresi kullanmıyordu; tüm capture boyunca
-    biriken toplam byte doğrudan eşikle karşılaştırılıyordu. Bu, saatlerce
-    süren bir capture'da tamamen sıradan bir indirme/video akışının bile
-    (örn. birkaç saatte 60 MB'lık bir işletim sistemi güncellemesi) 10
-    saniyede aynı hacmi bir C2'ye sızdıran bir saldırıyla AYNI CRITICAL
-    skoru üretmesine yol açıyordu — hacim hiçbir zaman hıza/zamana göre
-    değerlendirilmiyordu. Diğer kayan-pencere kurallarıyla (ICMP flood,
-    failed-TCP, DNS tunneling) aynı `slide_count_windows` mekanizması
-    `weight_fn=lambda p: p.length` ile yeniden kullanılarak artık hacim,
-    sabit bir `config.EXFILTRATION_TIME_WINDOW_SECONDS` penceresi
-    İÇİNDE ölçülür; bu "kısa sürede yüksek hacim" olan gerçek sızdırma
-    davranışını "yavaş ve sürekli" sıradan trafikten ayırır.
+    Hacim sabit bir `config.EXFILTRATION_TIME_WINDOW_SECONDS` penceresi İÇİNDE ölçülür. Kaydın
+    toplamına bakılsaydı birkaç saate yayılan 60 MB'lık bir güncelleme, aynı veriyi 10 saniyede
+    sızdıran saldırıyla aynı CRITICAL sonucunu alırdı.
     """
     logger.info("Exfiltration kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []

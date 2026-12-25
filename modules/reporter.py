@@ -1,34 +1,9 @@
-"""HTML rapor üretim modülü — PCAP Forensic Analysis Tool.
+"""
+HTML rapor üretimi: analiz sonuçlarını tek dosyalık, çevrimdışı açılan bir rapora çevirir.
 
-Sorumluluk
-----------
-Bu modül; Statistics, Threat Detector (ve Threat Intel) çıktısını
-tek dosyalık, tamamen offline çalışan profesyonel bir HTML rapora
-dönüştürür. Görünüm (Jinja2 template) ile üretim mantığı (bu dosya)
-kesin olarak birbirinden ayrılmıştır.
-
-Mimari
-------
-    GeneralStatistics ─┐
-    Sequence[ThreatFinding] ─┼─> Reporter.generate() ─> report.html
-    dict[str, list[NormalizedIOCResult]] ─┤
-    ReportMetadata ─┘
-                    │
-                    ├─ ChartBuilder       (matplotlib -> base64 PNG & TableRow)
-                    └─ compute_risk_summary  (severity ağırlıklı skor)
-
-Neden bu ayrım (Single Responsibility + testability):
-    - ChartBuilder: yalnızca "veri -> görsel ve tablo" dönüşümünden sorumludur,
-      Jinja2'den veya dosya sisteminden habersizdir -> saf birim testi.
-    - compute_risk_summary: yalnızca "bulgu listesi -> risk skoru"
-      hesaplar, yan etkisi yoktur -> saf fonksiyon, saf test.
-    - Reporter: yalnızca orkestrasyon yapar (girdi doğrulama, çağrı
-      sırası, dosya yazma) -> mock'lanabilir bağımlılıklarla test edilir.
-
-Offline gereksinimi: Üretilen grafikler harici bir .png dosyasına referans
-vermez; base64 olarak HTML içine gömülür. Böylece rapor tek dosya olarak
-taşınabilir ve internet bağlantısı olmayan bir adli inceleme
-istasyonunda da açılabilir.
+Görünüm Jinja2 şablonundadır; veriyi görsele ve tabloya `ChartBuilder`, riske
+`compute_risk_summary` çevirir. `Reporter` yalnız bunları sıraya koyar ve dosyayı yazar.
+Grafikler base64 olarak gömülür: rapor, interneti olmayan inceleme makinesinde de açılır.
 """
 
 from __future__ import annotations

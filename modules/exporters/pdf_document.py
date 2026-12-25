@@ -252,18 +252,9 @@ def _finding_row(row: dict[str, Any], styles: dict[str, ParagraphStyle]) -> list
 
 def _finding_widths(rows: list[dict[str, Any]], styles: dict[str, ParagraphStyle], width: float) -> list[float]:
     """Bulgu tablosunun sütun genişlikleri."""
-    # "Önem" ve "Kural" sütunları ÖLÇÜLEREK boyutlandırılır; kalan alan
-    # açıklamaya verilir.
-    #
-    # NEDEN SABİT ORAN YETMİYOR: bu iki sütunun içeriği bölünemez tek
-    # kelimelerdir (bir önem etiketi, bir kural kimliği). Sığmadıklarında
-    # ReportLab onları kelime ORTASINDAN kırar. Ölçüldü: sabit oranla
-    # "SEC-LONG-DOMAIN-001" PDF'te "SEC-LONG-DOMAIN-0" + "01" olarak
-    # basılıyordu -- veri kaybolmuyor ama kural kimliği aranamaz,
-    # kopyalanamaz ve okuyana yazım hatası gibi görünür hale geliyordu.
-    # Sabit oranı büyütmek de çözüm değil: her yeni kural kimliği daha
-    # uzun olabilir ve sorun sessizce geri döner. Açıklama sütunu ise
-    # doğal olarak sarılabildiği için daralmadan etkilenmez.
+    # "Önem" ve "Kural" bölünemez tek kelimelerdir; sığmayınca ReportLab onları ORTASINDAN kırar
+    # ("SEC-LONG-DOMAIN-0" + "01") ve kural kimliği aranamaz olur. Sabit oran yetmez, çünkü yeni
+    # bir kimlik daha uzun olabilir: ikisi ölçülür, kalan alan sarılabilen açıklamaya verilir.
     cell_style, bold_style = styles["cell"], styles["cell_bold"]
     # Önem etiketi hücrede <b> ile basıldığı için KALIN yüzle ölçülür.
     severity_width = measured_column_width(

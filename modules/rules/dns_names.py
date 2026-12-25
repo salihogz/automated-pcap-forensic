@@ -58,23 +58,13 @@ def shannon_entropy(text: str) -> float:
 
 
 def compute_base_domain(query_name: str) -> str:
-    """Bir DNS sorgu adından, gruplama için kullanılacak "temel alan adı"nı çıkarır.
+    """Sorgu adından, gruplama için temel alan adını çıkarır.
 
-    Naif yaklaşım sondan iki etiketi alır (`"sub.evil.com"` -> `"evil.com"`),
-    ancak çok parçalı public suffix'lere sahip alan adlarında
-    (`"sub.firma.com.tr"`, `"sub.firma.co.uk"`) bu, suffix'in kendisini
-    ("com.tr", "co.uk") temel alan adı sanar; bunun sonucunda birbiriyle
-    hiçbir ilgisi olmayan şirketlerin ".com.tr"/".co.uk" trafiği aynı
-    (src_ip, base_domain) kovasında toplanır — hem yanlış-pozitif
-    SEC-DNS-TUNNEL-001 bulgularına hem de bulgudaki `base_domain` kanıt
-    alanının anlamsız bir suffix'e (ör. gerçek saldırgan alan adı yerine
-    "com.tr") işaret etmesine yol açar.
+    Son iki etiketi almak "firma.com.tr"de "com.tr" verir: ilgisiz şirketlerin trafiği aynı kovada
+    toplanır, bulgudaki `base_domain` de saldırganın adını göstermez.
 
-    `config.DNS_TUNNEL_MULTI_LABEL_SUFFIXES` tam bir Public Suffix List
-    (PSL) değildir — offline çalışma gereksinimi nedeniyle internetten
-    PSL çekmek yerine en yaygın çok parçalı suffix'leri kapsayan küçük,
-    statik bir tablo kullanılır. Tabloda olmayan bir suffix ile
-    karşılaşılırsa eski (sondan-iki-etiket) davranışa sessizce geri döner.
+    `config.DNS_TUNNEL_MULTI_LABEL_SUFFIXES` tam bir Public Suffix List değil, çevrimdışı çalışmak
+    için tutulan küçük bir tablodur; tabloda olmayan son ekte son iki etiket kullanılır.
     """
     parts = query_name.split(".")
     if len(parts) < 2:
@@ -197,20 +187,11 @@ def collect_unique_query_domains(packets: list[PacketInfo]) -> dict[str, list[Pa
 
 
 def earliest_packet(packets: list[PacketInfo]) -> PacketInfo:
-    """Listedeki en erken paketi döndürür; BOZUK zaman damgalarını atlar.
+    """Listedeki en erken paketi döndürür; BOZUK zaman damgalarını (`epoch_time=0.0`) atlar.
 
-    Parser, okunamayan bir zaman damgasını `epoch_time=0.0` sentinel'i ile
-    işaretleyip paketi listede tutar (bkz. parser._parse_single_packet).
-    Düz bir `min(..., key=epoch_time)` bu sentinel'i her zaman "en erken"
-    seçer; sonuçta bulgunun `timestamp` alanı ve kanıttaki "İlk Görülme"
-    değeri raporda 1970-01-01 olarak görünür — capture'ın gerçek zamanıyla
-    hiç ilgisi olmayan bir tarih. statistics.py aynı sentinel'i zaman bazlı
-    hesaplardan zaten dışlıyor; bu yardımcı, aynı korumayı DNS tabanlı
-    kurallara (long-domain, DGA) taşır.
-
-    Hiç geçerli zamanlı paket yoksa elde olan en iyi veriye düşülür:
-    bulgu üretilmemesindense 0.0 zamanlı bulgu üretmek yeğdir (kanıt kaybı
-    olmaz, kural sessizce kaybolmaz).
+    Düz bir `min()` onları her zaman seçer ve bulgunun "İlk Görülme" alanına 1970-01-01 yazardı.
+    Hiç geçerli zamanlı paket yoksa yine bir paket döner: 0.0 zamanlı bulgu, kaybolan bulgudan
+    iyidir.
     """
     valid = [p for p in packets if p.epoch_time > 0]
     return min(valid or packets, key=lambda p: p.epoch_time)

@@ -1,31 +1,14 @@
 """
-modules/statistics.py
+Paketlerden genel trafik istatistikleri üretir; tehdit analizi yapmaz.
 
-Parser'dan gelen paket akışını TEK GEÇİŞTE (single-pass) işleyerek
-genel ağ trafiği istatistikleri üretir. Bu modül tehdit analizi
-yapmaz; sadece sayar, gruplar ve özetler.
+Bütün sayaçlar TEK döngüde güncellenir; milyonlarca paketi her sayaç için yeniden dolaşmak
+çok pahalı olurdu.
 
-Performans notu:
-Büyük pcap dosyalarında (milyonlarca paket) veriyi N kez dolaşmak
-kabul edilemez maliyetli olduğundan, tüm sayaçlar tek bir for
-döngüsü içinde birlikte güncellenir. Karmaşıklık O(N)'dir.
+Zaman damgası okunamayan paket `epoch_time=0.0` taşır. Toplamlara girer ama süre ve zaman
+çizelgesine girmez: tek bir bozuk paket kaydın süresini 50 yıldan uzun gösterirdi.
 
-Veri kalitesi notu:
-Parser, hatalı/okunamayan timestamp'lere sahip paketleri epoch_time=0.0
-(1 Ocak 1970) olarak işaretleyip listede tutar (bkz. parser.py,
-_parse_single_packet). epoch_time <= 0 olan paketler total_packets/
-total_bytes sayımına dahil edilir, ancak first/last time, capture_duration
-ve timeline hesaplarına dahil EDİLMEZ. Aksi halde tek bir bozuk paket,
-capture süresini 50+ yıla sıçratıp tüm zaman bazlı istatistikleri
-anlamsız hale getirir. Negatif epoch_time teorik olarak mümkün değildir
-ama <= 0 kontrolü ile aynı guard'ın altında ele alınır.
-
-Tip notu:
-Counter, yalnızca bu modül İÇİNDE hesaplama aracı olarak kullanılır.
-GeneralStatistics'e aktarılırken tüm Counter'lar dict()'e çevrilir.
-Aksi halde dataclasses.asdict() (models.py -> to_dict()), Counter'ı
-key-value çifti yerine "sayılacak eleman listesi" olarak yeniden inşa
-etmeye çalışır ve raporlama verisini sessizce bozar.
+Counter'lar sonuca `dict()` olarak aktarılır: `dataclasses.asdict()` bir Counter'ı "sayılacak
+elemanlar" sanıp yeniden kurar ve veriyi sessizce bozar.
 """
 
 from __future__ import annotations
@@ -93,15 +76,8 @@ def build_general_statistics(packets: Iterable[PacketInfo]) -> GeneralStatistics
                 last_time = packet.epoch_time
 
         # --- Dağılımlar ---
-        # Birleşik dağılım, her paketi TAM OLARAK BİR KEZ sayar (toplamı
-        # total_packets'e eşittir) ve paketi bilinen EN ÜST katmanın adıyla
-        # etiketler. Zincire `network_protocol` de dahildir: o olmadan, taşıma
-        # katmanı bulunmayan paketler "UNKNOWN" kovasına düşüyordu. Bunun en
-        # görünür kurbanı ARP'tı -- parser ARP'ı ağ katmanında DOĞRU tespit
-        # ettiği halde, birleşik dağılımda (yani rapordaki protokol
-        # grafiğinde) "UNKNOWN" olarak görünüyordu. ARP gerçek bir LAN
-        # capture'ında en yaygın protokollerden biridir; aynı şey tanınmayan
-        # taşıma protokolleri (GRE, ESP, AH ...) için de geçerliydi.
+        # Birleşik dağılım her paketi BİR KEZ, bilinen en üst katmanın adıyla sayar. Zincirde ağ
+        # katmanı da vardır; yoksa ARP ve tanınmayan taşıma protokolleri (GRE, ESP) "UNKNOWN" olurdu.
         protocol_counter[
             packet.application_protocol
             or packet.transport_protocol

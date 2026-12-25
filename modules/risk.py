@@ -32,14 +32,8 @@ _SEVERITY_WEIGHT: Final[dict[ThreatSeverity, int]] = {
 # 0 -> TEMİZ, 4 -> DÜŞÜK, 5 -> ORTA, 14 -> ORTA, 15 -> YÜKSEK, 29 -> YÜKSEK,
 # 30 -> KRİTİK.
 #
-# DÜŞÜK eşiği 4 DEĞİL 1'dir. Daha önce 4'tü ve bu, adli bir araçta kabul
-# edilemez bir yanlış sonuç üretiyordu: 1, 2 veya 3 puanlık skorlar (yani
-# 1-3 adet LOW bulgu) hiçbir eşiği karşılamadığı için "TEMİZ" kovasına
-# düşüyordu. Rapor, bulgu tablosunda gerçek bulgular listelerken en üstte
-# "Risk Seviyesi: TEMİZ" yazıyordu. Bir DFIR raporunda hatanın bu yönü
-# (var olan bulguyu yok saymak) en tehlikeli olanıdır. 1'e çekmek, yukarıda
-# sabitlenmiş sınırların hiçbirini değiştirmez -- 4 hâlâ DÜŞÜK, 5 hâlâ ORTA --
-# yalnızca 1-3 aralığındaki boşluğu kapatır.
+# DÜŞÜK eşiği 1'dir: daha yüksek olsa 1-3 LOW bulgulu rapor, bulguları listelerken en üstte
+# "Risk Seviyesi: TEMİZ" yazardı.
 _RISK_THRESHOLDS: Final[tuple[tuple[int, str, str], ...]] = (
     (0, "TEMİZ", "clean"),
     (1, "DÜŞÜK", "low"),
@@ -64,23 +58,10 @@ _CRITICAL_BAR_SATURATION_FACTOR: Final[int] = 4
 def _compute_risk_bar_position(risk_score: int) -> int:
     """Ham risk skorunu ilerleme çubuğunun doluluk yüzdesine çevirir.
 
-    NEDEN DÜZ `min(skor, 100)` DEĞİL: Çubuk eskiden skoru doğrudan yüzde
-    olarak kullanıyordu ve bu, çubuğun RİSK SEVİYESİ ETİKETİYLE ÇELİŞMESİNE
-    yol açıyordu. Tek bir CRITICAL bulgu 30 puan eder; rapor "Risk Seviyesi:
-    KRİTİK" yazarken hemen altındaki çubuk %30 dolu -- yani gözle "düşük
-    risk" -- görünüyordu. Ters uçta ise 20 HIGH (300 puan) ile 100 CRITICAL
-    (3000 puan) çubukta ayırt edilemiyordu, ikisi de %100'e kırpılıyordu.
-    Çubuk, adı "yüzde" olan ama hiçbir tanımlı büyüklüğü ölçmeyen bir
-    göstergeydi.
-
-    Bunun yerine çubuk artık SEVİYE BANDINI gösterir: TEMİZ dışındaki dört
-    bandın (DÜŞÜK/ORTA/YÜKSEK/KRİTİK) her biri çubuğun %25'ini kaplar, band
-    içinde skorla orantılı olarak ilerlenir. Böylece KRİTİK daima >= %75
-    dolu görünür ve çubuk ile etiket asla çelişmez. KRİTİK bandı sınırsız
-    olduğu için eşiğin `_CRITICAL_BAR_SATURATION_FACTOR` katında doyar.
-
-    Ham `risk_score` bu dönüşümden ETKİLENMEZ; raporda olduğu gibi, sayı
-    olarak gösterilmeye devam eder (kanıt kaybı olmaz).
+    Çubuk skoru değil SEVİYE BANDINI gösterir: TEMİZ dışındaki dört bandın her biri %25 kaplar,
+    band içinde skorla ilerlenir. `min(skor, 100)` etiketle çelişirdi: tek bir CRITICAL (30 puan)
+    "KRİTİK" yazarken çubuğu %30 gösterirdi. KRİTİK bandı sınırsız olduğu için eşiğin
+    `_CRITICAL_BAR_SATURATION_FACTOR` katında doyar. Raporda ham `risk_score` ayrıca yazar.
     """
     if risk_score <= 0:
         return 0
@@ -193,20 +174,10 @@ def _compute_score(findings: Sequence[ThreatFinding]) -> int:
 def compute_risk_summary(findings: Sequence[ThreatFinding]) -> RiskSummary:
     """Ağırlıklı risk skorunu ve severity dağılımını hesaplar.
 
-    AYNI OLAY SKORA BİR KEZ GİRER (bkz. `event_key`). Pencereli kurallar süren
-    bir saldırıda her pencere için ayrı bulgu üretir; hepsi toplanınca skor
-    saldırının ağırlığını değil SÜRESİNİ ölçüyordu: tek kaynaktan gelen, saatler
-    süren bir RDP denemesi 78 MEDIUM bulguyla 390 puan ederken tek pencerelik
+    AYNI OLAY SKORA BİR KEZ GİRER (bkz. `event_key`). Pencereli kurallar süren bir saldırıda her
+    pencere için ayrı bulgu üretir; hepsi toplanınca skor saldırının ağırlığını değil SÜRESİNİ
+    ölçüyordu: saatler süren bir RDP denemesi 78 MEDIUM bulguyla 390 puan ederken tek pencerelik
     bir CRITICAL veri sızdırma 30 puandı. Bulgu sayıları ham kalır.
-
-    Karmaşıklık: O(M) zaman, O(1) ek alan (M = bulgu sayısı; severity
-    anahtar sayısı sabittir). Neden bu yaklaşım doğru: bulgu sayısı
-    (tipik olarak < 10^3), analiz edilen paket sayısından (10^5-10^6)
-    çok küçüktür; doğrusal tek geçiş hem optimal hem de en basit çözümdür
-    (KISS). Ağırlıklı toplam, sadece bulgu *sayısını* değil önem
-    derecesini de yansıtan, sezgisel ve genişletilebilir bir skorlama
-    sağlar (yeni bir severity seviyesi eklemek yalnızca _SEVERITY_WEIGHT
-    sözlüğüne bir satır eklemeyi gerektirir; OCP'ye uygundur).
     """
     severity_counts: dict[str, int] = {s.value: 0 for s in ThreatSeverity}
     for finding in findings:

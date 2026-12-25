@@ -49,22 +49,12 @@ OTX_MAX_CATEGORY_COUNT = 20
 # --------------------------------------------------------------------
 # "Zararlı" hükmü için sağlayıcı eşikleri
 # --------------------------------------------------------------------
-# Bu eşikler daha önce yoktu; her sağlayıcı için ölçüt "sıfırdan büyük"tü.
-# Sonuç, gerçek bir capture üzerinde ölçüldü ve savunulamazdı: GitHub Pages
-# (185.199.111.153) ve sıradan bir AWS adresi, raporda "ZARARLI -- yanıt veren
-# 3 sağlayıcının tamamı zararlı dedi" damgası alıyordu. Ham veriye bakınca
-# VirusTotal'de ~94 motordan YALNIZCA 1-2'sinin işaretlediği, AbuseIPDB
-# skorunun 20/100 olduğu görülüyordu.
+# "Sıfırdan büyük" ölçütü yetmez: gerçek bir kayıtta GitHub Pages ve sıradan bir AWS adresi,
+# ~94 motordan 1-2'si işaretlediği için "sağlayıcıların tamamı zararlı dedi" damgası almıştı.
+# Tek bir zayıf işareti hüküm saymak, yanıt alınamamasını temiz saymak kadar yanıltıcıdır.
 #
-# Adli bir raporda bu, projenin baştan beri kaçındığı hatanın AYNADAKİ
-# görüntüsüdür: "yanıt verememeyi temiz saymak" ne kadar zararlıysa,
-# tek bir düşük kaliteli motorun işaretini "zararlı" ilan etmek de o kadar
-# zararlıdır -- analistin güvenini yanlış yöne yıkar ve gerçek bulguları
-# gürültüye boğar.
-#
-# HAM SKOR HER ZAMAN KORUNUR: eşiğin altında kalan bir sinyal raporda yine
-# görünür (ör. "temiz (ham skor: 2)"), yalnızca "zararlı" HÜKMÜ verilmez.
-# Karar analistindir; araç kanıtı gizlemez, sadece abartmaz.
+# HAM SKOR HER ZAMAN KORUNUR: eşiğin altındaki işaret raporda görünür (ör. "temiz (ham
+# skor: 2)"), yalnız "zararlı" HÜKMÜ verilmez.
 
 # VirusTotal: kaç antivirüs motorunun "malicious" dediği. 1-2 motor, özellikle
 # CDN ve paylaşımlı barındırma adreslerinde rutin yanlış pozitiftir.

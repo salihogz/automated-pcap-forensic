@@ -73,15 +73,8 @@ class ThreatDetector:
         self.failed_rules = []
         self.top_connections = []
 
-        # Jeneratör/iteratör tipindeki girdiler listeye alınır: kurallar paket
-        # listesini birden çok kez dolaşır, tek seferlik bir iteratör ilk
-        # kuraldan sonra tükenmiş olurdu.
-        #
-        # Girdi ZATEN bir liste ise kopyalanmaz. `list(...)` içeriği değil
-        # yalnızca işaretçileri kopyalar, ama bu bile paket başına 8 bayttır:
-        # main.py'nin verdiği 10 milyon paketlik listede sırf bu kopya 80 MB
-        # eder ve o sırada iki liste birden bellekte durur. PacketInfo frozen
-        # olduğundan paylaşılan liste üzerinde çalışmak güvenlidir.
+        # Kurallar paketleri birden çok kez dolaşır; tek seferlik iteratör ilk kuraldan sonra
+        # tükenirdi. Zaten liste olan girdi kopyalanmaz: 10 milyon pakette yalnız işaretçiler 80 MB.
         packet_list = packets if isinstance(packets, list) else list(packets)
         if not packet_list:
             logger.info("Tehdit tespiti için paket bulunamadı (boş liste).")

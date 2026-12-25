@@ -1,21 +1,11 @@
 """
-Threat Intelligence - IOC Enrichment Modülü.
+IP adreslerini VirusTotal, AbuseIPDB ve AlienVault OTX'e sorar, yanıtları ortak modele
+(`NormalizedIOCResult`) çevirir.
 
-Bu modül bir IP adresini birden fazla açık kaynak Threat Intelligence
-sağlayıcısına (VirusTotal, AbuseIPDB, AlienVault OTX) sorgular,
-her sağlayıcının kendine özgü yanıt şemasını ortak bir veri modeline
-(``NormalizedIOCResult``) dönüştürür ve sonuçları liste halinde döndürür.
+Skor ve IP başına uzlaşı burada HESAPLANMAZ (bkz. intel_consensus.py, risk.py).
 
-Kapsam SADECE enrichment ile sınırlıdır:
-
-    IP -> Provider sorguları -> Normalize edilmiş IOC sonuçları
-
-Skorlama, severity ve IP başına uzlaşı (consensus) hesabı bu modülde
-YAPILMAZ; bilinçli olarak intel_consensus.py ve risk.py'ye bırakılmıştır (SRP).
-
-API anahtarları yalnızca .env dosyasından okunur ve hiçbir koşulda
-loglanmaz. Tüm HTTP istekleri ``verify=True`` ile SSL doğrulamalı
-yapılır; SSL doğrulamasının kapatılması bu modülde desteklenmez.
+API anahtarları yalnız .env dosyasından okunur ve hiçbir koşulda loglanmaz. Bütün istekler
+SSL doğrulamalıdır; kapatma seçeneği yoktur.
 """
 
 from __future__ import annotations
@@ -483,16 +473,9 @@ class ThreatIntelService:
             raise ValueError("ThreatIntelService en az bir provider gerektirir.")
         self._providers = providers
         self._cache: dict[str, list[NormalizedIOCResult]] = {}
-        # Anahtarı olmayan sağlayıcı için uyarı IP BAŞINA değil, sağlayıcı
-        # başına bir kez basılır. Uyarı `enrich()` içinde olduğu için her
-        # sorguda yeniden tetikleniyordu: anahtarsız çalıştırılan, 100 genel
-        # IP içeren bir capture'da üç sağlayıcı için 300 satır uyarı demekti
-        # ve gerçek uyarıları (zaman aşımı, HTTP hatası) log içinde
-        # görünmez hale getiriyordu.
-        #
-        # Küme `enrich()` gibi ThreadPoolExecutor altından çağrılır; `add`
-        # atomiktir ve olası tek yarış sonucu aynı uyarının iki kez basılması
-        # olduğundan kilit gerekmez (bkz. sınıf docstring'indeki aynı gerekçe).
+        # Anahtarsız sağlayıcı uyarısı IP başına değil sağlayıcı başına bir kez basılır; yoksa 100
+        # genel IP'li kayıtta 300 satır, zaman aşımı gibi gerçek uyarıları gizlerdi. Kilit gerekmez:
+        # olası tek yarış sonucu aynı uyarının iki kez basılmasıdır.
         self._unconfigured_warned: set[str] = set()
         self._rate_limited: set[str] = set()
 

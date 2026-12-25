@@ -37,18 +37,10 @@ FAILED_TCP_ATTEMPT_THRESHOLD: int = 20
 
 # Bir SYN'in "yanıtlanmış" sayılması için SYN-ACK'in gelmesi gereken süre.
 #
-# NEDEN SÜRE SINIRI GEREKLİ: Yanıtlar süresiz aranırsa, aynı 4'lü (kaynak IP,
-# kaynak port, hedef IP, hedef port) sonradan yeniden kullanıldığında -- çekirdek
-# ephemeral portları geri dönüşüme sokar -- ikinci bağlantının SYN-ACK'i,
-# saatler önceki YANITSIZ bir SYN'i geçmişe dönük "yanıtlanmış" gösterir ve
-# kanıt sessizce kaybolur. Tersi de olur: capture'ın başındaki başarılı bir
-# bağlantı, aynı 4'lü üzerinde çok sonra gerçekleşen gerçek bir başarısızlığı
-# gizler.
-#
-# 10 saniye, gerçek bir TCP el sıkışması için fazlasıyla cömerttir (RTT
-# milisaniye mertebesindedir; uydu bağlantılarında bile bir saniyenin
-# altındadır), ama port yeniden kullanımının pratikte gerçekleşebileceği
-# süreden kısadır.
+# Süre sınırı olmasa aynı 4'lü sonradan yeniden kullanıldığında ikinci bağlantının SYN-ACK'i,
+# saatler önceki YANITSIZ bir SYN'i yanıtlanmış gösterirdi; baştaki başarılı bir bağlantı da
+# sonraki başarısızlığı gizlerdi. 10 saniye uydu bağlantısı için bile cömerttir, ama port
+# yeniden kullanımından kısadır.
 FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS: int = 10
 
 # --------------------------------------------------------------------

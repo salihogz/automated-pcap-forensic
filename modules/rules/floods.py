@@ -79,20 +79,13 @@ def _drop_ping_fragments(packets: list[PacketInfo]) -> list[PacketInfo]:
 def detect_syn_flood(ctx: DetectionContext) -> list[ThreatFinding]:
     """Tek bir hedef servise yönelen hacimsel SYN yoğunluğunu tespit eder.
 
-    NEDEN AYRI BİR KURAL: Mevcut kuralların hiçbiri bu senaryoyu görmüyordu.
-    `detect_syn_scan` tek kaynaktan ÇOK SAYIDA FARKLI PORTA bakar; flood
-    ise TEK PORTA yığılır, dolayısıyla o kuralın eşiğini hiç zorlamaz.
-    `detect_failed_tcp_connections` ise yalnızca YANITSIZ SYN'leri sayar;
-    hedef SYN-ACK ile cevap veriyorsa (yani sunucu ayaktayken yapılan
-    sıradan bir flood) hiçbir SYN "başarısız" görünmez. İstemcinin de
-    sürdürdüğü bağlantılar (`served_connections`) ise sayılmaz: yoğun ama
-    sağlıklı bir web sunucusu flood altında görünüyordu. Sonuç, saniyede
-    yüzlerce SYN alan bir servisin raporda hiç yer almamasıydı.
+    `detect_syn_scan` çok sayıda farklı porta bakar, `detect_failed_tcp_connections` yalnız
+    yanıtsız SYN'leri sayar; ayakta kalıp SYN-ACK veren sunucuya yapılan flood ikisinde de
+    görünmez. İstemcinin sürdürdüğü bağlantılar (`served_connections`) sayılmaz: yoğun ama
+    sağlıklı bir web sunucusu flood altında görünüyordu.
 
-    HEDEFE göre gruplanır (kaynağa değil): flood'larda kaynak IP'ler
-    genellikle sahtedir (spoofed) ve her paket farklı bir kaynaktan
-    geliyormuş gibi görünür; kaynağa göre gruplamak saldırıyı binlerce
-    tek paketlik kovaya bölerek görünmez kılardı.
+    HEDEFE göre gruplanır: flood'da kaynak IP'ler çoğu zaman sahtedir, kaynağa göre gruplamak
+    saldırıyı binlerce tek paketlik kovaya bölerdi.
     """
     logger.info("SYN Flood kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []

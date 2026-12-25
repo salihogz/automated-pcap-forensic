@@ -202,19 +202,11 @@ def measured_column_width(
 ) -> float:
     """Bölünemez metinleri tek satırda taşıyacak sütun genişliğini ölçer.
 
-    ÖLÇÜM YAZI TİPİ, BASIM YAZI TİPİYLE AYNI OLMALI: hücre içeriği `<b>`
-    ile basılıyorsa normal yüzle ölçmek sütunu dar bırakır. Kalın yüz
-    %6-12 daha geniştir ve bu fark tam da bölünmeye yol açar -- ölçüldü:
-    "CRITICAL" normalde 34,00pt, kalın 38,06pt; normalle ölçülen sütunun
-    içerik alanı 36,00pt olduğu için etiket "CRITICA" + "L" diye
-    kırılıyordu. Başlık satırı da ölçüme dahildir; aksi halde yalnızca
-    kısa değerler içeren bir tabloda ("LOW") sütun, "Önem" başlığının
-    kendisinden dar kalıyor ve başlık kırılıyordu.
+    ÖLÇÜM YAZI TİPİ, BASIM YAZI TİPİYLE AYNI OLMALI: kalın yüz %6-12 daha geniştir; normal yüzle
+    ölçülen sütunda "CRITICAL", "CRITICA" + "L" diye kırılıyordu. Başlık da ölçülür, yoksa yalnız
+    kısa değerli tabloda ("LOW") başlığın kendisi kırılırdı.
 
-    `max_ratio` bir emniyet sübabıdır: beklenmedik biçimde uzun bir değer
-    (ör. bir gün 60 karakterlik bir kural kimliği) tabloyu tek sütunun
-    ezmesine yol açmasın. Sınıra dayanıldığında ReportLab yine kırar --
-    ama bu, tablonun tamamen bozulmasından iyidir.
+    `max_ratio` emniyet sübabıdır: beklenmedik uzunlukta bir değer bütün tabloyu ezmesin.
     """
     widths = [
         pdfmetrics.stringWidth(value, style.fontName, style.fontSize) for value in values

@@ -23,34 +23,19 @@ INCOMPLETE_FRAGMENT_NOTE_RATIO: float = 0.01
 # --------------------------------------------------------------------
 # Büyük capture uyarı eşiği
 # --------------------------------------------------------------------
-# Ayrıştırma akış halinde (RawPcapReader) yapılır, ancak üretilen PacketInfo
-# nesnelerinin TAMAMI bellekte tutulur; tespit kuralları capture'ın bütününe
-# bakabilmek zorunda olduğu için. Ölçüm (300 bin paket, gerçekçi IP
-# çeşitliliği): paket başına ~291 bayt, tespit sırasında zirve ~480 bayt.
+# Kayıt akış halinde okunur ama üretilen PacketInfo'ların TAMAMI bellekte tutulur, çünkü
+# kurallar kaydın bütününe bakar. Bellek paket SAYISIYLA orantılıdır, dosya boyutuyla değil:
+#   - 64 baytlık paketlerde MB başına ~16.000 paket vardır; dosyanın ~5 KATI bellek gerekir.
+#   - 1,3 GB'lık gerçek kayıtta (ortalama paket ~5,7 KB) zirve 269 MB'tı: dosyanın ~0,21 KATI.
+# Uyarı bu yüzden tek sayı değil aralık verir (bkz. parser._warn_if_large); kötümser uç tek
+# başına yazılsaydı analist dosyayı boşuna bölerdi.
 #
-# Bellek paket SAYISIYLA orantılıdır, dosya boyutuyla DEĞİL. Bu ayrım uyarının
-# nasıl yazıldığını belirler, çünkü iki uç arasındaki fark çok büyüktür:
-#
-#   - 64 baytlık minimum paketlerden oluşan bir dosyada MB başına ~16.000 paket
-#     vardır; paket başına ~300 bayt ile dosya boyutunun ~5 KATI bellek gerekir.
-#   - Ölçüm (1,3 GB'lık gerçek capture, ortalama paket ~5,7 KB): 236.843 paket,
-#     dört çıktı biçimiyle zirve 269 MB RSS -- yani dosya boyutunun ~0,21 KATI.
-#
-# Tek bir çarpanla "X MB gerekecek" demek bu yüzden yanıltıcıdır: kötümser uç,
-# büyük paketli capture'larda gerçek kullanımın 30 katından fazlasını gösterip
-# analisti dosyayı gereksiz yere bölmeye iter. Uyarı bu nedenle tek bir sayı
-# değil, "paket boyutuna göre şu aralıkta" bilgisi verir (bkz.
-# parser._warn_if_large).
-#
-# Eşik aşıldığında analiz hiçbir koşulda REDDEDİLMEZ -- meşru büyük bir delili
-# işlemeyi reddetmek adli bir araçta kabul edilemez; amaç yalnızca, süreç OOM
-# ile kesilirse analistin sebebini bilmesidir.
+# Eşik aşılınca analiz REDDEDİLMEZ; amaç, süreç bellek yetmediği için kesilirse nedeninin
+# bilinmesidir.
 LARGE_CAPTURE_WARNING_BYTES = 500 * 1024 * 1024  # 500 MB
 # Minimum boyutlu (64 bayt) paketlerden oluşan capture için üst sınır.
 LARGE_CAPTURE_WORST_CASE_MEMORY_FACTOR = 5
-# 1,3 GB'lık gerçek bir capture üzerinde ölçülen tipik oran (ortalama ~5,7 KB
-# paket). Alt sınır olarak değil, "büyük paketli capture'larda beklenen"
-# değer olarak sunulur.
+# Büyük paketli kayıtlarda beklenen oran; alt sınır değildir.
 LARGE_CAPTURE_TYPICAL_MEMORY_FACTOR = 0.21
 
 PROTOCOL_MAP = {

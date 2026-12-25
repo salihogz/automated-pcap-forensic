@@ -30,13 +30,8 @@ class ThreatIntelSummary:
 # IP başına TI uzlaşı etiketleri ve CİDDİYET SIRASI (en kaygı vericiden en
 # masuma). Sıra burada, etiketlerin ÜRETİLDİĞİ yerde tanımlıdır.
 #
-# NEDEN: PDF export'u bu etiketlere göre sıralama yapıyor ve sırayı kendi
-# içinde ayrı bir sözlükte tutuyordu. İki liste elle senkron tutulmak
-# zorundaydı ve uyuşmazlık SESSİZDİ -- eşleşmeyen etiket `.get(label, 99)`
-# ile en alta düşüyordu. Yani yeni bir bant eklenip PDF tarafı güncellenmezse
-# (ki "ŞÜPHELİ" eklenirken tam bu risk yaşandı) o banttaki IP'ler, adli
-# tablonun analistin en az okuduğu yerine, TEMİZ satırlarının bile altına
-# sessizce inerdi. Tek tanım + bir test bu sınıfı ortadan kaldırır.
+# PDF bu sıraya göre dizer. Sıra orada ayrıca tutulsaydı yeni eklenen bir etiket sessizce en
+# alta, TEMİZ satırlarının da altına düşerdi.
 CONSENSUS_MALICIOUS: Final[str] = "ZARARLI"
 CONSENSUS_CONFLICTING: Final[str] = "ÇELİŞKİLİ"
 CONSENSUS_SUSPICIOUS: Final[str] = "ŞÜPHELİ"
@@ -59,23 +54,12 @@ CONSENSUS_SEVERITY_ORDER: Final[tuple[str, ...]] = (
 def summarize_threat_intel(
     threat_intel: dict[str, list[NormalizedIOCResult]],
 ) -> list[ThreatIntelSummary]:
-    """IP başına sağlayıcı sonuçlarını, "cevap verememe"yi "temiz" saymayan
-    bir uzlaşı (consensus) özetine dönüştürür.
+    """IP başına sağlayıcı sonuçlarını, "cevap verememe"yi "temiz" SAYMAYAN bir uzlaşıya çevirir.
 
-    NEDEN PYTHON'DA, ŞABLONDA DEĞİL: Bu mantık daha önce şablonun içinde
-    `selectattr` zincirleriyle yapılıyordu ve sessizce YANLIŞ bir sonuç
-    üretiyordu:
-
-        {% elif clean_count > 0 %} CONSENSUS: CLEAN
-
-    Üç sağlayıcıdan ikisi zaman aşımına uğrayıp yalnızca biri "temiz" dediğinde
-    bu dal çalışıyor ve rapor "0 / 3 sağlayıcı zararlı dedi — CONSENSUS: CLEAN"
-    yazıyordu. Hâlbuki uzlaşı diye bir şey yoktu: üç sağlayıcının ikisi HİÇ OY
-    KULLANAMAMIŞTI. `NormalizedIOCResult.is_malicious` üç durumludur ve `None`
-    "sağlayıcı hüküm veremedi" demektir — asla "temiz" ile karıştırılmamalıdır
-    (bkz. threat_intel.py). Bir IOC'yi yanlışlıkla temiz göstermek, adli bir
-    raporda yapılabilecek en zararlı hatadır; payda da artık toplam sağlayıcı
-    değil, YANIT VEREN sağlayıcı sayısıdır.
+    `is_malicious` üç durumludur; `None` "sağlayıcı hüküm veremedi" demektir. Üç sağlayıcıdan ikisi
+    zaman aşımına uğrayıp biri "temiz" dediğinde rapor bir kez "CONSENSUS: CLEAN" yazmıştı. Bir
+    IOC'yi yanlışlıkla temiz göstermek adli raporun en zararlı hatasıdır; payda bu yüzden bütün
+    sağlayıcılar değil, YANIT VERENLERDİR.
     """
     summaries: list[ThreatIntelSummary] = []
 

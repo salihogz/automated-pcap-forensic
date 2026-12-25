@@ -114,21 +114,11 @@ class PCAPParser:
         self._warn_if_large()
 
     def _warn_if_large(self) -> None:
-        """Çok büyük capture'larda bellek kullanımı hakkında uyarır.
+        """Çok büyük kayıtta bellek için uyarır; analizi REDDETMEZ.
 
-        Ayrıştırma akış halinde yapılır ama PacketInfo nesnelerinin tamamı
-        bellekte tutulur (tespit kuralları capture'ın bütününe bakar). Analiz
-        REDDEDİLMEZ: meşru büyük capture'ları engellemek adli bir araçta kabul
-        edilemez. Amaç yalnızca, işlem OOM ile aniden kesilirse analistin
-        sebebini bilmesi.
-
-        Uyarı tek bir sayı yerine ARALIK verir. Bellek paket sayısıyla orantılı
-        olduğundan, aynı dosya boyutu paket boyutuna göre çok farklı bellek
-        gerektirir: minimum boyutlu (64 bayt) paketlerle dosya boyutunun ~5
-        katı, büyük paketlerle ~0,21 katı. Tek bir kötümser çarpan basmak
-        (önceki davranış) 1,3 GB'lık gerçek bir capture için "6513 MB
-        gerekebilir" diyordu; gerçekte 269 MB kullanıldı. Bu 24 kat sapma,
-        analisti gereksiz yere dosyayı bölmeye yönlendirir.
+        Tek sayı değil ARALIK verir: aynı dosya boyutu, paket boyutuna göre çok farklı bellek ister
+        (bkz. `config.LARGE_CAPTURE_WARNING_BYTES`). Tek kötümser çarpan, gerçekte 269 MB isteyen
+        1,3 GB'lık bir kayıt için "6513 MB gerekebilir" demişti.
         """
         try:
             size_bytes = self.file_path.stat().st_size
@@ -417,15 +407,9 @@ class PCAPParser:
         return PacketInfo(
             id=index,
             epoch_time=epoch_time,
-            # Bellek: bu alanlar milyonlarca pakette tekrar eden, küçük bir
-            # değer kümesinden gelir (bir capture'da tipik olarak birkaç yüz
-            # farklı IP, tek haneli sayıda protokol ve bayrak kombinasyonu).
-            # Scapy her paket için AYRI bir str nesnesi ürettiğinden, intern
-            # edilmezlerse aynı metin milyonlarca kez kopyalanır: 300 bin
-            # paketlik bir ölçümde tutulan 121 MB'ın 76 MB'ı bu kopyalardı,
-            # oysa benzersiz değerlerin toplamı 3 MB idi. _intern paylaşılan
-            # tek bir nesneye işaret ettirir; PacketInfo frozen olduğu için
-            # paylaşım güvenlidir.
+            # Bu alanlar küçük bir değer kümesinden gelir ama Scapy her pakette yeni bir str üretir.
+            # 300 bin paketlik ölçümde tutulan 121 MB'ın 76 MB'ı böyle kopyalardı; _intern hepsini tek
+            # nesneye bağlar.
             src_ip=_intern(src_ip),
             dst_ip=_intern(dst_ip),
             is_ipv6=is_ipv6,

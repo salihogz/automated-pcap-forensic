@@ -18,21 +18,14 @@ logger = logging.getLogger(__name__)
 
 
 def _is_probable_response_packet(packet: PacketInfo) -> bool:
-    """Paketin, bir isteğe verilen YANIT olma olasılığının yüksek olup
-    olmadığını kestirir (servis portundan ephemeral porta giden trafik).
+    """Paket büyük olasılıkla bir isteğe verilen YANIT mı (servis portundan geçici porta)?
 
-    Port taraması, tarayıcının ephemeral kaynak portundan hedefteki
-    SERVİS portlarına doğru yapılır. Ters yön (servis portu -> ephemeral
-    port) bir taramanın değil, normal bir istemci-sunucu diyaloğunun
-    dönüş bacağıdır. `detect_port_scan` yalnızca farklı `dst_port`
-    saydığı için bu ayrım yapılmazsa, istemcinin her sorgusuna farklı
-    bir ephemeral porttan cevap veren sıradan bir DNS sunucusu
-    (53 -> 33615, 53 -> 38777, 53 -> 50922 ...) "onlarca farklı porta
-    erişim" olarak okunur ve tamamen temiz bir capture yanlışlıkla
-    HIGH severity port taraması bulgusu üretir.
+    `detect_port_scan` farklı `dst_port` sayar. Ayrım yapılmasa her sorguyu başka bir geçici
+    porta yanıtlayan sıradan bir DNS sunucusu (53 -> 33615, 53 -> 38777 ...) HIGH önemde port
+    taraması görünürdü.
 
-    Kaynak portunu 53'e sabitleyen tarama (`nmap -g 53`) da bu tahmine
-    takılır; onu `_refused_sequential_pairs` geri alır.
+    Kaynak portunu 53'e sabitleyen tarama (`nmap -g 53`) da bu tahmine takılır; onu
+    `_refused_sequential_pairs` geri alır.
     """
     src_port = packet.src_port
     dst_port = packet.dst_port

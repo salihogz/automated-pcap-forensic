@@ -31,27 +31,12 @@ def _format_evidence_record(record: dict[str, Any]) -> str:
 
 
 def _format_evidence_value(value: Any) -> Any:
-    """Kanıt değerini şablona hazır, insan tarafından okunabilir biçime getirir.
+    """Kanıt değerini insanın okuyacağı metne çevirir.
 
-    Neden gerekli: kanıt sözlüğündeki bazı değerler LİSTEDİR (`domains`,
-    `sampled_ports`, `sampled_queries`, `transport_protocols`). Şablon bunları
-    doğrudan `{{ val }}` ile bastığında Jinja, Python'un `repr()` çıktısını
-    yazıyordu; yani adli raporun "Kanıt" sütununda şuna benzer bir blok
-    görünüyordu:
-
-        [{'domain': 'j7r8af...example.com', 'length': 72, 'src_ip':
-        '10.0.0.66', 'timestamp': 1772355840.0}, {'domain': ...
-
-    Süslü parantezler, tırnaklar ve ham epoch sayıları raporu okuyan analist
-    için gürültüdür; üstelik SEC-DGA-001/SEC-LONG-DOMAIN-001 bulgularında bu
-    tek hücre yüzlerce satıra çıkıp tabloyu ezip geçiyordu. Burada listeler
-    satır satır, sözlükler "Etiket: değer" çiftleri olarak yazılır; zaman
-    damgaları da diğer kanıt alanlarıyla aynı biçime çevrilir.
-
-    Satırlar "\\n" ile birleştirilir; şablondaki `.evidence-val` sınıfı
-    `white-space: pre-line` ile bunları görsel satır sonlarına dönüştürür
-    (HTML üretmek yerine düz metin döndürmek autoescape'i bozmamak için
-    bilinçli bir tercihtir).
+    Listeler satır satır, sözlükler "Etiket: değer" olarak yazılır, zaman damgaları çevrilir.
+    Şablon değeri doğrudan bassaydı "Kanıt" sütununda Python'un `repr()` çıktısı görünürdü.
+    HTML değil düz metin döner ki şablonun otomatik kaçışlaması bozulmasın; satır sonlarını
+    `.evidence-val` sınıfı (`white-space: pre-line`) gösterir.
     """
     if isinstance(value, (list, tuple)):
         if not value:
@@ -96,19 +81,10 @@ def _format_timestamp_value(value: Any) -> str:
 
 
 def _with_hostname(ip_or_endpoint: str | None, hostname_map: dict[str, str]) -> str | None:
-    """Bir IP (veya 'IP:port' biçimindeki endpoint) değerini, DNS'te
-    görülmüş bir hostname varsa "IP (hostname)" biçiminde zenginleştirir.
+    """IP'yi (ya da 'IP:port' ucunu), DNS'te görülmüş adı varsa "IP (ad)" biçiminde yazar.
 
-    Önce değerin TAMAMI aranır, ancak sonra ':' öncesindeki parçaya bakılır.
-    Bu sıra IPv6 için zorunludur: bir IPv6 adresi (`2606:4700::1111`) baştan
-    sona iki nokta içerir, dolayısıyla yalnızca ':' öncesine bakan eski
-    davranış anahtarı `2606` sanıyor ve HİÇBİR IPv6 adresi için hostname
-    bulamıyordu -- DNS'in AAAA yanıtından hostname öğrenilmiş olsa bile.
-    Sonuç, aynı raporda IPv4 hostlarının "IP (hostname)", IPv6 hostlarının
-    ise yalnızca "IP" olarak görünmesiydi.
-
-    ':' öncesine düşülmesi, port taşıyan endpoint biçimi ('1.2.3.4:443')
-    içindir; port bilgisi görüntüde korunur.
+    Önce değerin TAMAMI aranır, sonra ':' öncesi. Sıra IPv6 için zorunludur: `2606:4700::1111`
+    adresinde yalnız ':' öncesine bakılırsa anahtar `2606` sanılır ve ad hiç bulunmaz.
     """
     if not ip_or_endpoint:
         return ip_or_endpoint
@@ -223,23 +199,13 @@ def format_risk_level(risk_level: str, details: AnalysisDetails, capture_notes: 
 
 
 def group_recurring_findings(findings: Sequence[ThreatFinding]) -> list[ThreatFinding]:
-    """Aynı olaya ait (bkz. `risk.event_key`) tekrar eden bulguları
-    rapor GÖRÜNÜMÜNDE tek satıra indirger.
+    """Aynı olaya ait (bkz. `risk.event_key`) tekrar eden bulguları GÖRÜNÜMDE tek satıra indirir.
 
-    Neden gerekli: Kayan pencere tabanlı kurallar (Port Scan ve benzerleri),
-    bir saldırı/tarama devam ettiği sürece art arda bir çok ayrı ThreatFinding
-    üretir (her biri kendi zaman penceresinin geçerli kanıtıdır). Bu, adli
-    açıdan doğrudur ama aynı satırın onlarca kez tekrarlandığı bir raporu
-    analist için okunaksız hale getirir.
+    Pencereli kurallar süren bir saldırıda her pencere için ayrı bulgu üretir; hepsi doğru
+    kanıttır ama aynı satırın onlarca kez yinelenmesi raporu okunmaz yapar.
 
-    Saf fonksiyon: girdiyi değiştirmez, `dataclasses.replace` ile SADECE
-    description/evidence alanlarını bu bulgu grubunu özetleyecek şekilde
-    zenginleştirilmiş YENİ ThreatFinding nesneleri üretir; hiçbir orijinal
-    alan icat edilmez veya silinmez (chain of custody korunur).
-
-    ÖNEMLİ: Bu fonksiyonun çıktısı SADECE raporun "Tehdit Bulguları" tablosu
-    içindir. Makine çıktıları (JSON/CSV) her pencereyi ayrı yazar; risk skoru
-    da ham listeden hesaplanır ve tekrarları kendisi ayıklar.
+    Girdi değişmez; özet için YENİ ThreatFinding nesneleri üretilir. Makine çıktıları (JSON/CSV)
+    her pencereyi ayrı yazar, risk skoru da ham listeden hesaplanır.
     """
     groups: dict[tuple[Any, ...], list[ThreatFinding]] = defaultdict(list)
     order: list[tuple[Any, ...]] = []

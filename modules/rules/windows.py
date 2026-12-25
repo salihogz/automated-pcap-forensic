@@ -12,25 +12,14 @@ def slide_count_windows(
     threshold: float,
     weight_fn: Callable[[PacketInfo], float] | None = None,
 ) -> Iterator[tuple[int, int]]:
-    """Zamana göre sıralı bir paket listesi üzerinde kayan pencere
-    taraması yapar; pencere içindeki toplam AĞIRLIK eşiği karşılarsa
-    yarı-açık `[left, right)` indeks aralığını üretir (`sorted_pkts[left:right]`).
+    """Zamana göre sıralı pakette, toplam AĞIRLIĞI eşiği karşılayan her pencere için yarı açık
+    `[left, right)` indeks aralığını üretir.
 
-    `weight_fn` her paketin pencere toplamına ne kadar katkı yapacağını
-    belirler; varsayılan `None` her paketi 1 olarak sayar (saf paket-sayım
-    taraması — ICMP flood, SYN flood, failed-TCP ve DNS tunneling bu
-    şekilde kullanır).
-    Exfiltration kuralı `weight_fn=lambda p: p.length` geçerek AYNI
-    pencereleme mekanizmasını byte-toplamı taraması için yeniden kullanır
-    (bkz. `detect_exfiltration`) — mantığı iki kez yazmamak için.
+    `weight_fn` paketin katkısıdır; varsayılan 1 (paket sayımı). Bayt toplamı için
+    `lambda p: p.length` verilir (bkz. `detect_exfiltration`).
 
-    `right` işaretçisi tüm tarama boyunca yalnızca ileri gider ve hiçbir
-    `left` adımında `left`'e sıfırlanmaz; bu yüzden toplam maliyet
-    O(N)'dir. (ICMP flood, SYN flood, failed-TCP, DNS tunneling kuralları
-    arasında paylaşılan bu döngünün eski, her-`left`-adımında-pencereyi-baştan-
-    tarayan hali, tek bir zaman penceresinde binlerce paketin biriktiği
-    yoğun trafikte O(N * pencere_boyutu)'ya -pratikte O(N^2)'ye-
-    yaklaşıyordu.)
+    `right` yalnız ileri gider, bu yüzden maliyet O(N)'dir; her `left` adımında pencereyi baştan
+    taramak yoğun trafikte O(N^2)'ye yaklaşıyordu.
     """
     weight = weight_fn or (lambda _pkt: 1)
     left = 0

@@ -19,26 +19,12 @@ _WEB_PORTS: Final[frozenset[int]] = frozenset({80, 443})
 def detect_failed_tcp_connections(ctx: DetectionContext) -> list[ThreatFinding]:
     """Yanıtlanmamış TCP bağlantı denemelerinin yoğunlaştığı pencereleri tespit eder.
 
-    "Başarısız" tanımı: gönderilmiş bir SYN'e, `config.
-    FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS` içinde karşılık gelen bir
-    SYN-ACK ulaşmaması. RST ile reddedilenler de başarısız sayılır --
-    SYN -> RST, port taramasının tipik imzasıdır.
+    "Başarısız": SYN'e `config.FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS` içinde SYN-ACK gelmemesi.
+    RST ile reddedilen de başarısızdır; SYN -> RST port taramasının tipik imzasıdır.
+    Sayılan PAKET değil BAĞLANTIDIR (bkz. `collect_failed_syns`).
 
-    Sayılan birim PAKET DEĞİL BAĞLANTIDIR: yeniden gönderilen SYN'ler tek
-    bir denemeye indirgenir (bkz. `collect_failed_syns`).
-
-    BİLİNEN KAPSAM SINIRI: hedefin YANIT VERDİĞİ hacimsel bir SYN flood bu
-    kuralın kapsamına girmez -- her SYN yanıtlandığı için hiçbiri
-    "başarısız" değildir. Bu senaryo `detect_syn_flood` tarafından,
-    kaynağa değil HEDEFE göre gruplanarak ayrıca ele alınır.
-
-    Bir SYN ile ona ait SYN-ACK zıt yönlerde aktığı için eşleştirme,
-    IP çifti kovalarından bağımsız, yön duyarsız bir bağlantı anahtarı
-    üzerinden yapılır (bkz. `connection_key`). Bu ayrımın atlanması
-    kuralın en ciddi yanlış-pozitif kaynağıydı: SYN-ACK hiçbir zaman
-    SYN'in kovasında olmadığı için her SYN yanıtsız sayılıyor ve aynı
-    hedefe 60 saniyede 20+ bağlantı açan sıradan bir istemci (tarayıcı,
-    yedekleme ajanı, API çağıran servis) MEDIUM bulgu üretiyordu.
+    Hedefin yanıt verdiği bir SYN flood burada görünmez; onu `detect_syn_flood` hedefe göre
+    gruplayarak ele alır.
     """
     logger.info("Failed TCP Connections kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []

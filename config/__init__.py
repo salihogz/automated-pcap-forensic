@@ -25,11 +25,8 @@ REPORTS_DIR = BASE_DIR / "reports"
 TEMPLATES_DIR = BASE_DIR / "templates"
 LOGS_DIR = BASE_DIR / "logs"
 
-# Tek sürüm kaynağı. Daha önce üç ayrı yerde üç FARKLI değer vardı
-# (main.py banner "1.1.0-refactored", pyproject.toml "1.2.0",
-# reporter.py "1.2.0-forensic"); rapordaki "Araç Sürümü" alanı adli bir
-# belgede yer aldığı için hangi sürümün üretildiği tek bir yerden
-# okunabilmelidir.
+# Tek sürüm kaynağı. Üç ayrı yerde üç farklı değer duruyordu; rapordaki "Araç Sürümü" adli
+# belgenin parçasıdır.
 TOOL_VERSION = "1.5.0"
 
 # ==========================

@@ -110,8 +110,8 @@ def _find_tunnel_windows(dns_pkts: list[PacketInfo], base_domain: str) -> list[t
 def detect_dns_tunneling(ctx: DetectionContext) -> list[ThreatFinding]:
     """DNS Tünelleme (DNS Tunneling) şüphesini tespit eder.
 
-    Sorgu SAYISI tek başına tünelleme kanıtı değildir. Kural eskiden yalnızca
-    buna bakıyordu ve `api.github.com`'u dakikada 30 kez soran bir istemciye
+    Sorgu SAYISI tek başına tünelleme kanıtı değildir. Yalnız
+    buna bakan kural `api.github.com`'u dakikada 30 kez soran bir istemciye
     CRITICAL veriyordu. Tünelin asıl imzası, verinin alt alan adında
     taşınmasıdır; önbelleğe takılmamak için her sorgu FARKLIDIR. Aranan:
 

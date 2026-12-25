@@ -26,25 +26,11 @@ import config
 from modules.models import GeneralStatistics
 from modules.presentation import format_bytes
 
-# GÜVENLİK: matplotlib, etiket metinlerindeki "$...$" çiftlerini varsayılan
-# olarak TeX matematik ifadesi (mathtext) sayıp ayrıştırır. Grafik etiketleri
-# capture'dan gelen -- yani SALDIRGANIN KONTROLÜNDEKİ -- hostname'leri içerir
-# (bkz. ip_hostname_map; DNS yanıtlarından türetilir). Ayrıştırılamayan bir
-# ifade ValueError fırlatır ve bu istisna ChartBuilder ile main() arasında
-# hiçbir yerde yakalanmaz: RAPOR HİÇ ÜRETİLEMEZ.
-#
-# Yani hedef ağda "a$$b.example.com" gibi bir alan adının çözümlenmesini
-# sağlayabilen bir saldırgan, kendi trafiğinin adli raporunun hiç
-# oluşturulmamasını sağlayabiliyordu -- delili yok etmeye yakın bir etki.
-# Doğrulanan payload'lar: "a$$b.com", "a$\frac{1}$b.com", "a$\nonexistentcmd$b.com".
-#
-# `text.parse_math=False` mathtext ayrıştırmasını tümüyle kapatır; "$" düz bir
-# karakter olarak basılır. Etiketleri tek tek kaçırmak yerine bunun seçilmesi
-# bilinçlidir: sonradan eklenen her grafik de kendiliğinden korunur.
-#
-# `matplotlib.use()`'un aksine bu ayarın import'lardan ÖNCE olması gerekmez --
-# rcParams render anında okunur -- bu yüzden import bloğunun altında duruyor
-# (E402: import'lar dosyanın başında kalsın).
+# GÜVENLİK: matplotlib etiketlerdeki "$...$" çiftini TeX ifadesi sayar; çözülemeyen ifade
+# ValueError fırlatır ve rapor hiç üretilemez. Etiketler kayıttaki ad çözümlemelerinden,
+# yani saldırganın denetimindeki metinden gelir: "a$$b.com" çözülmesini sağlayan biri kendi
+# trafiğinin raporunu engelleyebiliyordu. Etiketleri tek tek kaçırmak yerine ayrıştırma
+# kapatılır; sonradan eklenen grafikler de korunur.
 matplotlib.rcParams["text.parse_math"] = False
 
 
@@ -98,25 +84,13 @@ class ChartBuilder:
     def protocol_distribution_chart(
         self, distribution: dict[str, int]
     ) -> tuple[str | None, list[TableRow]]:
-        """Protokol dağılımı için yatay bar grafiği ve analist veri tablosu üretir.
+        """Protokol dağılımı için yatay bar grafiği ve veri tablosu üretir.
 
-        NEDEN PASTA DEĞİL: Gerçek trafikte protokol dağılımı neredeyse her
-        zaman tek bir protokolün ezici üstünlüğüyle gelir. Ölçülen bir
-        capture'da 233.136 TLS paketine karşılık 328 DNS ve 26 NTP paketi
-        vardı; yani oran 9000:1. Pasta grafiğinde bu, %98,4'lük tek bir
-        daire ve gözle görülemeyen -bir çizgiden ince- dilimler demekti;
-        legend "NTP (%0.0)" yazıyordu. Oysa adli analizde ilginç olan
-        genellikle ezici çoğunluk DEĞİL, tam da o uzun kuyruktur: 26 paketlik
-        beklenmedik bir protokol, 233 bin paketlik sıradan HTTPS trafiğinden
-        çok daha anlamlıdır.
+        NEDEN PASTA DEĞİL: gerçek bir kayıtta 233.136 TLS paketine karşılık 328 DNS ve 26 NTP paketi
+        vardı. Pastada bunlar görünmez, oysa adli analizde ilginç olan o uzun kuyruktur.
 
-        Yatay bar + gerektiğinde LOGARİTMİK x ekseni bu kuyruğu görünür kılar.
-        Ölçek koşulludur: en büyük/en küçük oranı
-        `_LOG_SCALE_RATIO_THRESHOLD`'un altındaysa doğrusal ölçek daha dürüst
-        ve okunaklıdır. Hangi ölçeğin kullanıldığı eksen etiketine yazılır ki
-        logaritmik bir grafik yanlışlıkla doğrusal okunmasın; ayrıca her
-        barın ucuna GERÇEK sayı ve yüzde yazılır, dolayısıyla görsel oran
-        yanıltsa bile veri tam olarak okunabilir.
+        En büyük/en küçük oranı `_LOG_SCALE_RATIO_THRESHOLD`'u aşarsa x ekseni logaritmiktir. Ölçek
+        eksen etiketine, gerçek sayı ve yüzde her barın ucuna yazılır ki grafik yanıltmasın.
         """
         if not distribution:
             return None, []
@@ -162,24 +136,11 @@ class ChartBuilder:
         transport: dict[str, int],
         application: dict[str, int],
     ) -> tuple[str | None, list[TableRow]]:
-        """Ağ / taşıma / uygulama katmanlarının her birini ayrı ayrı gösterir.
+        """Ağ, taşıma ve uygulama katmanlarının her birini ayrı gösterir.
 
-        Neden `protocol_distribution_chart`'a ek olarak gerekli: o grafik her
-        paketi TEK BİR kez, tespit edilebilen EN ÜST katmanın adıyla sayar.
-        Bu, "hangi uygulama trafiği var" sorusunu yanıtlar ama katmanları
-        birbirinin üstüne katlar: 233.136 TLS paketinin aynı zamanda 233.136
-        TCP paketi olduğu görünmez, çünkü o paketler TCP olarak hiç sayılmaz.
-        Analistin sorduğu "bu capture'da taşıma katmanında ne var" ya da
-        "kaç paketin uygulama protokolü belirlenemedi" soruları o grafikten
-        cevaplanamaz.
-
-        Üç dağılımın her biri toplam paket sayısına eşittir (eksik katmanlar
-        "UNKNOWN" altında sayılır), dolayısıyla katmanlar birbiriyle
-        karşılaştırılabilir.
-
-        Ölçek ve etiketleme `protocol_distribution_chart` ile aynı kuralları
-        izler (koşullu logaritmik eksen, bar ucunda gerçek sayı + yüzde), ki
-        iki grafik yan yana dururken aynı dilde konuşsunlar.
+        `protocol_distribution_chart` her paketi bir kez, en üst katmanın adıyla sayar; 233 bin TLS
+        paketinin aynı zamanda TCP olduğu orada görünmez. Burada her katmanın toplamı paket sayısına
+        eşittir (eksik katman "UNKNOWN"). Ölçek ve etiket kuralları iki grafikte aynıdır.
         """
         layers = (network, transport, application)
         if not any(layers):
