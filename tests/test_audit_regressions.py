@@ -18,7 +18,8 @@ from modules.app_layer.dhcp import DhcpMessage
 from modules.app_layer.dns_header import DnsHeader
 from modules.app_layer.ftp import LoginCommand
 from modules.app_layer.http import HttpMessage, read_http
-from modules.app_layer.http_streams import HttpAssembler
+from modules.app_layer.http_streams import HTTP
+from modules.app_layer.message_streams import MessageAssembler
 from modules.app_layer.tls import CertificateInfo
 from modules.exporters.csv_exporter import _defuse_formula
 from modules.models import AnalysisDetails, PacketInfo, ThreatSeverity
@@ -467,7 +468,7 @@ WHOLE = read_http(HEAD + FORM)
 
 def _assemble(*segments):
     """(sıra no, bayt) parçalarını besler; konum -> mesaj döner."""
-    assembler, messages = HttpAssembler(), {}
+    assembler, messages = MessageAssembler((HTTP,)), {}
     for position, (sequence, payload) in enumerate(segments):
         assembler.position = position
         _, message = assembler.feed("k", sequence, payload)
@@ -506,7 +507,7 @@ def test_response_signature_in_the_next_segment():
 
 
 def test_other_protocols_are_released():
-    assembler = HttpAssembler()
+    assembler = MessageAssembler((HTTP,))
     for sequence, byte in enumerate(b"PASSWORD=not http at all, really"):
         assembler.feed("k", sequence, bytes([byte]))
     assert not assembler.tracked and not list(assembler.settle(lambda _position: None))

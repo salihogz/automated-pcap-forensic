@@ -34,7 +34,6 @@ istasyonunda da açılabilir.
 from __future__ import annotations
 
 import logging
-import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -68,7 +67,6 @@ from modules.threat_intel import NormalizedIOCResult
 
 logger = logging.getLogger(__name__)
 
-_TEMPLATE_DIR: Final[Path] = Path(__file__).resolve().parent.parent / "templates"
 _TEMPLATE_NAME: Final[str] = "report.html.j2"
 # Sürüm tek kaynaktan (config) okunur; rapordaki "Araç Sürümü" alanı adli bir
 # belgenin parçası olduğu için bu değerin başka yerlerdeki sürümlerle
@@ -88,9 +86,6 @@ class ReportMetadata:
     analysis_duration_seconds: float
     sha256: str | None = None
     tool_version: str = _TOOL_VERSION
-    python_version: str = field(
-        default_factory=lambda: f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
-    )
     # UTC: rapordaki diğer tüm zamanlar UTC'dir; dilimi yazılmamış bir yerel saat
     # onlarla karıştırılırdı.
     generated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -112,7 +107,7 @@ class Reporter:
         template_name: str = _TEMPLATE_NAME,
         chart_builder: ChartBuilder | None = None,
     ) -> None:
-        resolved_dir = template_dir or _TEMPLATE_DIR
+        resolved_dir = template_dir or config.TEMPLATES_DIR
         if not resolved_dir.is_dir():
             raise ReportGenerationError(f"Şablon dizini bulunamadı: {resolved_dir}")
 
