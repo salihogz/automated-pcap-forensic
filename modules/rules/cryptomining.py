@@ -3,6 +3,7 @@
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
+from ipaddress import ip_address
 from typing import Final
 
 import config
@@ -104,8 +105,21 @@ def _collect_connections(ctx: DetectionContext, pools: frozenset[str], machines:
             activity.seen(flow.first_seen)
 
 
+def _is_public(address: str) -> bool:
+    return ip_address(address).is_global
+
+
 def _collect_stratum(ctx: DetectionContext, machines: dict[str, _Activity]) -> None:
-    """Madencilik protokolünü konuşan makineler. Rol yöntem adından bellidir, SYN gerekmez."""
+    """Madencilik protokolünü konuşan makineler. Rol yöntem adından bellidir, SYN gerekmez.
+
+    İnternetten bir iç makineye gelen ve havuz gibi yanıtlanmayan çağrı sayılmaz: açık
+    madencilik servisi arayan tarayıcılar her adrese `mining.subscribe` gönderir. Yanıt
+    varsa iç makine gerçekten havuz ya da vekildir ve konuşma bildirilir.
+    """
+    answering = {
+        (packet.src_ip, packet.src_port, packet.dst_ip) for packet in ctx.packets
+        if isinstance(packet.app, StratumMessage) and not packet.app.from_miner
+    }
     for packet in ctx.packets:
         app = packet.app
         if not isinstance(app, StratumMessage) or packet.epoch_time <= 0:
@@ -115,6 +129,8 @@ def _collect_stratum(ctx: DetectionContext, machines: dict[str, _Activity]) -> N
             else (packet.dst_ip, packet.src_ip, packet.src_port)
         )
         if miner is None or pool is None or port is None:
+            continue
+        if _is_public(miner) and not _is_public(pool) and (pool, port, miner) not in answering:
             continue
         activity = machines[miner]
         activity.pools.add((pool, port))
