@@ -4,12 +4,18 @@ import gzip
 import random
 import struct
 import time
+from types import SimpleNamespace
 from urllib.parse import quote
 
 import pytest
+from scapy.all import DNS, DNSQR, IP, UDP, Ether
 
+from modules.app_layer.ber import read_element
 from modules.app_layer.http import read_http
+from modules.app_layer.ja4 import is_grease
 from modules.app_layer.secret_masking import mask_secrets, strip_sql_comments
+from modules.capture_stream import CaptureStream
+from modules.fast_headers import HeaderReader
 from modules.models import ThreatSeverity
 from modules.parser import PCAPParser
 from modules.rules.context import DetectionContext
@@ -213,3 +219,49 @@ def test_one_huge_record_does_not_fill_the_memory(tmp_path, monkeypatch):
     assert parser.parse() == []
     assert any("Sıkıştırılmış" in note for note in parser.capture_notes)
 
+
+
+# --- bilerek konan hatalardan kaçanlar ---
+
+def test_indefinite_ber_length_is_refused():
+    assert read_element(b"\x30\x80\x02\x01\x05", 0, 5) is None
+    assert read_element(b"\x30\x81\x02\x05\x00", 0, 5) == (0x30, 3, 5)
+
+
+@pytest.mark.parametrize("code, expected", [(0x0A0A, True), (0xFAFA, True), (0x1A2A, False), (0x0A1A, False)])
+def test_only_equal_bytes_are_grease(code, expected):
+    assert is_grease(code) is expected
+
+
+@pytest.mark.parametrize("resolution, expected", [(10**6, 5.0), (2**127, 0.0)])
+def test_absurd_time_resolution(resolution, expected):
+    metadata = SimpleNamespace(tshigh=0, tslow=5_000_000, tsresol=resolution)
+    assert PCAPParser._epoch_time(metadata, False) == expected
+
+
+@pytest.mark.parametrize("filler, expected", [(2000, []), (0, [MEDIUM])])
+def test_open_quote_is_normal_only_in_a_cut_body(filler, expected):
+    query = "SELECT a FROM t WHERE b = 1 AND 1=1 AND c = '" + "x" * filler
+    assert _found(_post("sql=" + quote(query)), "SEC-SQLI-001") == expected
+
+
+def test_compressed_stream_is_never_asked_for_more_than_the_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr("modules.capture_stream._FREELY_EXPANDED_BYTES", 1000)
+    monkeypatch.setattr("modules.capture_stream._MAX_EXPANSION", 1)
+    path = tmp_path / "a.gz"
+    path.write_bytes(gzip.compress(bytes(100_000)))
+    stream = CaptureStream(path)
+    asked = []
+    read = stream._stream.read
+    monkeypatch.setattr(stream._stream, "read", lambda size: asked.append(size) or read(size))
+    assert stream.read(3_000_000_000) == b""
+    assert stream.expanded_too_much
+    assert asked == [1001]
+    stream.close()
+
+
+@pytest.mark.parametrize("sport, dport", [(53, 4789), (4789, 53)])
+def test_dns_port_beside_a_tunnel_port_is_left_to_scapy(sport, dport):
+    query = DNS(qd=DNSQR(qname="a.b"))
+    frame = bytes(Ether() / IP(src="1.1.1.1", dst="2.2.2.2") / UDP(sport=sport, dport=dport) / query)
+    assert HeaderReader().read(frame) is None

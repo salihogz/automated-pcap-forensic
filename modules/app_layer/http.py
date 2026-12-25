@@ -165,8 +165,7 @@ def _read_suspect_headers(head: bytes, masker: Masker) -> tuple[tuple[str, str],
             header = decode_text(name, 64)
             text = masker.mask(hide_session_key(header, part.strip().decode("utf-8", "backslashreplace")))
             # Maske bütün metne uygulandıktan SONRA kesilir: yarım kalan `password:` sözcüğü tanınmazdı.
-            # Pay, sınıra denk gelen iz ikiye bölünmesin diyedir.
-            for piece in _cut_around_attacks(text[max(0, read - 64):]):
+            for piece in _cut_around_attacks(text):
                 found.append((header, escape_text(piece)[:_MAX_SUSPECT_VALUE]))
                 if len(found) >= _MAX_SUSPECT_HEADERS:
                     return tuple(found)

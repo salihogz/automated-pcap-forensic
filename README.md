@@ -315,7 +315,7 @@ All thresholds and time windows are defined in the `config/` package, which is t
 ```
 Automated-PCAP-Forensic/
 ├── modules/                 # analysis, parser, statistics, threat_detector, threat_intel, models, fast_headers, fast_dns
-│   │                        # risk, integrity, intel_consensus, intel_findings, presentation, charts, reporter
+│   │                        # risk, integrity, intel_consensus, intel_findings, presentation, charts, reporter, atomic_write
 │   ├── app_layer/           # HTTP, TLS, ARP, DHCP, mail, SMB, Kerberos... readers (metadata only, secrets masked)
 │   ├── rules/               # detection rules by family + shared helpers (RULES list)
 │   └── exporters/           # JSON / CSV / PDF export formats (shared ExportPayload)
@@ -380,7 +380,7 @@ Every capability the project set out to build is implemented, tested and running
 - CSV Export
 - PDF Export
 - Docker Support
-- Test suite (2775 tests, 98% coverage)
+- Test suite (3208 tests, 98% coverage)
 - Environment-based Configuration
 - Comprehensive Error Handling
 
@@ -404,7 +404,7 @@ pip-audit                                           # dependency vulnerability s
 
 Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency vulnerability scan (`pip-audit`, covering transitive dependencies) and the test suite on every push.
 
-**Current status:** 2775 / 2775 tests passing · **98%** total coverage (branch coverage enabled)
+**Current status:** 2775 / 3208 tests passing · **98%** total coverage (branch coverage enabled)
 
 | Module | Coverage |
 | --- | --- |
@@ -417,20 +417,30 @@ Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency v
 | `modules/intel_consensus.py` | 100% |
 | `modules/analysis.py` | 99% |
 | `modules/charts.py` | 99% |
-| `modules/risk.py` | 98% |
+| `modules/risk.py` | 99% |
 | `modules/presentation.py` | 96% |
 | `modules/reporter.py` | 96% |
-| `modules/threat_detector.py` | 100% |
-| `modules/rules/` | 97–100% |
-| `main.py` | 95% |
-| `modules/exporters/pdf_exporter.py` | 97% |
+| `modules/threat_detector.py` | 99% |
+| `modules/rules/` | 90–100% |
+| `main.py` | 83% |
+| `modules/app_layer/` | 93–100% |
+| `modules/atomic_write.py` | 87% |
+| `modules/capture_stream.py` | 100% |
+| `modules/settings_file.py` | 100% |
+| `modules/ip_fragments.py` | 98% |
+| `modules/scapy_layers.py` | 95% |
+| `modules/evidence_labels.py` | 100% |
+| `modules/mirror_copies.py` | 100% |
+| `modules/exporters/pdf_document.py` | 99% |
+| `modules/exporters/pdf_layout.py` | 96% |
+| `modules/exporters/pdf_exporter.py` | 90% |
 | `modules/models.py` | 100% |
-| `modules/statistics.py` | 96% |
-| `modules/exporters/csv_exporter.py` | 93% |
-| `modules/parser.py` | 97% |
+| `modules/statistics.py` | 97% |
+| `modules/exporters/csv_exporter.py` | 94% |
+| `modules/parser.py` | 98% |
 | `modules/exporters/json_exporter.py` | 90% |
 | `modules/intel_findings.py` | 95% |
-| `modules/threat_intel.py` | 90% |
+| `modules/threat_intel.py` | 92% |
 
 The uncovered lines in `modules/threat_intel.py` are mostly provider-specific HTTP error branches. The remaining gaps in `parser.py` are the module-level `ImportError` fallbacks for optional Scapy TLS/HTTP layers, which cannot be exercised without breaking the Scapy install.
 
@@ -500,11 +510,14 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
   - *DNS spoofing* with an outside address looks like a CDN giving two answers and stays silent or LOW. Tunnel data hidden in valid-looking reverse names (`in-addr.arpa`, `ip6.arpa`) is not recognised.
   - *Reflectors* that send only small non-DNS replies can still be reported as port scanners.
   - *Fragments that contradict each other* are never guessed at. They are not analysed, and the report says so.
-- **A third audit of the finished version found 10 serious and 9 medium defects**, covered by `tests/test_audit3_*.py`: a 4 MB gzip file that filled the memory, five rules that took minutes on a crafted 2 MB capture, web attacks hidden behind padding, decoy headers or an odd first character, and CRITICAL findings for video calls and blocklist lookups. What it left out of reach:
+- **A third audit of the finished version found 10 serious and 9 medium defects**, covered by `tests/test_audit3_*.py`: a 4 MB gzip file that filled the memory, five rules that took minutes on a crafted 2 MB capture, web attacks hidden behind padding, decoy headers or an odd first character, and CRITICAL findings for video calls and blocklist lookups. Its second half, on outputs and installation, found 9 serious defects, such as one odd character in a community tag stopping every report. A check of those fixes then found new false alarms and one new slowdown, fixed in `tests/test_audit4_rules.py`. What it left out of reach:
   - *ARP poisoning in one direction through requests* (not replies) looks like an address that moved to another machine.
   - *DNS over TCP* is not read when the two length bytes travel in their own segment, and nothing in the report says so.
   - *A tunnel made of dictionary words* only appears as long names (LOW).
   - *Video-call-like traffic* (UDP, at most 8 Mbit/s, a quarter of the volume coming back) lowers exfiltration to LOW, which an attacker who controls the other end can imitate.
+  - *Shell and SQL disguises* that are not decoded: a quoted or escaped command letter (`c\at`, `'c'at`), `dig`/`host` callbacks, ``select`a` ``, `union values row(...)`, XML-RPC `system.multicall`.
+  - *Ransomware that renames a file first and writes it afterwards* under a new extension is not reported.
+  - *Search text shaped exactly like a condition* (`2 and 2 = 4`) or a command (`` `ls` ``) is still reported.
   - *A few legitimate habits reach MEDIUM:* an application that opens a new MySQL connection per query, SSH automation, a monitor that polls FTP or RDP, a page with 35 missing images, a client that retries a closed port every two seconds, and a fast one-way QUIC download.
 - **Compressed captures** may expand to 100 times their size (at least 100 MB); reading stops there and the report says so.
 - **Cleartext logins are recognised step by step.** An SMTP login sent in one packet with its password, an FTP command typed one byte at a time and a Telnet prompt split over two packets are not reported.

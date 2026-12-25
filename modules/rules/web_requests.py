@@ -38,7 +38,6 @@ _IIS_ESCAPE: Final = re.compile(r"%u([0-9a-f]{4})", re.IGNORECASE)
 _ESCAPED_SPACE: Final = re.compile(r"\\x0[9a-d]")
 _MULTIPART_GAP: Final[str] = r"\x0d\x0a\x0d\x0a"
 _MULTIPART_END: Final[str] = r"\x0d\x0a--"
-_EMPTY_QUOTES = re.compile("''|\"\"")
 _PART_NAME: Final = re.compile(r'\bname="([^"]{1,200})"', re.IGNORECASE)
 # Bitiş tırnağı aranmaz: gövde 1024 karakterde kesildiğinde son değer yarım kalır.
 _JSON_STRING: Final = re.compile(r'[:\[,]\s*+"((?:[^"\\]|\\.)*+)')
@@ -192,13 +191,9 @@ def make_hit(
     """Bulunan izin çevresinden kısa, güvenle gösterilebilir bir örnek alır."""
     # Çözme parolayı ve denetim karakterlerini açığa çıkarabilir; örnek yeniden maskelenir ve
     # kaçışlanır. Maske BÜTÜN metne uygulanır: örnek komutun ortasından başlarsa parola tanınmaz.
-    # Kabuk `ss''hpass`ı `sshpass` diye okur; boş tırnak parola komutunu maskeden saklamasın.
-    text = value.text
-    for plain in (_EMPTY_QUOTES.sub("", text), text):
-        if (masked := mask_secrets(plain)) != plain:
-            prefix = text[:position] if plain is text else _EMPTY_QUOTES.sub("", text[:position])
-            text, position = masked, min(position, len(mask_secrets(prefix)))
-            break
+    text = mask_secrets(value.text)
+    if text != value.text:
+        position = min(position, len(mask_secrets(value.text[:position])))
     start = max(0, position - _EXCERPT_BEFORE)
     excerpt = escape_text(text[start:start + _EXCERPT_LENGTH])[:_EXCERPT_LENGTH]
     path = (request.message.target or "").partition("?")[0][:_MAX_SAMPLE_PATH]
