@@ -36,6 +36,7 @@ from modules.app_layer.segments import has_valid_checksum
 from modules.app_layer.snmp import SnmpMessage
 from modules.ip_fragments import FragmentAssembler
 from modules.parser import PCAPParser
+from modules.scapy_layers import dissect
 from modules.threat_detector import ThreatDetector
 
 T0 = 1_700_000_000.0
@@ -174,9 +175,11 @@ def test_pipelined_answers_are_paired_only_when_all_arrived(tmp_path):
     packets, _ = _parse(tmp_path, [_syn(), _segment(0, requests), _segment(0, missing * 40, back=True)])
     [finding] = _rules(packets, "SEC-WEB-SCAN-001")
     assert finding.evidence["missing_path_count"] == 40
-    # Bir yanıt eksikse hangisinin hangi isteğe ait olduğu bilinemez.
+    # Bir yanıt eksikse hangisinin hangi isteğe ait olduğu bilinemez, ama 39 adresin yok olduğu kesindir.
     packets, _ = _parse(tmp_path, [_syn(), _segment(0, requests), _segment(0, missing * 39, back=True)])
-    assert _rules(packets, "SEC-WEB-SCAN-001") == []
+    [finding] = _rules(packets, "SEC-WEB-SCAN-001")
+    assert finding.evidence["missing_path_count"] == 39
+    assert "bilinmiyor" in finding.description
 
 
 def _login(password=b"x"):
@@ -493,14 +496,13 @@ def test_first_copy_is_kept_when_neither_checksum_is_valid(tmp_path):
 
 
 def test_joined_snmp_is_not_dissected_again(tmp_path, monkeypatch):
-    """161. porta giden parçalı çöp selinde her datagram Scapy'de iki kez çözülüyor, süre ikiye katlanıyordu."""
+    """161. porta giden parçalı çöp selinin her parçası Scapy'de ASN.1 olarak çözülüyor, kayıt dakikalar sürüyordu."""
     dissected = []
-    dissect = PCAPParser._dissect
-    monkeypatch.setattr(PCAPParser, "_dissect", staticmethod(lambda *a: dissected.append(a) or dissect(*a)))
+    monkeypatch.setattr("modules.parser.dissect", lambda *a: dissected.append(a) or dissect(*a))
     datagram = UDP(sport=40000, dport=161) / Raw(b"\x0b" * 100)
     parts = [ETHER / part for part in fragment(IP(src=CLIENT, dst=SERVER, id=9) / datagram, 48)]
     _parse(tmp_path, parts)
-    assert len(dissected) == len(parts) == 3
+    assert len(parts) == 3 and not dissected
 
 
 @pytest.mark.parametrize("version", [4, 6])

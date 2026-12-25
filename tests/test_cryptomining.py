@@ -174,3 +174,36 @@ def test_unencrypted_pool_website_is_not_mining():
 def test_last_seen_is_the_latest_trace_whatever_the_order():
     [finding] = _findings([_query(50), _query(3), _query(20)])
     assert (finding.evidence["first_seen_epoch"], finding.evidence["last_seen_epoch"]) == (T0 + 3, T0 + 50)
+
+
+def _stratum(src, sport, dst, dport, *, from_miner=True, offset=0.0) -> PacketInfo:
+    app = StratumMessage("mining.subscribe" if from_miner else "mining.notify", from_miner)
+    return _packet(offset, src, sport, dst, dport, tcp_flags="PA", app=app)
+
+
+@pytest.mark.parametrize(("scanner", "target"), [(POOL, MINER), ("2606:4700::1", "fd00::10")])
+def test_unanswered_stratum_probe_from_the_internet_is_silent(scanner, target):
+    """Gerçek kayıtta 185.91.69.5 her adrese `mining.subscribe` gönderen bir tarayıcıydı (2. denetim T9)."""
+    assert _findings([_stratum(scanner, 40000, target, 3333, offset=i) for i in range(3)]) == []
+
+
+def test_internal_pool_that_answers_the_internet_is_reported():
+    """Ele geçirilen makine dışarıya havuz vekili olarak hizmet veriyor olabilir."""
+    packets = [_stratum(POOL, 40000, MINER, 3333), _stratum(MINER, 3333, POOL, 40000, from_miner=False, offset=1)]
+
+    [finding] = _findings(packets)
+    assert finding.evidence["sampled_hosts"] == [MINER]
+
+
+def test_answer_to_another_client_does_not_expose_the_probe():
+    packets = [
+        _stratum(POOL, 40000, MINER, 3333),
+        _stratum(MINER, 3333, "192.168.1.77", 40000, from_miner=False),
+    ]
+    assert [f.source for f in _findings(packets)] == ["192.168.1.77"]
+
+
+@pytest.mark.parametrize("miner", [MINER, "93.184.0.9"])
+def test_outgoing_stratum_needs_no_answer(miner):
+    """Kampüs ağında iç makineler de genel adres kullanır; onlar susturulmaz."""
+    assert [f.source for f in _findings([_stratum(miner, 40000, POOL, 3333)])] == [miner]

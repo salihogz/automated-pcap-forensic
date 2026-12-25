@@ -51,7 +51,7 @@ class _Conflict:
 def _collect_leases(ctx: DetectionContext) -> list[_Lease]:
     """Adres veren OFFER ve ACK mesajları, zamana göre sıralı."""
     leases = []
-    for packet in ctx.packets:
+    for packet in ctx.app_packets:
         message = packet.app
         if not isinstance(message, DhcpMessage) or packet.epoch_time <= 0:
             continue

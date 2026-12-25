@@ -65,7 +65,7 @@ def _collect_switches(ctx: DetectionContext) -> list[_Switch]:
     time_window = config.DNS_REBIND_TIME_WINDOW_SECONDS
     replies = sorted(
         (
-            packet for packet in ctx.packets
+            packet for packet in ctx.dns_packets
             if packet.dns_answers and packet.dns_is_response and packet.epoch_time > 0
             and packet.src_ip and packet.dst_ip
         ),

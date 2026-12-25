@@ -100,12 +100,12 @@ def test_header_cut_by_packet_end_is_not_reported():
 
 def test_lengths_are_limited():
     message = read_http(
-        b"POST /" + b"a" * 3000 + b" HTTP/1.1\r\nHost: " + b"h" * 900 + b"\r\nUser-Agent: " + b"\x01" * 900
+        b"POST /" + b"a" * 9000 + b" HTTP/1.1\r\nHost: " + b"h" * 900 + b"\r\nUser-Agent: " + b"\x01" * 900
         + b"\r\nContent-Type: " + b"c" * 900 + b"\r\nContent-Disposition: x; filename=" + b"f" * 900
         + b"\r\n\r\n" + b"b" * 5000
     )
 
-    assert len(message.target) == 2048
+    assert len(message.target) == 8192
     assert (len(message.host), len(message.user_agent), len(message.content_type)) == (262, 512, 128)
     assert (len(message.disposition_filename), len(message.body_start)) == (255, 1024)
 

@@ -27,10 +27,12 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, ClassVar, Final
 
+from modules.atomic_write import write_text
 from modules.exporters.base import Exporter, ExportError, ExportPayload
 from modules.intel_consensus import summarize_threat_intel
 from modules.models import IntelCoverage
 from modules.output_paths import display_name
+from modules.presentation import format_risk_level
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +126,7 @@ class JSONExporter(Exporter):
             raise ExportError(f"Analiz sonucu JSON'a serileştirilemedi: {exc}") from exc
 
         try:
-            output_path.write_text(serialized + "\n", encoding="utf-8")
+            write_text(output_path, serialized + "\n")
         except OSError as exc:
             raise ExportError(f"JSON çıktısı yazılamadı: {output_path} ({exc})") from exc
 
@@ -153,8 +155,9 @@ class JSONExporter(Exporter):
                 "failed_rules": [asdict(failure) for failure in payload.details.failed_rules],
                 "threat_intel_coverage": _serialize_coverage(payload.details.intel),
             },
-            # Sonucu belirleyen eşikler (config.py adlarıyla).
+            # Sonucu belirleyen eşikler (config adlarıyla).
             "settings": payload.details.settings,
+            "changed_settings": payload.details.changed_settings,
             "risk_summary": {
                 "total_findings": payload.risk_summary.total_findings,
                 "severity_counts": payload.risk_summary.severity_counts,
@@ -163,6 +166,10 @@ class JSONExporter(Exporter):
                 # göre kalibre edilmiştir (bkz. risk.py).
                 "risk_score": payload.risk_summary.risk_score,
                 "risk_level": payload.risk_summary.risk_level,
+                # HTML ve PDF'teki metin: kural çöktüyse ya da kayıt eksikse "(analiz eksik)" taşır.
+                "risk_level_text": format_risk_level(
+                    payload.risk_summary.risk_level, payload.details, payload.statistics.capture_notes
+                ),
             },
             # GeneralStatistics.to_dict(): `timeline` anahtarları float epoch
             # değerleridir; JSON nesne anahtarları string olmak zorunda olduğu

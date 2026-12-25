@@ -6,11 +6,10 @@ from dataclasses import dataclass, field
 from typing import Final
 
 import config
-from modules.app_layer.reader import TlsHandshake
 from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
-from modules.rules.dns_names import dns_client
 from modules.rules.flows import Flow
+from modules.rules.machine_traces import MachineTrace, names_asked, names_contacted
 
 logger = logging.getLogger(__name__)
 
@@ -33,22 +32,15 @@ _WEBSITE_LABELS: Final[frozenset[str]] = frozenset({
 
 
 @dataclass(slots=True)
-class _Activity:
+class _Activity(MachineTrace):
     """Tek bir makinenin uzaktan yönetim izleri."""
 
-    names: set[str] = field(default_factory=set)
     tls_connections: int = 0
     connections: list[Flow] = field(default_factory=list)
-    first_seen: float = float("inf")
-    last_seen: float = 0.0
 
     def add(self, name: str, moment: float) -> None:
         self.names.add(name)
         self.seen(moment)
-
-    def seen(self, moment: float) -> None:
-        self.first_seen = min(self.first_seen, moment)
-        self.last_seen = max(self.last_seen, moment)
 
 
 def _tool_domain(name: str, domains: frozenset[str]) -> str | None:
@@ -69,26 +61,14 @@ def _tool_domain(name: str, domains: frozenset[str]) -> str | None:
 
 def _collect_names(ctx: DetectionContext, domains: frozenset[str], machines: dict[str, _Activity]) -> None:
     """Program sunucusunun adını soran ya da o adla TLS bağlantısı açan makineler."""
-    # Kurumun DNS sunucusu istemcinin sorusunu kendi adına yineler; asıl soran istemcidir.
-    resolvers = {packet.src_ip for packet in ctx.packets if packet.dns_is_response}
-    for raw_name, packets in ctx.query_domains.items():
-        name = raw_name.rstrip(".")
-        if _tool_domain(name, domains) is None:
-            continue
-        for packet in packets:
-            client = dns_client(packet)
-            if client is not None and client not in resolvers and packet.epoch_time > 0:
-                machines[client].add(name, packet.epoch_time)
+    def matches(name: str) -> bool:
+        return _tool_domain(name, domains) is not None
 
-    for packet in ctx.packets:
-        app = packet.app
-        if not isinstance(app, TlsHandshake) or app.client_hello is None or not app.client_hello.sni:
-            continue
-        name = app.client_hello.sni.lower().rstrip(".")
-        # ClientHello'yu yalnız istemci gönderir; yön için SYN'in görülmesi gerekmez.
-        if packet.src_ip is not None and packet.epoch_time > 0 and _tool_domain(name, domains) is not None:
-            machines[packet.src_ip].add(name, packet.epoch_time)
-            machines[packet.src_ip].tls_connections += 1
+    for client, name, moment in names_asked(ctx, matches):
+        machines[client].add(name, moment)
+    for client, name, moment in names_contacted(ctx, matches):
+        machines[client].add(name, moment)
+        machines[client].tls_connections += 1
 
 
 def _collect_connections(ctx: DetectionContext, domains: frozenset[str], machines: dict[str, _Activity]) -> None:

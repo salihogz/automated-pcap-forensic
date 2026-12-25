@@ -13,7 +13,7 @@ from modules.rules.connections import (
     is_external_host,
 )
 from modules.rules.context import DetectionContext
-from modules.rules.windows import slide_count_windows
+from modules.rules.windows import RunningTotal, slide_count_windows
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +72,22 @@ _UNDERWAY_SECONDS = 1.0
 # 1024 altındaki UDP servislerinden yüklü veri sunan yalnız QUIC'tir; DNS, NTP ya da SNMP sunucusu
 # tek bir istemciye saniyeler içinde onlarca MB göndermez.
 _QUIC_PORT = 443
+# Beş dakikalık bir görüntülü görüşme 65 MB gönderir ve CRITICAL sayılıyordu. Görüşmede karşıdan da
+# görüntü gelir ve hız 8 Mbit/sn'yi aşmaz. Karşı uç saldırganınsa bunu taklit edebilir: bulgu LOW kalır.
+_CALL_MIN_INBOUND_SHARE = 0.25
+_CALL_MAX_BYTES_PER_SECOND = 1_000_000
+_CALL = " Karşı taraftan da benzer hacimde veri geldi; görüntülü görüşme olabilir."
+
+
+# Olağan portun yanına birkaç paketlik başka trafik karışması kararı değiştirmesin.
+_MAX_UNUSUAL_SHARE = 0.1
+_USUAL = " Aktarım yedekleme ve bulut eşitlemesinin de kullandığı bir porttan yapıldı; hacimden başka iz yok."
+
+
+def _is_usual_upload(window: list[PacketInfo], total_bytes: int) -> bool:
+    """Aktarım, yüklü veri göndermenin olağan olduğu portlardan mı yapıldı?"""
+    unusual = sum(packet.length for packet in window if packet.dst_port not in config.EXFILTRATION_USUAL_PORTS)
+    return unusual <= total_bytes * _MAX_UNUSUAL_SHARE
 
 
 def _collect_started(ctx: DetectionContext) -> set[ConnectionKey]:
@@ -104,28 +120,10 @@ def _describe_service(
     return _ASSUMED_SERVER if key not in started and is_service and packet.dst_port >= 1024 else ""
 
 
-def detect_exfiltration(ctx: DetectionContext) -> list[ThreatFinding]:
-    """Zaman penceresi içinde aşırı dışa veri aktarımı (Data Exfiltration) durumlarını tespit eder.
-
-    NOT: Önceki sürüm zaman penceresi kullanmıyordu; tüm capture boyunca
-    biriken toplam byte doğrudan eşikle karşılaştırılıyordu. Bu, saatlerce
-    süren bir capture'da tamamen sıradan bir indirme/video akışının bile
-    (örn. birkaç saatte 60 MB'lık bir işletim sistemi güncellemesi) 10
-    saniyede aynı hacmi bir C2'ye sızdıran bir saldırıyla AYNI CRITICAL
-    skoru üretmesine yol açıyordu — hacim hiçbir zaman hıza/zamana göre
-    değerlendirilmiyordu. Diğer kayan-pencere kurallarıyla (ICMP flood,
-    failed-TCP, DNS tunneling) aynı `slide_count_windows` mekanizması
-    `weight_fn=lambda p: p.length` ile yeniden kullanılarak artık hacim,
-    sabit bir `config.EXFILTRATION_TIME_WINDOW_SECONDS` penceresi
-    İÇİNDE ölçülür; bu "kısa sürede yüksek hacim" olan gerçek sızdırma
-    davranışını "yavaş ve sürekli" sıradan trafikten ayırır.
-    """
-    logger.info("Exfiltration kuralı çalıştırılıyor...")
-    findings: list[ThreatFinding] = []
-
-    time_window = config.EXFILTRATION_TIME_WINDOW_SECONDS
-    threshold = config.EXFILTRATION_THRESHOLD
-
+def _collect_egress(
+    ctx: DetectionContext, threshold: int
+) -> tuple[dict[tuple[str, str, str], list[PacketInfo]], set[tuple[str, str]]]:
+    """(dışarı giden paketler, yönü akışı başlatan taraftan çıkarılan IPv6 çiftleri)."""
     initiators = ctx.initiators
     started: set[ConnectionKey] | None = None
 
@@ -157,7 +155,45 @@ def detect_exfiltration(ctx: DetectionContext) -> list[ThreatFinding]:
             started = _collect_started(ctx)
         for pkt in packets:
             pair_buckets[(*pair, _describe_service(pkt, initiators, started))].append(pkt)
+    return pair_buckets, inferred_pairs
 
+
+def _collect_inbound(ctx: DetectionContext, pairs: set[tuple[str, str]]) -> dict[tuple[str, str], RunningTotal]:
+    """(iç, dış) çifti başına dışarıdan gelen UDP hacmi."""
+    inbound: dict[tuple[str, str], list[tuple[float, int]]] = defaultdict(list)
+    for pkt in ctx.packets:
+        if pkt.transport_protocol == "UDP" and pkt.src_ip and pkt.dst_ip and (pkt.dst_ip, pkt.src_ip) in pairs:
+            inbound[pkt.dst_ip, pkt.src_ip].append((pkt.epoch_time, pkt.length))
+    return {pair: RunningTotal(parts) for pair, parts in inbound.items()}
+
+
+def _is_call(window: list[PacketInfo], total_bytes: int, inbound: RunningTotal | None) -> bool:
+    """Görüntülü görüşme gibi iki yönlü, orta hızda bir UDP akışı mı?"""
+    # Aynı sunucuyla görüşmenin yanında birkaç TCP paketi de geçer.
+    if inbound is None or sum(p.length for p in window if p.transport_protocol != "UDP") > total_bytes * 0.02:
+        return False
+    start, end = window[0].epoch_time, window[-1].epoch_time
+    return (
+        inbound.between(start, end) >= total_bytes * _CALL_MIN_INBOUND_SHARE
+        and total_bytes <= _CALL_MAX_BYTES_PER_SECOND * (end - start)
+    )
+
+
+def detect_exfiltration(ctx: DetectionContext) -> list[ThreatFinding]:
+    """Zaman penceresi içinde aşırı dışa veri aktarımını (Data Exfiltration) tespit eder.
+
+    Hacim sabit bir `config.EXFILTRATION_TIME_WINDOW_SECONDS` penceresi İÇİNDE ölçülür. Kaydın
+    toplamına bakılsaydı birkaç saate yayılan 60 MB'lık bir güncelleme, aynı veriyi 10 saniyede
+    sızdıran saldırıyla aynı CRITICAL sonucunu alırdı.
+    """
+    logger.info("Exfiltration kuralı çalıştırılıyor...")
+    findings: list[ThreatFinding] = []
+
+    time_window = config.EXFILTRATION_TIME_WINDOW_SECONDS
+    threshold = config.EXFILTRATION_THRESHOLD
+
+    pair_buckets, inferred_pairs = _collect_egress(ctx, threshold)
+    inbound = _collect_inbound(ctx, {(src, dst) for src, dst, _served in pair_buckets}) if pair_buckets else {}
     for (src_ip, dst_ip, served), pair_packets in pair_buckets.items():
         # Hızlı ön-eleme: bir pencerenin byte toplamı, tüm çiftin
         # toplamını asla aşamaz; çiftin toplamı eşiğin altındaysa hiçbir
@@ -183,15 +219,19 @@ def detect_exfiltration(ctx: DetectionContext) -> list[ThreatFinding]:
             first_seen = window_pkts[0].epoch_time
             last_seen = window_pkts[-1].epoch_time
             mb_size = total_bytes / (1024 * 1024)
+            is_usual = not served and _is_usual_upload(window_pkts, total_bytes)
+            is_call = not served and _is_call(window_pkts, total_bytes, inbound.get((src_ip, dst_ip)))
 
             finding = ThreatFinding(
                 rule_id="SEC-EXFIL-001",
                 title="Yüksek Hacimli Veri Sızdırma (Data Exfiltration) Tespiti",
-                severity=severity,
+                severity=(
+                    ThreatSeverity.LOW if is_call else ThreatSeverity.MEDIUM if is_usual else severity
+                ),
                 description=(
                     f"{src_ip} iç IP adresinden {dst_ip} dış IP adresine {time_window} "
                     f"saniye içinde {mb_size:.2f} MB boyutunda şüpheli veri aktarımı tespiti yapıldı."
-                    + note
+                    + note + (_CALL if is_call else _USUAL if is_usual else "")
                 ),
                 evidence={
                     "total_bytes": total_bytes,

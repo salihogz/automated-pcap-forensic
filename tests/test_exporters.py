@@ -14,6 +14,8 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -25,7 +27,7 @@ import pytest
 matplotlib.use("Agg")
 
 import config
-from modules.exporters import AVAILABLE_FORMATS, EXPORTERS, ExportError, ExportPayload
+from modules.exporters import AVAILABLE_FORMATS, EXPORTERS, ExportError, ExportPayload, pdf_document, pdf_layout
 from modules.exporters import pdf_exporter as pdf_mod
 from modules.exporters.csv_exporter import CSVExporter, _defuse_formula
 from modules.exporters.json_exporter import JSONExporter, _json_default
@@ -743,7 +745,7 @@ def test_pdf_risk_class_colors_cover_every_band(risk_class: str):
     karşılığı olmayan bir "clean" değeri alabilir; doğrudan orada aramak, PDF'in
     "Risk Seviyesi" satırını KRİTİK bir capture'da bile nötr gri bırakıyordu.
     """
-    assert risk_class in pdf_mod._RISK_CLASS_COLORS
+    assert risk_class in pdf_document._RISK_CLASS_COLORS
 
 
 def test_risk_summary_classes_all_have_pdf_colors():
@@ -752,7 +754,7 @@ def test_risk_summary_classes_all_have_pdf_colors():
 
     declared = {css for _threshold, _label, css in risk._RISK_THRESHOLDS}
 
-    assert declared <= set(pdf_mod._RISK_CLASS_COLORS)
+    assert declared <= set(pdf_document._RISK_CLASS_COLORS)
 
 
 def test_pdf_groups_recurring_findings(payload: ExportPayload, tmp_path: Path):
@@ -798,6 +800,16 @@ def test_pdf_raises_export_error_when_reportlab_is_missing(
         PDFExporter().export(payload, tmp_path)
 
 
+def test_tool_opens_without_reportlab():
+    """Paket yokken yalnız PDF kapanmalıydı; sınıf gövdesindeki bir ReportLab adı aracı hiç açtırmıyordu."""
+    code = (
+        "import sys; sys.modules['reportlab'] = None\n"
+        "from modules.exporters import EXPORTERS, pdf_exporter\n"
+        "assert 'json' in EXPORTERS and pdf_exporter._REPORTLAB_IMPORT_ERROR"
+    )
+    subprocess.run([sys.executable, "-W", "ignore", "-c", code], check=True, cwd=Path(__file__).parent.parent)
+
+
 def test_pdf_falls_back_to_builtin_font_when_dejavu_is_missing(
     minimal_statistics: GeneralStatistics,
     capture_file: Path,
@@ -806,8 +818,8 @@ def test_pdf_falls_back_to_builtin_font_when_dejavu_is_missing(
     caplog: pytest.LogCaptureFixture,
 ):
     """Fail Soft: yazı tipi bulunamazsa belge yine üretilmeli, sadece uyarılmalı."""
-    monkeypatch.setattr(pdf_mod, "_fonts_ready", None)
-    monkeypatch.setattr(pdf_mod.matplotlib, "get_data_path", lambda: str(tmp_path / "yok"))
+    monkeypatch.setattr(pdf_layout, "_fonts_ready", None)
+    monkeypatch.setattr(pdf_layout.matplotlib, "get_data_path", lambda: str(tmp_path / "yok"))
 
     payload = ExportPayload.build(
         statistics=minimal_statistics,

@@ -1,7 +1,6 @@
 # modules/rules/bad_certificate.py
 """Sorunlu sunucu sertifikası kuralı: SEC-BAD-CERT-001."""
 import logging
-from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Final, NamedTuple
 
@@ -11,6 +10,7 @@ from modules.app_layer.tls import CertificateInfo
 from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.connections import is_external_host, share_network
 from modules.rules.context import DetectionContext
+from modules.rules.peers import group_by_busier_end
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +54,7 @@ def _date_problems(certificate: CertificateInfo, seen_at: float) -> list[str]:
 
 def _collect_hits(ctx: DetectionContext) -> list[_Hit]:
     hits: list[_Hit] = []
-    for packet in ctx.packets:
+    for packet in ctx.app_packets:
         app = packet.app
         if not isinstance(app, TlsHandshake) or app.certificate is None:
             continue
@@ -77,25 +77,6 @@ def _collect_hits(ctx: DetectionContext) -> list[_Hit]:
     return hits
 
 
-def _group_hits(hits: list[_Hit]) -> dict[tuple[bool, str], list[_Hit]]:
-    """(istemci mi, adres) -> el sıkışmalar; her çift, daha çok karşı tarafı olan uca yazılır.
-
-    Böylece yüzlerce sunucuyu tarayan tek makine de, yüzlerce istemcisi olan
-    tek sunucu da bir bulgu üretir. Eşitlikte sertifikanın sahibi seçilir.
-    """
-    clients: dict[str, set[str]] = defaultdict(set)
-    servers: dict[str, set[str]] = defaultdict(set)
-    for hit in hits:
-        clients[hit.server].add(hit.client)
-        servers[hit.client].add(hit.server)
-
-    groups: dict[tuple[bool, str], list[_Hit]] = defaultdict(list)
-    for hit in hits:
-        by_client = len(servers[hit.client]) > len(clients[hit.server])
-        groups[by_client, hit.client if by_client else hit.server].append(hit)
-    return groups
-
-
 def _describe(hit: _Hit) -> str:
     subject = (hit.certificate.subject_cn or "adsız")[:_MAX_NAME]
     issuer = (hit.certificate.issuer_cn or "adsız")[:_MAX_NAME]
@@ -111,7 +92,7 @@ def detect_bad_certificate(ctx: DetectionContext) -> list[ThreatFinding]:
     """
     logger.info("Sorunlu sertifika kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []
-    for (by_client, address), hits in _group_hits(_collect_hits(ctx)).items():
+    for (by_client, address), hits in group_by_busier_end(_collect_hits(ctx)).items():
         peers = {hit.server if by_client else hit.client for hit in hits}
         first_seen = min(hit.time for hit in hits)
         subject = (

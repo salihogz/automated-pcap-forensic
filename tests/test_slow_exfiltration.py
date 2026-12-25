@@ -90,8 +90,12 @@ def test_fast_pair_does_not_hide_a_slow_one():
 
 
 def test_sent_ratio_is_inclusive():
-    assert len(_findings(_slow(received=PART // RATIO))) == 1
-    assert _findings(_slow(received=PART // RATIO + 1)) == []
+    weak = config.SLOW_EXFIL_WEAK_SENT_RATIO
+    assert [f.severity for f in _findings(_slow(received=PART // RATIO))] == [ThreatSeverity.MEDIUM]
+    # 10 kattan az ama 4 kattan çok gönderilen: görünür, yalnız önemi düşer.
+    assert [f.severity for f in _findings(_slow(received=PART // RATIO + 1))] == [ThreatSeverity.LOW]
+    assert [f.severity for f in _findings(_slow(received=PART // weak))] == [ThreatSeverity.LOW]
+    assert _findings(_slow(received=PART // weak + 1)) == []
 
 
 def test_download_from_the_same_host_does_not_hide_the_upload():
@@ -142,10 +146,14 @@ def test_ipv6_upload_received_by_a_global_host_is_silent():
     assert _findings(packets) == []
 
 
-def test_each_destination_is_counted_separately():
+def test_total_over_destinations_is_a_weaker_finding():
+    """Hedef başına eşik MEDIUM verir; hiçbiri ulaşmıyorsa kaynağın toplamı LOW olarak yazılır."""
     half = PARTS // 2 + 1
+    [finding] = _findings(_slow(half) + _slow(half, dst="45.77.10.9"))
 
-    assert _findings(_slow(half) + _slow(half, dst="45.77.10.9")) == []
+    assert (finding.severity, finding.destination) == (ThreatSeverity.LOW, None)
+    assert finding.evidence["sampled_hosts"] == [OUTSIDE, "45.77.10.9"]
+    assert _findings(_slow(PARTS // 2 - 1) + _slow(PARTS // 2, dst="45.77.10.9")) == []
 
 
 def test_unanswered_flood_is_not_a_transfer():

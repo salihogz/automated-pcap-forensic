@@ -3,8 +3,8 @@ tests/test_parser.py - PCAPParser Unit ve Entegrasyon Testleri
 
 İki katman test içerir:
 1. Internal metod testleri: scapy ile bellekte paket üretip
-   _extract_network_layer / _extract_application_protocol /
-   _extract_tcp_flags / _parse_single_packet'i doğrudan çağırır.
+   read_network_layer / read_application_protocol /
+   read_tcp_flags / _parse_single_packet'i doğrudan çağırır.
    Gerçek bir .pcap dosyasına ihtiyaç duymaz, hızlıdır.
 2. parse() entegrasyon testleri: tmp_path fixture'ı ile geçici bir
    .pcap dosyası yazıp PCAPParser.parse() uçtan uca çalıştırılır
@@ -19,6 +19,13 @@ from scapy.utils import wrpcap
 
 import config
 from modules.parser import PCAPParser
+from modules.scapy_layers import (
+    read_application_protocol,
+    read_dns_answers,
+    read_dns_query,
+    read_network_layer,
+    read_tcp_flags,
+)
 
 # ---------------------------------------------------------------------------
 # Packet Construction Helpers
@@ -88,7 +95,7 @@ def test_validate_file_accepts_supported_extension(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# _extract_network_layer() testleri
+# read_network_layer() testleri
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
@@ -102,7 +109,7 @@ def test_validate_file_accepts_supported_extension(tmp_path):
     ids=["ipv4", "ipv6", "arp", "unknown"],
 )
 def test_extract_network_layer(packet, expected_src, expected_dst, expected_proto, expected_is_ipv6):
-    src, dst, proto, is_ipv6 = PCAPParser._extract_network_layer(packet)
+    src, dst, proto, is_ipv6 = read_network_layer(packet)
 
     assert src == expected_src
     assert dst == expected_dst
@@ -111,7 +118,7 @@ def test_extract_network_layer(packet, expected_src, expected_dst, expected_prot
 
 
 # ---------------------------------------------------------------------------
-# _extract_application_protocol() testleri
+# read_application_protocol() testleri
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
@@ -138,13 +145,13 @@ def test_extract_network_layer(packet, expected_src, expected_dst, expected_prot
     ids=["dns", "http", "tls", "ssh", "dhcp", "ntp", "snmp", "unknown", "quic-udp-443", "udp-80-unclassified"],
 )
 def test_extract_application_protocol(packet, src_port, dst_port, transport_protocol, expected):
-    result = PCAPParser._extract_application_protocol(packet, src_port, dst_port, transport_protocol)
+    result = read_application_protocol(packet, src_port, dst_port, transport_protocol)
 
     assert result == expected
 
 
 # ---------------------------------------------------------------------------
-# _extract_tcp_flags() testleri
+# read_tcp_flags() testleri
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
@@ -160,7 +167,7 @@ def test_extract_application_protocol(packet, src_port, dst_port, transport_prot
 def test_extract_tcp_flags_returns_flag_string(flags_input, expected_flags):
     tcp_layer = TCP(flags=flags_input)
 
-    result = PCAPParser._extract_tcp_flags(tcp_layer)
+    result = read_tcp_flags(tcp_layer)
 
     assert result == expected_flags
 
@@ -168,7 +175,7 @@ def test_extract_tcp_flags_returns_flag_string(flags_input, expected_flags):
 def test_extract_tcp_flags_returns_default_when_no_flags_set():
     tcp_layer = TCP(flags=0)
 
-    result = PCAPParser._extract_tcp_flags(tcp_layer)
+    result = read_tcp_flags(tcp_layer)
 
     assert result == config.DEFAULT_FLAGS
 
@@ -344,7 +351,7 @@ def test_parse_empty_pcap_returns_empty_list(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# _extract_dns_answers() testleri
+# read_dns_answers() testleri
 #
 # DNS cevaplarındaki A/AAAA kayıtlarından (IP -> sorgulanan domain) eşlemesi
 # çıkarılır. Rapordaki "hangi IP hangi alan adına aitti" bilgisi buradan gelir,
@@ -370,23 +377,23 @@ def _dns_response(qname="example.com", rdata="93.184.216.34", rtype=1):
     )
 
 
-def test_extract_dns_answers_returns_ip_to_domain_mapping(dummy_parser):
-    answers = dummy_parser._extract_dns_answers(_dns_response())
+def test_extract_dns_answers_returns_ip_to_domain_mapping():
+    answers = read_dns_answers(_dns_response())
 
     assert answers == (("93.184.216.34", "example.com"),)
 
 
-def test_extract_dns_answers_strips_trailing_dot_from_qname(dummy_parser):
+def test_extract_dns_answers_strips_trailing_dot_from_qname():
     """Scapy qname'i 'example.com.' olarak verir; sondaki nokta atılmalı.
 
     Aksi halde aynı alan adı raporda iki farklı anahtar gibi görünür.
     """
-    answers = dummy_parser._extract_dns_answers(_dns_response(qname="example.com."))
+    answers = read_dns_answers(_dns_response(qname="example.com."))
 
     assert answers[0][1] == "example.com"
 
 
-def test_extract_dns_answers_ignores_queries_without_answers(dummy_parser):
+def test_extract_dns_answers_ignores_queries_without_answers():
     """Sorgu paketinde (qr=0) henüz cevap yoktur."""
     from scapy.all import DNSQR
 
@@ -397,16 +404,16 @@ def test_extract_dns_answers_ignores_queries_without_answers(dummy_parser):
         / DNS(rd=1, qd=DNSQR(qname="example.com"))
     )
 
-    assert dummy_parser._extract_dns_answers(query) == ()
+    assert read_dns_answers(query) == ()
 
 
-def test_extract_dns_answers_returns_empty_for_non_dns_packet(dummy_parser):
-    assert dummy_parser._extract_dns_answers(make_tcp_packet()) == ()
+def test_extract_dns_answers_returns_empty_for_non_dns_packet():
+    assert read_dns_answers(make_tcp_packet()) == ()
 
 
-def test_extract_dns_answers_skips_non_address_record_types(dummy_parser):
+def test_extract_dns_answers_skips_non_address_record_types():
     """A/AAAA dışındaki kayıtlar (ör. CNAME) IP eşlemesi üretmez."""
-    answers = dummy_parser._extract_dns_answers(
+    answers = read_dns_answers(
         _dns_response(rdata="alias.example.com", rtype=5)
     )
 
@@ -414,10 +421,10 @@ def test_extract_dns_answers_skips_non_address_record_types(dummy_parser):
 
 
 # ---------------------------------------------------------------------------
-# _extract_dns_query_info() testleri
+# read_dns_query() testleri
 # ---------------------------------------------------------------------------
 
-def test_extract_dns_query_info_returns_name_and_type(dummy_parser):
+def test_extract_dns_query_info_returns_name_and_type():
     from scapy.all import DNSQR
 
     packet = (
@@ -427,13 +434,13 @@ def test_extract_dns_query_info_returns_name_and_type(dummy_parser):
         / DNS(rd=1, qd=DNSQR(qname="tunnel.example.com", qtype="TXT"))
     )
 
-    name, qtype = dummy_parser._extract_dns_query_info(packet)
+    name, qtype = read_dns_query(packet)
 
     assert name == "tunnel.example.com"
     assert qtype == "TXT"
 
 
-def test_extract_dns_query_info_maps_unknown_qtype_to_its_number(dummy_parser):
+def test_extract_dns_query_info_maps_unknown_qtype_to_its_number():
     """Bilinmeyen kayıt tipi düşürülmemeli; sayısal değeriyle korunmalı."""
     from scapy.all import DNSQR
 
@@ -444,16 +451,16 @@ def test_extract_dns_query_info_maps_unknown_qtype_to_its_number(dummy_parser):
         / DNS(rd=1, qd=DNSQR(qname="example.com", qtype=99))
     )
 
-    _, qtype = dummy_parser._extract_dns_query_info(packet)
+    _, qtype = read_dns_query(packet)
 
     assert qtype == "99"
 
 
-def test_extract_dns_query_info_returns_none_for_non_dns_packet(dummy_parser):
-    assert dummy_parser._extract_dns_query_info(make_tcp_packet()) == (None, None)
+def test_extract_dns_query_info_returns_none_for_non_dns_packet():
+    assert read_dns_query(make_tcp_packet()) == (None, None)
 
 
-def test_extract_dns_query_info_returns_none_when_question_section_missing(dummy_parser):
+def test_extract_dns_query_info_returns_none_when_question_section_missing():
     packet = (
         Ether()
         / IP(src="10.0.0.1", dst="10.0.0.53")
@@ -461,7 +468,7 @@ def test_extract_dns_query_info_returns_none_when_question_section_missing(dummy
         / DNS(rd=1, qd=None)
     )
 
-    assert dummy_parser._extract_dns_query_info(packet) == (None, None)
+    assert read_dns_query(packet) == (None, None)
 
 
 # ---------------------------------------------------------------------------
@@ -483,18 +490,18 @@ def test_extract_dns_query_info_returns_none_when_question_section_missing(dummy
     ],
 )
 def test_extract_application_protocol_falls_back_to_well_known_ports(
-    dummy_parser, sport, dport, transport, expected
+    sport, dport, transport, expected
 ):
     packet = make_tcp_packet(sport=sport, dport=dport)
-    result = dummy_parser._extract_application_protocol(packet, sport, dport, transport)
+    result = read_application_protocol(packet, sport, dport, transport)
 
     assert result == expected
 
 
-def test_extract_application_protocol_returns_none_for_unknown_ports(dummy_parser):
+def test_extract_application_protocol_returns_none_for_unknown_ports():
     packet = make_tcp_packet(sport=40000, dport=41000)
 
-    assert dummy_parser._extract_application_protocol(packet, 40000, 41000, "TCP") is None
+    assert read_application_protocol(packet, 40000, 41000, "TCP") is None
 
 
 # ---------------------------------------------------------------------------

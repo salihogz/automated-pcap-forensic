@@ -42,9 +42,7 @@ def _collect(ctx: DetectionContext) -> tuple[dict[str, _Usage], dict[str, _Usage
     """(SMBv1'i kabul eden sunucular, onu teklif eden istemciler)."""
     servers: dict[str, _Usage] = {}
     offers: dict[str, _Usage] = {}
-    for packet in ctx.packets:
-        if not isinstance(packet.app, SmbMessage) or packet.epoch_time <= 0 or not packet.src_ip or not packet.dst_ip:
-            continue
+    for packet in ctx.messages(SmbMessage):
         for command in packet.app.commands:
             if command.version != 1:
                 continue

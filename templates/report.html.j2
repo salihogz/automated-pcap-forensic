@@ -1,3 +1,11 @@
+{# Özet kartı. `hint` verilirse etikette fareyle görünen açıklama olur; `call` bloğu kartın altına eklenir. -#}
+{% macro card(label, value, style="", hint="") %}
+            <div class="card">
+                <div class="label"{% if hint %} title="{{ hint }}"{% endif %}>{{ label }}</div>
+                <div class="value"{% if style %} style="{{ style }}"{% endif %}>{{ value }}</div>
+                {{- caller() if caller else "" }}
+            </div>
+{% endmacro -%}
 <!DOCTYPE html>
 <html lang="tr">
 <head>
@@ -248,7 +256,7 @@
     <h1>PCAP Adli Analiz Raporu</h1>
     <p>
         {{ metadata.source_file }} &nbsp;•&nbsp; 
-        Oluşturulma: {% if metadata.generated_at.strftime is defined %}{{ metadata.generated_at.strftime('%d.%m.%Y %H:%M:%S %Z') }}{% else %}{{ metadata.generated_at }}{% endif %} &nbsp;•&nbsp; 
+        Oluşturulma: {{ metadata.generated_at.strftime('%d.%m.%Y %H:%M:%S %Z') }} &nbsp;•&nbsp; 
         Tool: v{{ metadata.tool_version }}
     </p>
 </header>
@@ -263,6 +271,13 @@
             <li>{{ note }}</li>
             {% endfor %}
         </ul>
+    </section>
+    {% endif %}
+
+    {% if changed_settings_note %}
+    <section id="changed_settings">
+        <h2>Eşikler Değiştirildi</h2>
+        <p class="chart-desc">{{ changed_settings_note }}</p>
     </section>
     {% endif %}
 
@@ -282,7 +297,7 @@
         <h2>Yönetici Özeti</h2>
         <div class="exec-summary">
             Analiz edilen <strong>{{ metadata.source_file }}</strong> isimli PCAP dosyasında toplam 
-            <strong>{% if statistics.total_packets_formatted is defined %}{{ statistics.total_packets_formatted }}{% else %}{{ "{:,}".format(statistics.total_packets) }}{% endif %}</strong> paket başarıyla incelenmiştir.
+            <strong>{{ "{:,}".format(statistics.total_packets) }}</strong> paket başarıyla incelenmiştir.
             Yürütülen adli analiz sonucunda 
             {% if risk_summary.total_findings > 0 %}
                 toplam <strong>{{ risk_summary.total_findings }}</strong> adet güvenlik tehdidi tespit edilmiş olup dağılımı: 
@@ -301,89 +316,32 @@
     <section>
         <h2>1. Genel Özet</h2>
         <div class="grid grid-4">
-            <div class="card">
-                <div class="label">Dosya Adı</div>
-                <div class="value" style="font-size:15px;">{{ metadata.source_file }}</div>
-            </div>
-            <div class="card">
-                <div class="label">Analiz Süresi</div>
-                <div class="value">
-                    {% if metadata.analysis_duration_formatted is defined %}
-                        {{ metadata.analysis_duration_formatted }}
-                    {% else %}
-                        {{ "%.2f"|format(metadata.analysis_duration_seconds) }} s
-                    {% endif %}
-                </div>
-            </div>
-            <div class="card">
-                <div class="label">Toplam Paket</div>
-                <div class="value">
-                    {% if statistics.total_packets_formatted is defined %}{{ statistics.total_packets_formatted }}{% else %}{{ "{:,}".format(statistics.total_packets) }}{% endif %}
-                </div>
+            {{ card("Dosya Adı", metadata.source_file, "font-size:15px;") }}
+            {{ card("Analiz Süresi", "%.2f s"|format(metadata.analysis_duration_seconds)) }}
+            {% call card("Toplam Paket", "{:,}".format(statistics.total_packets)) %}
                 {% if statistics.duplicate_packets %}
                 <div class="label">{{ "{:,}".format(statistics.duplicate_packets) }} paket ikinci kopya olduğu için sayılmadı</div>
                 {% endif %}
-            </div>
-            <div class="card">
-                <div class="label">Toplam Hacim</div>
-                <div class="value">
-                    {% if statistics.total_bytes_formatted is defined %}{{ statistics.total_bytes_formatted }}{% else %}{{ statistics.total_bytes }}{% endif %}
-                </div>
-            </div>
+                {% if partly_read_note %}
+                <div class="label">{{ partly_read_note }}</div>
+                {% endif %}
+            {% endcall %}
+            {{ card("Toplam Hacim", statistics.total_bytes_formatted) }}
         </div>
 
         <div class="grid grid-4" style="margin-top:16px;">
-            <div class="card">
-                <div class="label">Yakalama Başlangıcı</div>
-                <div class="value" style="font-size:14px;">
-                    {% if statistics.start_time_formatted is defined %}{{ statistics.start_time_formatted }}{% elif statistics.start_time is defined and statistics.start_time.strftime is defined %}{{ statistics.start_time.strftime('%Y-%m-%d %H:%M:%S') }}{% else %}{{ statistics.start_time|default('-') }}{% endif %}
-                </div>
-            </div>
-            <div class="card">
-                <div class="label">Yakalama Bitişi</div>
-                <div class="value" style="font-size:14px;">
-                    {% if statistics.end_time_formatted is defined %}{{ statistics.end_time_formatted }}{% elif statistics.end_time is defined and statistics.end_time.strftime is defined %}{{ statistics.end_time.strftime('%Y-%m-%d %H:%M:%S') }}{% else %}{{ statistics.end_time|default('-') }}{% endif %}
-                </div>
-            </div>
-            <div class="card">
-                <div class="label">Geçen Süre (Duration)</div>
-                <div class="value" style="font-size:14px;">
-                    {% if statistics.duration_formatted is defined %}{{ statistics.duration_formatted }}{% else %}{{ statistics.duration_seconds|default(0) }}s{% endif %}
-                </div>
-            </div>
-            <div class="card">
-                <div class="label">En Aktif Host (Top IP)</div>
-                <div class="value" style="font-size:14px;">
-                    {{ statistics.top_source_ip|default(statistics.top_ip|default('-')) }}
-                </div>
-            </div>
+            {{ card("Yakalama Başlangıcı", statistics.start_time_formatted, "font-size:14px;") }}
+            {{ card("Yakalama Bitişi", statistics.end_time_formatted, "font-size:14px;") }}
+            {{ card("Geçen Süre (Duration)", statistics.duration_formatted, "font-size:14px;") }}
+            {{ card("En Aktif Host (Top IP)", statistics.top_source_ip or "-", "font-size:14px;") }}
         </div>
 
         <div class="grid grid-4" style="margin-top:16px;">
-            <div class="card">
-                <div class="label">IPv4 / IPv6</div>
-                <div class="value" style="font-size:15px;">
-                    {{ statistics.ipv4_count_formatted|default(statistics.ipv4_count|default(0)) }} / {{ statistics.ipv6_count_formatted|default(statistics.ipv6_count|default(0)) }}
-                </div>
-            </div>
-            <div class="card">
-                <div class="label">TCP / UDP</div>
-                <div class="value" style="font-size:15px;">
-                    {{ statistics.tcp_count_formatted|default(statistics.tcp_count|default(0)) }} / {{ statistics.udp_count_formatted|default(statistics.udp_count|default(0)) }}
-                </div>
-            </div>
-            <div class="card">
-                <div class="label">HTTP / DNS</div>
-                <div class="value" style="font-size:15px;">
-                    {{ statistics.http_count_formatted|default(statistics.http_count|default(0)) }} / {{ statistics.dns_count_formatted|default(statistics.dns_count|default(0)) }}
-                </div>
-            </div>
-            <div class="card">
-                <div class="label" title="HTTPS iki taşıma üzerinde koşar: TLS (TCP) ve QUIC (UDP / HTTP-3).">TLS / QUIC (HTTPS)</div>
-                <div class="value" style="font-size:15px;">
-                    {{ statistics.tls_count_formatted|default(statistics.tls_count|default(0)) }} / {{ statistics.quic_count_formatted|default(statistics.quic_count|default(0)) }}
-                </div>
-            </div>
+            {{ card("IPv4 / IPv6", statistics.ipv4_count ~ " / " ~ statistics.ipv6_count, "font-size:15px;") }}
+            {{ card("TCP / UDP", statistics.tcp_count ~ " / " ~ statistics.udp_count, "font-size:15px;") }}
+            {{ card("HTTP / DNS", statistics.http_count ~ " / " ~ statistics.dns_count, "font-size:15px;") }}
+            {{ card("TLS / QUIC (HTTPS)", statistics.tls_count ~ " / " ~ statistics.quic_count, "font-size:15px;",
+                    hint="HTTPS iki taşıma üzerinde koşar: TLS (TCP) ve QUIC (UDP / HTTP-3).") }}
         </div>
 
         <div class="grid grid-4" style="margin-top:16px;">
@@ -456,17 +414,11 @@
                 {% for finding in findings %}
                 <tr>
                     <td>
-                        {% if finding.formatted_timestamp is defined %}
-                            {{ finding.formatted_timestamp }}
-                        {% elif finding.timestamp is defined and finding.timestamp.strftime is defined %}
-                            {{ finding.timestamp.strftime('%Y-%m-%d %H:%M:%S') }}
-                        {% else %}
-                            {{ finding.timestamp|default('-') }}
-                        {% endif %}
+                        {{ finding.formatted_timestamp }}
                     </td>
                     <td><strong>{{ finding.rule_id }}</strong></td>
                     <td>
-                        {% set sev = finding.severity_str|default(finding.severity)|string|upper %}
+                        {% set sev = finding.severity|string|upper %}
                         <span class="badge {{ sev }}">{{ sev }}</span>
                     </td>
                     {# `default(x)` yalnızca değişken TANIMSIZ olduğunda devreye
@@ -597,11 +549,7 @@
 
                     <td>
                         {% if result.last_seen %}
-                            {% if result.last_seen.strftime is defined %}
-                                {{ result.last_seen.strftime('%Y-%m-%d %H:%M:%S UTC') }}
-                            {% else %}
-                                {{ result.last_seen }}
-                            {% endif %}
+                            {{ result.last_seen.strftime('%Y-%m-%d %H:%M:%S UTC') }}
                         {% else %}
                             -
                         {% endif %}
@@ -670,9 +618,24 @@
         </div>
     </section>
 
+    {% for table in traffic_tables %}
+    <section id="{{ table.identifier }}">
+        <h2>{{ charts|length + 4 + loop.index }}. {{ table.title }}</h2>
+        <p class="chart-desc">{{ table.note }}</p>
+        <table>
+            <thead><tr>{% for name in table.header %}<th scope="col">{{ name }}</th>{% endfor %}</tr></thead>
+            <tbody>
+            {% for row in table.rows %}
+            <tr>{% for value in row %}<td style="overflow-wrap:anywhere;">{{ value }}</td>{% endfor %}</tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </section>
+    {% endfor %}
+
     {% if settings_rows %}
     <section id="settings">
-        <h2>{{ charts|length + 5 }}. Kullanılan Eşikler</h2>
+        <h2>{{ charts|length + traffic_tables|length + 5 }}. Kullanılan Eşikler</h2>
         <p class="chart-desc">Bulgular bu değerlere göre üretildi; aynı kayıt farklı eşiklerle farklı sonuç verebilir.</p>
         <table>
             <thead><tr><th scope="col">Ayar</th><th scope="col">Değer</th></tr></thead>
@@ -688,7 +651,7 @@
 </main>
 
 <footer>
-    Automated PCAP Forensic Analysis Tool — Reporter v{{ metadata.tool_version }} | Rapor Oluşturulma: {% if metadata.generated_at.strftime is defined %}{{ metadata.generated_at.strftime('%d.%m.%Y %H:%M:%S %Z') }}{% else %}{{ metadata.generated_at }}{% endif %}
+    Automated PCAP Forensic Analysis Tool — Reporter v{{ metadata.tool_version }} | Rapor Oluşturulma: {{ metadata.generated_at.strftime('%d.%m.%Y %H:%M:%S %Z') }}
 </footer>
 
 </body>

@@ -13,7 +13,8 @@ import pytest
 
 import config
 import main
-from modules.app_layer.http import mask_secrets, read_http
+from modules.app_layer.http import read_http
+from modules.app_layer.secret_masking import mask_secrets
 from modules.models import PacketInfo, ThreatSeverity
 from modules.output_paths import display_name, resolve_output_stem
 from modules.rules.dns_names import is_infrastructure_name, looks_generated
@@ -257,7 +258,11 @@ def test_reflector_refusing_with_small_replies_is_not_a_scanner():
         for i in range(100)
     ]
     assert not _found(_reflection() + small, "SEC-PORT-SCAN-001")
-    assert _found(small, "SEC-PORT-SCAN-001")
+    # Yalnız yanıtların yakalandığı kayıtta sorguların yokluğu bir iz değildir (B-10); hedefin de
+    # konuştuğu kayıtta istenmemiş yanıtlar görünür kalır.
+    assert not _found(small, "SEC-PORT-SCAN-001")
+    alive = [_packet(0, SERVER, 40000, "93.184.216.9", 443, "S")]
+    assert [f.severity.value for f in _found(small + alive, "SEC-PORT-SCAN-001")] == ["LOW"]
 
 
 def test_scan_from_port_53_is_visible_without_a_reflection():

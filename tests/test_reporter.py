@@ -574,9 +574,13 @@ class TestSnapshotAndChartExceptions:
             html,
         )
 
-        # Boşlukları ve girintileri normalize et
-        lines = [line.strip() for line in html.splitlines() if line.strip()]
-        return "\n".join(lines)
+        return TestSnapshotAndChartExceptions.normalize_whitespace(html)
+
+    @staticmethod
+    def normalize_whitespace(html: str) -> str:
+        """Tarayıcının da yok saydığı boşlukları atar; etiketler ayrı satıra iner ki fark okunabilsin."""
+        html = re.sub(r"\s+", " ", html)
+        return re.sub(r"\s*(<[^>]*>)\s*", r"\n\1\n", html)
 
     def test_snapshot_matches_baseline(
         self,
@@ -615,10 +619,10 @@ class TestSnapshotAndChartExceptions:
         # snapshot testini "her zaman geçer" hale getirmek için değil, kasıtlı
         # değişiklikleri işlemek içindir.
         if os.getenv("UPDATE_SNAPSHOT") == "1":
-            snapshot_file.write_text(normalized_actual + "\n", encoding="utf-8")
+            snapshot_file.write_text(normalized_actual.strip() + "\n", encoding="utf-8")
             pytest.skip(f"Snapshot yeniden üretildi: {snapshot_file}")
 
-        expected_snapshot = snapshot_file.read_text(encoding="utf-8").strip()
+        expected_snapshot = self.normalize_whitespace(snapshot_file.read_text(encoding="utf-8"))
         assert normalized_actual == expected_snapshot
 
     def test_chart_builder_exception_handling(
@@ -1424,7 +1428,7 @@ def _ioc(source: str, is_malicious: bool | None, raw_score):
 def test_consensus_flags_sub_threshold_signal_as_suspicious():
     """REGRESYON: eşik altı ama SIFIR OLMAYAN skorlar "TEMİZ" sayılmamalı.
 
-    Sağlayıcı eşikleri (config.py) yanlış pozitifleri elemek için var, kanıtı
+    Sağlayıcı eşikleri (config/) yanlış pozitifleri elemek için var, kanıtı
     yok saymak için değil. VirusTotal'de 2 motor, AbuseIPDB'de 24 puan
     döndüğünde hiçbiri eşiği aşmaz -- ama rapor "3 sağlayıcının tamamı yanıt
     verdi ve temiz dedi" yazarsa veriyi AŞAN bir iddiada bulunmuş olur:
@@ -1472,7 +1476,7 @@ def test_every_consensus_label_has_a_severity_rank():
     adli tablonun en altına -- TEMİZ satırlarının bile altına -- inerdi.
     Bu test, sıralamanın etiketlerin üretildiği yerden türetildiğini kilitler.
     """
-    from modules.exporters import pdf_exporter as pdf_mod
+    from modules.exporters import pdf_document as pdf_mod
 
     produced = {
         intel_consensus.CONSENSUS_MALICIOUS,

@@ -10,7 +10,7 @@ import re
 from dataclasses import replace
 
 from modules.app_layer.http import HttpMessage, has_start_line, measure_http, read_http
-from modules.app_layer.message_streams import MessageAssembler, Protocol
+from modules.app_layer.message_streams import Protocol
 
 _RESPONSE = b"HTTP/1."
 _TOKEN = re.compile(rb"[A-Z][A-Z_-]{2}")
@@ -51,10 +51,3 @@ def split_messages(message: HttpMessage) -> list[HttpMessage]:
 HTTP = Protocol(
     read=read_http, starts=_starts_http, measure=measure_http, join=_join, split=split_messages, restarts=_restarts,
 )
-
-
-class HttpAssembler(MessageAssembler):
-    """Yalnız HTTP okuyan birleştirici."""
-
-    def __init__(self) -> None:
-        super().__init__((HTTP,))

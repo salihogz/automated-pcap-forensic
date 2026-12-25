@@ -118,7 +118,7 @@ def test_burst_on_one_service_does_not_hide_another():
 def test_connection_counted_ports_match_their_comment():
     """Yorum "IMAP ve SMB listede YOKTUR" derken liste ikisini de içeriyordu."""
     assert not {139, 143, 445, 993} & set(config.LOGIN_BURST_PORTS)
-    source = Path(config.__file__).read_text(encoding="utf-8")
+    source = Path(config.__file__).with_name("traffic.py").read_text(encoding="utf-8")
     comment = re.search(r"# (.*)\nLOGIN_BURST_PORTS", source).group(1)
     assert len(comment.split(",")) == len(config.LOGIN_BURST_PORTS)
 
@@ -132,7 +132,7 @@ def test_smb_status_codes():
 
 
 def test_imap_messages():
-    assert read_imap(b"a1 LOGIN ali gizli\r\nA2 authenticate PLAIN\r\n", False) == ImapLogin((b"a1", b"A2"))
+    assert read_imap(b"a1 LOGIN ali gizli\r\nA2 authenticate PLAIN\r\n", False) == ImapLogin((b"a1", b"A2"), True)
     assert read_imap(b"a1 SELECT INBOX\r\n", False) is None
     assert read_imap(b"* OK hazir\r\na1 NO kapali\r\n", True) == ImapRefusal(((b"a1", False),))
     assert read_imap(b"a1 NO [AUTHENTICATIONFAILED] x\r\n", True) == ImapRefusal(((b"a1", True),))

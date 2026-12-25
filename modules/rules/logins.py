@@ -3,7 +3,7 @@
 Oturum denemesi kuralları: SEC-LOGIN-BURST-001 ve SEC-LOGIN-SPRAY-001.
 
 Servislerin çoğunda bağlantı sayılır. SMB ve IMAP'te sıradan istemciler de sık bağlanır;
-orada yalnız sunucunun REDDETTİĞİ parola sayılır.
+orada (ve SMTP'de) yalnız sunucunun REDDETTİĞİ parola sayılır.
 """
 import logging
 from collections import defaultdict
@@ -14,6 +14,7 @@ from typing import Final
 
 import config
 from modules.app_layer.ftp import LoginCommand
+from modules.app_layer.login_steps import LoginStep
 from modules.app_layer.mail_login import ImapLogin, ImapRefusal
 from modules.app_layer.smb import SmbMessage
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
@@ -24,9 +25,11 @@ from modules.rules.windows import slide_count_windows, slide_distinct_windows
 logger = logging.getLogger(__name__)
 
 _SERVICE_NAMES: Final[dict[int, str]] = {
-    21: "FTP", 22: "SSH", 23: "Telnet", 110: "POP3", 139: "SMB", 143: "IMAP", 445: "SMB", 1433: "MSSQL",
+    25: "SMTP", 587: "SMTP", 2525: "SMTP",
+    21: "FTP", 2121: "FTP", 22: "SSH", 23: "Telnet", 110: "POP3", 139: "SMB", 143: "IMAP", 445: "SMB", 1433: "MSSQL",
     2222: "SSH", 3306: "MySQL", 3389: "RDP", 5900: "VNC", 22222: "SSH",
 }
+_SMB_PORTS: Final = frozenset({139, 445})
 # 22 en çok bu iki porta taşınır.
 _SSH_PORTS: Final = frozenset({22, 2222, 22222})
 
@@ -90,7 +93,7 @@ type _Service = tuple[str, str, int]  # kaynak, hedef, port
 
 
 def _collect_refusals(packets: list[PacketInfo]) -> dict[_Service, list[_Attempt]]:
-    """SMB ve IMAP sunucularının reddettiği parolalar, zamana göre sıralı."""
+    """SMB, IMAP ve SMTP sunucularının reddettiği parolalar, zamana göre sıralı."""
     refusals: dict[_Service, list[_Attempt]] = defaultdict(list)
     logins: dict[tuple, set[bytes]] = defaultdict(set)
     for packet in packets:
@@ -101,10 +104,16 @@ def _collect_refusals(packets: list[PacketInfo]) -> dict[_Service, list[_Attempt
         if packet.epoch_time <= 0:
             continue
         if isinstance(app, SmbMessage):
+            # İstemci de "reddedildi" biçiminde mesaj yollayabilir; böyle 25 paket kuralı düşürüp SSH kaba
+            # kuvvetini saklıyordu. Reddi yalnız sunucu verir.
+            if packet.src_port not in _SMB_PORTS:
+                continue
             count = sum(command.refuses_login for command in app.commands)
         elif isinstance(app, ImapRefusal):
             asked = logins.get((packet.dst_ip, packet.dst_port, packet.src_ip), ())
             count = sum(is_login or tag in asked for tag, is_login in app.answers)
+        elif app is LoginStep.REFUSED:
+            count = 1
         else:
             continue
         attempt = _Attempt(packet.epoch_time, packet.dst_ip, packet.dst_port)
@@ -118,15 +127,15 @@ def _find_repeated_passwords(ctx: DetectionContext, reported: set[_Service]) -> 
     """Bağlantı sayısından bağımsız, parola başına sayılan denemeler.
 
     FTP/POP3: sunucu bağlantıyı kapatmıyorsa saldırgan yüzlerce parolayı tek bağlantıda
-    dener ve bağlantı sayan ölçü tek bir oturum görür. SMB/IMAP: bkz. dosya başı.
+    dener ve bağlantı sayan ölçü tek bir oturum görür. SMB/IMAP/SMTP: bkz. dosya başı.
     """
     groups: dict[_Service, list[_Attempt]] = defaultdict(list)
-    for packet in ctx.packets:
-        if isinstance(packet.app, LoginCommand) and packet.epoch_time > 0:
+    for packet in ctx.app_packets:
+        if isinstance(packet.app, LoginCommand) and packet.app.sends_password and packet.epoch_time > 0:
             groups[packet.src_ip, packet.dst_ip, packet.dst_port].append(
                 _Attempt(packet.epoch_time, packet.src_ip, packet.src_port)
             )
-    refusals = _collect_refusals(ctx.packets)
+    refusals = _collect_refusals(ctx.app_packets)
     findings = []
     window = config.LOGIN_BURST_TIME_WINDOW_SECONDS
     for service, tries in (groups | refusals).items():
@@ -134,6 +143,7 @@ def _find_repeated_passwords(ctx: DetectionContext, reported: set[_Service]) -> 
             continue
         src_ip, dst_ip, dst_port = service
         action = "reddedilen {} parola denemesi yaptı" if service in refusals else "{} kez parola gönderdi"
+        name = _SERVICE_NAMES.get(dst_port, "oturum")
         tries.sort(key=lambda attempt: attempt.epoch_time)
         for left, right in slide_count_windows(tries, window, config.LOGIN_BURST_CONNECTION_THRESHOLD):
             attempts = tries[left:right]
@@ -142,7 +152,7 @@ def _find_repeated_passwords(ctx: DetectionContext, reported: set[_Service]) -> 
                 title="Yoğun Oturum Açma Denemesi Tespiti",
                 severity=ThreatSeverity.MEDIUM,
                 description=(
-                    f"{src_ip}, {dst_ip} adresindeki {_SERVICE_NAMES[dst_port]} servisine (port {dst_port}) {window} "
+                    f"{src_ip}, {dst_ip} adresindeki {name} servisine (port {dst_port}) {window} "
                     f"saniye içinde {action.format(len(attempts))}."
                 ),
                 evidence={
@@ -209,15 +219,16 @@ def detect_login_bursts(ctx: DetectionContext) -> list[ThreatFinding]:
 
 
 def _find_distributed_refusals(ctx: DetectionContext) -> list[ThreatFinding]:
-    """Çok sayıda kaynağın aynı SMB ya da IMAP sunucusunda reddedilen parolaları."""
+    """Çok sayıda kaynağın aynı SMB, IMAP ya da SMTP sunucusunda reddedilen parolaları."""
     window = config.LOGIN_BURST_TIME_WINDOW_SECONDS
     servers: dict[tuple[str, int], list[_Attempt]] = defaultdict(list)
-    for (_, dst_ip, dst_port), attempts in _collect_refusals(ctx.packets).items():
+    for (_, dst_ip, dst_port), attempts in _collect_refusals(ctx.app_packets).items():
         # Tek başına yoğun deneyen kaynak SEC-LOGIN-BURST-001'de zaten yazıyor.
         if not any(slide_count_windows(attempts, window, config.LOGIN_BURST_CONNECTION_THRESHOLD)):
             servers[dst_ip, dst_port] += attempts
     findings = []
     for (dst_ip, dst_port), attempts in servers.items():
+        name = _SERVICE_NAMES.get(dst_port, "oturum")
         attempts.sort(key=lambda attempt: attempt.epoch_time)
         for left, right, sources in slide_distinct_windows(
             attempts, window, config.LOGIN_SPRAY_SOURCE_THRESHOLD, lambda attempt: attempt.src_ip
@@ -228,7 +239,7 @@ def _find_distributed_refusals(ctx: DetectionContext) -> list[ThreatFinding]:
                 title="Dağıtık Oturum Açma Denemesi Tespiti",
                 severity=ThreatSeverity.MEDIUM,
                 description=(
-                    f"{dst_ip} adresindeki {_SERVICE_NAMES[dst_port]} servisi (port {dst_port}) {window} saniye içinde "
+                    f"{dst_ip} adresindeki {name} servisi (port {dst_port}) {window} saniye içinde "
                     f"{len(sources)} farklı kaynaktan gelen {len(found)} parola denemesini reddetti. Birçok adrese "
                     "bölünmüş bir parola denemesi olabilir."
                 ),

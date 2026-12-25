@@ -1,11 +1,14 @@
 # modules/rules/web_logins.py
 """Web girişinde yoğun parola denemesi: SEC-WEB-LOGIN-001."""
 import logging
+import re
 from collections import defaultdict
 from collections.abc import Iterator
 from typing import Final
+from urllib.parse import unquote
 
 import config
+from modules.app_layer.evidence_masking import mask_path
 from modules.app_layer.http import HttpMessage
 from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
@@ -19,9 +22,25 @@ logger = logging.getLogger(__name__)
 # güvenlik kamerası görüntüleyicisi böyle ayrılır.
 _MEDIA_PREFIXES: Final[tuple[str, ...]] = ("image/", "video/", "audio/", "multipart/x-mixed-replace")
 _REJECTED: Final[int] = 401
+# WordPress'te parola denemenin yaygın yolu; parola adsız bir <value> içindedir. Uygulamalar bu
+# yöntemi oturum başına bir kez çağırır.
+_XMLRPC_LOGIN: Final = re.compile(r"<methodName>\s*wp\.get(?:UsersBlogs|Profile)\b")
+_LOGIN_PAGE: Final = re.compile(r".*?/[^/]*(?:login|logon|signin|sign-in|giris)[^/]*")
+
+
+def _page_key(path: str) -> str:
+    """`/Login`, `//l%6fgin` ve `/login/17` aynı sayfadır; yolu her istekte değiştirmek denemeyi gizlemesin.
+
+    Yalnız adı giriş olan sayfada kısaltılır: `PUT /users/17` her seferinde başka bir kullanıcıdır.
+    """
+    path = re.sub(r"/{2,}", "/", unquote(path)).lower()
+    match = _LOGIN_PAGE.match(path)
+    return match.group() if match else path
 
 
 def _has_password_field(request: HttpMessage) -> bool:
+    if _XMLRPC_LOGIN.search(request.body_start):
+        return True
     return request.has_credentials and any(
         has_password_field(text) for text in (request.body_start, request.target or "")
     )
@@ -34,12 +53,12 @@ def _collect_attempts(ctx: DetectionContext) -> dict[tuple[str, str, int, str], 
     rejected: dict[tuple[str, int, str, int], HttpExchange] = {}
 
     def add(exchange: HttpExchange) -> None:
-        path = url_path(exchange.request.target)
+        path = _page_key(url_path(exchange.request.target))
         attempts[exchange.client_ip, exchange.server_ip, exchange.server_port, path].append(exchange)
 
     for exchange in ctx.http_exchanges:
         request, response = exchange.request, exchange.response
-        if request is None or not request.has_credentials:
+        if request is None or not (request.has_credentials or _XMLRPC_LOGIN.search(request.body_start)):
             continue
         if _has_password_field(request):
             # Form girişinde ret de 200 ya da 302 döner; koda bakılarak elenemez.
@@ -89,7 +108,8 @@ def detect_web_logins(ctx: DetectionContext) -> list[ThreatFinding]:
     findings: list[ThreatFinding] = []
     time_window = config.WEB_LOGIN_TIME_WINDOW_SECONDS
 
-    for (client_ip, server_ip, server_port, path), attempts in _collect_attempts(ctx).items():
+    for (client_ip, server_ip, server_port, _page), attempts in _collect_attempts(ctx).items():
+        path = url_path(attempts[0].request.target)
         for burst in _find_bursts(attempts, time_window, config.WEB_LOGIN_ATTEMPT_THRESHOLD):
             findings.append(
                 ThreatFinding(
@@ -105,7 +125,7 @@ def detect_web_logins(ctx: DetectionContext) -> list[ThreatFinding]:
                     evidence={
                         "attempt_count": len(burst),
                         "target_port": server_port,
-                        "login_path": path[:120],
+                        "login_path": mask_path(path)[:120],
                         "time_window_seconds": time_window,
                         "status_codes": status_summary(
                             exchange.response.status if exchange.response else None for exchange in burst

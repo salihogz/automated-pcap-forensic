@@ -241,8 +241,10 @@ def _ipv6_transfer(src, dst, sport, dport, count=60):
 def test_ipv6_upload_is_exfiltration_but_download_is_not():
     inside, outside = "2a02:ff0::10", "2606:4700::1"
     opening = [_packet(-1, inside, outside, 50000, 443, tcp_flags="S")]
-    upload = _findings(opening + _ipv6_transfer(inside, outside, 50000, 443), "SEC-EXFIL-001")
-    assert [(f.source, f.severity) for f in upload] == [(inside, ThreatSeverity.HIGH)]
+    for port, severity in ((443, ThreatSeverity.MEDIUM), (4444, ThreatSeverity.HIGH)):
+        syn = _packet(-1, inside, outside, 50000, port, tcp_flags="S")
+        upload = _findings([syn, *_ipv6_transfer(inside, outside, 50000, port)], "SEC-EXFIL-001")
+        assert [(f.source, f.severity) for f in upload] == [(inside, severity)]
     assert not _findings(opening + _ipv6_transfer(outside, inside, 443, 50000), "SEC-EXFIL-001")
 
 
@@ -275,7 +277,7 @@ def test_malicious_ip_reaches_risk_level(verdicts, expected):
         assert findings[0].timestamp == T0 + 2
         assert findings[0].evidence["contacted_by"] == [CLIENT]
         assert findings[0].evidence["packet_count"] == 2
-        assert set(findings[0].evidence) <= set(presentation._EVIDENCE_LABELS)
+        assert set(findings[0].evidence) <= set(presentation.EVIDENCE_LABELS)
 
 
 def test_every_rule_evidence_key_has_a_report_label():
@@ -291,7 +293,7 @@ def test_every_rule_evidence_key_has_a_report_label():
     packets += [_packet(i, dst="8.8.8.8", length=1024 * 1024, tcp_flags="A") for i in range(60)]
     findings = ThreatDetector().detect(packets)
     assert len({f.rule_id for f in findings}) == 11
-    missing = {key for f in findings for key in f.evidence} - set(presentation._EVIDENCE_LABELS)
+    missing = {key for f in findings for key in f.evidence} - set(presentation.EVIDENCE_LABELS)
     assert missing == set()
 
 
@@ -416,3 +418,36 @@ def test_multicast_stream_is_not_a_udp_flood(group):
 
 def test_unparsable_target_address_does_not_break_the_udp_flood_rule():
     assert _findings([_udp(i * 0.005, "203.0.113.7", "bozuk") for i in range(1200)], "SEC-UDP-FLOOD-001")
+
+
+def _outage(count=25, *, dport=443, named=None, start=0.0) -> list[PacketInfo]:
+    """Adları önceden çözülmüş `count` siteye, hiçbiri yanıtlanmayan bağlantılar."""
+    named = count if named is None else named
+    hosts = [f"93.184.216.{i + 1}" for i in range(count)]
+    answers = [
+        _packet(0, src="192.168.1.1", dst=CLIENT, sport=53, dport=40000 + i, transport_protocol="UDP", tcp_flags=None,
+                dns_is_response=True, dns_query_name=f"site{i}.com", dns_answers=((host, f"site{i}.com"),))
+        for i, host in enumerate(hosts[:named])
+    ]
+    return answers + [
+        _packet(start + 10 + i * 0.5, dst=host, sport=50000 + i, dport=dport, tcp_flags="S")
+        for i, host in enumerate(hosts)
+    ]
+
+
+def test_outage_towards_named_sites_is_only_low():
+    """İnternet kesilince tarayıcının hiç yanıt vermemiş 25 sitesi HIGH tarama oluyordu (2. denetim T8)."""
+    [finding] = _findings(_outage(), "SEC-HOST-SWEEP-001")
+
+    assert finding.severity is ThreatSeverity.LOW
+    assert "kesinti" in finding.description
+
+
+@pytest.mark.parametrize("packets", [
+    _outage(dport=445),  # ad çözmek iç hizmet taramasını örtmez
+    _outage(40, named=20),  # adı sorulmamış 20 hedef tek başına eşiği aşıyor
+    # O sırada başka bir genel sunucu yanıt veriyor: internet kesik değil.
+    [*_outage(), _packet(15, src="93.184.217.1", dst=CLIENT, sport=443, dport=60000, tcp_flags="A")],
+], ids=["445", "adsız hedefler", "internet açık"])
+def test_sweep_that_only_looks_like_an_outage_stays_high(packets):
+    assert [f.severity for f in _findings(packets, "SEC-HOST-SWEEP-001")] == [ThreatSeverity.HIGH]

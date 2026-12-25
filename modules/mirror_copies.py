@@ -27,6 +27,9 @@ _MIN_COPIES = 10
 # kopya sayılsaydı sel yarıya iner ve eşiğin altına düşerdi.
 _MAX_COPIES = 4
 _MAX_FLOOD_SHARE = 0.1
+# Tek ayna portu paketi İKİ kez yazar. Üç-dört kez yazan düzen (birkaç arayüz birden) iki yönü de
+# çoğaltır; yalnız bir yönün çoğalması her paketi dört kez yollayan seldir ve eşiğin altına iniyordu.
+_MIN_DEEP_SHARE = 0.1
 
 # Bağlantı türü -> IP başlığının yeri. Linux'un "any" arayüzü ve başlıksız IP kayıtları dahil.
 _NETWORK_START = {1: 14, 12: 0, 101: 0, 113: 16, 228: 0, 229: 0, 276: 20}
@@ -61,6 +64,7 @@ class CopyDetector:
         self._older: _Seen = {}
         self._since = 0.0  # `_recent`in ilk paketinin zamanı
         self._copies: list[tuple[int, int]] = []  # kopyanın ve aslının konumu
+        self._deep: list[int] = []  # aynı paketin üçüncü ve dördüncü yazılışı
         self._floods: list[int] = []
 
     def feed(self, frame: bytes, linktype: int, position: int, epoch_time: float) -> bool:
@@ -91,6 +95,8 @@ class CopyDetector:
             original, count = earlier[2], earlier[4] + 1
             if count <= _MAX_COPIES:
                 self._copies.append((position, original))
+                if count > 2:
+                    self._deep.append(position)
             else:
                 self._floods.append(position)
         # İki kuşak yalnız son birkaç milisaniyeyi tutar: çerçevenin kendisi saklandığı için
@@ -114,10 +120,15 @@ class CopyDetector:
             return Counter(map(_hosts, (packets[at] for at in positions)))
 
         total, copied = pairs(range(len(packets))), pairs(at for at, _original in self._copies)
-        flooded = pairs(self._floods)
+        flooded, deep = pairs(self._floods), pairs(self._deep)
+
+        def is_deep(hosts: tuple[str, ...]) -> bool:
+            return deep[hosts] > copied[hosts] * _MIN_DEEP_SHARE
+
         confirmed = {
             hosts for hosts, count in copied.items()
             if count >= total[hosts] * _MIN_COPY_SHARE and flooded[hosts] <= count * _MAX_FLOOD_SHARE
+            and (not is_deep(hosts) or is_deep(hosts[::-1]))
         }
         return {
             at for at, original in self._copies

@@ -7,6 +7,7 @@ Her saldırı testinin yanında, aynı kuralı susması gereken meşru trafik de
 import random
 import string
 import zlib
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -18,7 +19,8 @@ from modules.app_layer.dhcp import DhcpMessage
 from modules.app_layer.dns_header import DnsHeader
 from modules.app_layer.ftp import LoginCommand
 from modules.app_layer.http import HttpMessage, read_http
-from modules.app_layer.http_streams import HttpAssembler
+from modules.app_layer.http_streams import HTTP
+from modules.app_layer.message_streams import MessageAssembler
 from modules.app_layer.tls import CertificateInfo
 from modules.exporters.csv_exporter import _defuse_formula
 from modules.models import AnalysisDetails, PacketInfo, ThreatSeverity
@@ -179,7 +181,9 @@ def test_passive_ftp_is_not_a_scan_but_open_ports_do_not_hide_one():
 def test_traceroute_is_not_a_scan_but_other_udp_ports_are():
     def probes(first):
         return [_udp(i * 0.1, CLIENT, 40000, OUTSIDE, first + i) for i in range(40)]
-    assert not _found(probes(config.TRACEROUTE_UDP_FIRST_PORT), "SEC-PORT-SCAN-001")
+    traceroute = probes(config.TRACEROUTE_UDP_FIRST_PORT)
+    assert not _found([*traceroute, _icmp(0.05, "192.168.1.1", CLIENT, 11)], "SEC-PORT-SCAN-001")
+    assert _severities(traceroute, "SEC-PORT-SCAN-001") == [ThreatSeverity.LOW]
     assert _found(probes(1000), "SEC-PORT-SCAN-001")
 
 
@@ -189,9 +193,10 @@ def test_udp_scan_from_a_service_port_needs_refused_sequential_ports():
     unreachable = [_icmp(i * 0.1 + 0.01, SERVER, OUTSIDE, 3) for i in range(30)]
     assert _found(scan + unreachable, "SEC-PORT-SCAN-001")
     # Ret yoksa bunlar yakalanmamış sorguların yanıtları olabilir; portlar rastgeleyse geç kalmış yanıtlardır.
-    assert not _found(scan, "SEC-PORT-SCAN-001")
+    assert _severities(scan, "SEC-PORT-SCAN-001") == [ThreatSeverity.LOW]
     late = [_udp(i * 0.1, OUTSIDE, 53, SERVER, 33000 + i * 977) for i in range(30)]
-    assert not _found(late + unreachable, "SEC-PORT-SCAN-001")
+    assert not _found(late, "SEC-PORT-SCAN-001")
+    assert not _found([replace(p, dns_is_response=True) for p in late] + unreachable, "SEC-PORT-SCAN-001")
     # Saatler içinde bütün aralık dolsa da aynı anda gelen portlar dağınıktır.
     crowded = [_udp(i * 2.5, OUTSIDE, 53, SERVER, 33000 + i * 977 % 1000) for i in range(1000)]
     refused = [_icmp(i * 2.5 + 0.01, SERVER, OUTSIDE, 3) for i in range(1000)]
@@ -467,7 +472,7 @@ WHOLE = read_http(HEAD + FORM)
 
 def _assemble(*segments):
     """(sıra no, bayt) parçalarını besler; konum -> mesaj döner."""
-    assembler, messages = HttpAssembler(), {}
+    assembler, messages = MessageAssembler((HTTP,)), {}
     for position, (sequence, payload) in enumerate(segments):
         assembler.position = position
         _, message = assembler.feed("k", sequence, payload)
@@ -506,7 +511,7 @@ def test_response_signature_in_the_next_segment():
 
 
 def test_other_protocols_are_released():
-    assembler = HttpAssembler()
+    assembler = MessageAssembler((HTTP,))
     for sequence, byte in enumerate(b"PASSWORD=not http at all, really"):
         assembler.feed("k", sequence, bytes([byte]))
     assert not assembler.tracked and not list(assembler.settle(lambda _position: None))

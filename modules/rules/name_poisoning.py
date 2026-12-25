@@ -103,7 +103,7 @@ def detect_name_poisoning(ctx: DetectionContext) -> list[ThreatFinding]:
     time_window = config.NAME_POISON_TIME_WINDOW_SECONDS
 
     claims: dict[tuple[str, str, bool], list[_Claim]] = defaultdict(list)
-    for packet in ctx.packets:
+    for packet in ctx.app_packets:
         if packet.app is not None and (claim := _read_claim(packet)):
             claims[(claim.responder, claim.answer_ip, claim.protocol == _MDNS)].append(claim)
 

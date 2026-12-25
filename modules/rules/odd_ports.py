@@ -10,6 +10,7 @@ from modules.app_layer.reader import TlsHandshake
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
 from modules.rules.connections import is_external_host, share_network
 from modules.rules.context import DetectionContext
+from modules.rules.peers import collect_peers
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ def _collect_hits(ctx: DetectionContext) -> list[_Hit]:
     http_ports, tls_ports = frozenset(config.ODD_PORT_USUAL_HTTP_PORTS), frozenset(config.ODD_PORT_USUAL_TLS_PORTS)
     # İç ağda her yönetim arayüzü kendi portunu seçer; yalnız dış sunucular anlamlıdır.
     hits = [
-        hit for packet in ctx.packets
+        hit for packet in ctx.app_packets
         if (hit := _read_hit(packet, http_ports, tls_ports)) is not None and is_external_host(hit.server)
     ]
     if not hits:
@@ -74,12 +75,7 @@ def _group_hits(hits: list[_Hit]) -> dict[tuple[bool, str], list[_Hit]]:
     izlenen ağda olduğu bilinmez; çok istemcili uç bir hizmettir ve tek bulguda
     toplanır, yoksa her ziyaretçisi ayrı bir bulgu olurdu.
     """
-    clients: dict[str, set[str]] = defaultdict(set)
-    servers: dict[str, set[str]] = defaultdict(set)
-    for hit in hits:
-        clients[hit.server].add(hit.client)
-        servers[hit.client].add(hit.server)
-
+    clients, servers = collect_peers(hits)
     groups: dict[tuple[bool, str], list[_Hit]] = defaultdict(list)
     for hit in hits:
         by_server = is_external_host(hit.client) and len(clients[hit.server]) > len(servers[hit.client])

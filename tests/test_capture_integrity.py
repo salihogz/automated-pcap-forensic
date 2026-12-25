@@ -28,7 +28,7 @@ from modules.charts import ChartBuilder
 from modules.exporters import EXPORTERS, ExportError, ExportPayload
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
 from modules.parser import PCAPParser
-from modules.presentation import _EVIDENCE_LABELS, group_recurring_findings
+from modules.presentation import EVIDENCE_LABELS, group_recurring_findings
 from modules.reporter import Reporter
 from modules.statistics import build_general_statistics
 
@@ -174,7 +174,7 @@ def test_pdf_survives_evidence_taller_than_a_page(tmp_path):
 def test_pdf_layout_failure_becomes_export_error(tmp_path, monkeypatch):
     from reportlab.platypus.doctemplate import LayoutError
 
-    import modules.exporters.pdf_exporter as pdf
+    import modules.exporters.pdf_document as pdf
 
     def explode(*_args, **_kwargs):
         raise LayoutError("too large")
@@ -192,12 +192,19 @@ def test_grouping_keeps_distinct_incidents_apart():
 
 def test_evidence_labels_are_unique():
     """Gruplanmış satırda iki farklı değer aynı "İlk Görülme" adıyla çıkıyordu."""
-    labels = [_EVIDENCE_LABELS[k] for k in (
+    labels = [EVIDENCE_LABELS[k] for k in (
         "first_seen_epoch", "last_seen_epoch", "ilk_gorulme", "son_gorulme", "tekrar_sayisi",
     )]
     assert len(set(labels)) == len(labels)
     mixed = [_finding(severity=ThreatSeverity.CRITICAL), _finding(timestamp=1.7e9 + 60)]
     assert len(group_recurring_findings(mixed)) == 2
+
+
+def test_timeline_chart_survives_a_timestamp_outside_the_calendar():
+    """Bozuk zaman damgalı tek paket HTML ve PDF raporunun tamamını düşürüyordu."""
+    image, table = ChartBuilder().timeline_chart({1000.0: 5, 1636401600000.0: 1, 1e300: 1})
+    assert image and [row.value for row in table] == ["5", "1", "1"]
+    assert table[1].label == "1636401600000"
 
 
 def test_timeline_chart_shows_silence_and_stays_bounded():
@@ -222,7 +229,7 @@ def test_pdf_lists_evidence_line_by_line_under_readable_headers(tmp_path, monkey
     """Liste kanıtları birbirine yapışmamalı; başlık yazısı koyu şerit üstünde açık renk olmalı."""
     from reportlab.lib import colors
 
-    import modules.exporters.pdf_exporter as pdf
+    import modules.exporters.pdf_document as pdf
 
     tables = []
     original = pdf.Table

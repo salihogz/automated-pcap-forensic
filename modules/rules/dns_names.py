@@ -25,6 +25,10 @@ _RARE_PAIRS = frozenset(
 )
 # Rakamlarla karışık etikette sözcük sayılacak en kısa harf dizisi.
 _MIN_WORD_LENGTH = 6
+_MIN_SCATTERED_LENGTH = 30
+_MAX_ZONE_LENGTH = 16
+# Yinelenen birkaç harf (`abababab…`) sözcük değildir.
+_MIN_WORD_ENTROPY = 2.5
 
 # Ters DNS (in-addr.arpa / ip6.arpa) adında bulunması normal olan etiketler:
 # sekizli ve RFC 2317 aralıkları ("0-25"), IPv6 yarım baytı ("f") ve DNS-SD gezinme
@@ -58,23 +62,13 @@ def shannon_entropy(text: str) -> float:
 
 
 def compute_base_domain(query_name: str) -> str:
-    """Bir DNS sorgu adından, gruplama için kullanılacak "temel alan adı"nı çıkarır.
+    """Sorgu adından, gruplama için temel alan adını çıkarır.
 
-    Naif yaklaşım sondan iki etiketi alır (`"sub.evil.com"` -> `"evil.com"`),
-    ancak çok parçalı public suffix'lere sahip alan adlarında
-    (`"sub.firma.com.tr"`, `"sub.firma.co.uk"`) bu, suffix'in kendisini
-    ("com.tr", "co.uk") temel alan adı sanar; bunun sonucunda birbiriyle
-    hiçbir ilgisi olmayan şirketlerin ".com.tr"/".co.uk" trafiği aynı
-    (src_ip, base_domain) kovasında toplanır — hem yanlış-pozitif
-    SEC-DNS-TUNNEL-001 bulgularına hem de bulgudaki `base_domain` kanıt
-    alanının anlamsız bir suffix'e (ör. gerçek saldırgan alan adı yerine
-    "com.tr") işaret etmesine yol açar.
+    Son iki etiketi almak "firma.com.tr"de "com.tr" verir: ilgisiz şirketlerin trafiği aynı kovada
+    toplanır, bulgudaki `base_domain` de saldırganın adını göstermez.
 
-    `config.DNS_TUNNEL_MULTI_LABEL_SUFFIXES` tam bir Public Suffix List
-    (PSL) değildir — offline çalışma gereksinimi nedeniyle internetten
-    PSL çekmek yerine en yaygın çok parçalı suffix'leri kapsayan küçük,
-    statik bir tablo kullanılır. Tabloda olmayan bir suffix ile
-    karşılaşılırsa eski (sondan-iki-etiket) davranışa sessizce geri döner.
+    `config.DNS_TUNNEL_MULTI_LABEL_SUFFIXES` tam bir Public Suffix List değil, çevrimdışı çalışmak
+    için tutulan küçük bir tablodur; tabloda olmayan son ekte son iki etiket kullanılır.
     """
     parts = query_name.split(".")
     if len(parts) < 2:
@@ -98,6 +92,50 @@ def carries_encoded_data(subdomain: str) -> bool:
         len(chunk) >= config.DNS_TUNNEL_MIN_CHUNK_LENGTH
         for chunk in re.split(r"[.-]", subdomain)
     ) or any(looks_generated(label) for label in subdomain.split("."))
+
+
+def _is_readable(subdomain: str) -> bool:
+    """Uzun parçaların hepsi sözcüklerden mi oluşuyor (`greenbluekitchen.zendesk.com`)?"""
+    return not any(looks_generated(label) for label in subdomain.split(".")) and all(
+        _is_mostly_words(chunk) and shannon_entropy(chunk) >= _MIN_WORD_ENTROPY
+        for chunk in re.split(r"[.-]", subdomain)
+        if len(chunk) >= config.DNS_TUNNEL_MIN_CHUNK_LENGTH
+    )
+
+
+def is_address_lookup(subdomain: str) -> bool:
+    """Ters yazılmış bir IP adresiyle mi başlıyor (`4.3.2.1.zen`)? Kara liste ve ASN sorguları böyledir."""
+    labels = subdomain.split(".")
+    if len(labels) >= 32 and all(re.fullmatch(r"[0-9a-f]", label) for label in labels[:32]):
+        zone = labels[32:]
+    elif len(labels) >= 4 and all(label.isdecimal() and int(label) <= 255 for label in labels[:4]):
+        zone = labels[4:]
+    else:
+        return False
+    # Listenin adı kısadır (`origin.asn`); uzun etiket, IP'nin arkasına saklanan veridir.
+    return all(label.isalpha() for label in zone) and sum(map(len, zone)) <= _MAX_ZONE_LENGTH
+
+
+def is_scattered_data(subdomain: str) -> bool:
+    """Veri, uzunluk ölçüsünün altında kalan kısa etiketlere mi bölünmüş (`k3xq7za.p0wm2jd.…`)?"""
+    joined = re.sub(r"[.-]", "", subdomain)
+    return (
+        len(joined) >= _MIN_SCATTERED_LENGTH and looks_generated(joined) and not is_address_lookup(subdomain)
+        and _rare_pair_ratio(joined) >= config.DGA_MIN_RARE_PAIR_RATIO
+    )
+
+
+def is_weak_carrier(subdomain: str, is_suspicious_type: bool) -> bool:
+    """Veri taşıyabilen ama sıradan bir servisin de kullandığı ad mı?
+
+    Kiracı başına alt alan veren servisler (zendesk, sharepoint) ve posta sunucusunun kara liste
+    sorguları dakikada 30 farklı adı aşıyor, her ofis ağında CRITICAL tünel çıkıyordu.
+    """
+    if is_address_lookup(subdomain):
+        return True
+    if is_suspicious_type:
+        return False
+    return _is_readable(subdomain) if carries_encoded_data(subdomain) else is_scattered_data(subdomain)
 
 
 def is_digest_lookup(subdomain: str) -> bool:
@@ -197,20 +235,11 @@ def collect_unique_query_domains(packets: list[PacketInfo]) -> dict[str, list[Pa
 
 
 def earliest_packet(packets: list[PacketInfo]) -> PacketInfo:
-    """Listedeki en erken paketi döndürür; BOZUK zaman damgalarını atlar.
+    """Listedeki en erken paketi döndürür; BOZUK zaman damgalarını (`epoch_time=0.0`) atlar.
 
-    Parser, okunamayan bir zaman damgasını `epoch_time=0.0` sentinel'i ile
-    işaretleyip paketi listede tutar (bkz. parser._parse_single_packet).
-    Düz bir `min(..., key=epoch_time)` bu sentinel'i her zaman "en erken"
-    seçer; sonuçta bulgunun `timestamp` alanı ve kanıttaki "İlk Görülme"
-    değeri raporda 1970-01-01 olarak görünür — capture'ın gerçek zamanıyla
-    hiç ilgisi olmayan bir tarih. statistics.py aynı sentinel'i zaman bazlı
-    hesaplardan zaten dışlıyor; bu yardımcı, aynı korumayı DNS tabanlı
-    kurallara (long-domain, DGA) taşır.
-
-    Hiç geçerli zamanlı paket yoksa elde olan en iyi veriye düşülür:
-    bulgu üretilmemesindense 0.0 zamanlı bulgu üretmek yeğdir (kanıt kaybı
-    olmaz, kural sessizce kaybolmaz).
+    Düz bir `min()` onları her zaman seçer ve bulgunun "İlk Görülme" alanına 1970-01-01 yazardı.
+    Hiç geçerli zamanlı paket yoksa yine bir paket döner: 0.0 zamanlı bulgu, kaybolan bulgudan
+    iyidir.
     """
     valid = [p for p in packets if p.epoch_time > 0]
     return min(valid or packets, key=lambda p: p.epoch_time)

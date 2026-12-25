@@ -10,6 +10,7 @@ olmayan bir inceleme istasyonunda da tek dosya olarak açılabilmelidir.
 import base64
 import io
 import math
+import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -26,25 +27,11 @@ import config
 from modules.models import GeneralStatistics
 from modules.presentation import format_bytes
 
-# GÜVENLİK: matplotlib, etiket metinlerindeki "$...$" çiftlerini varsayılan
-# olarak TeX matematik ifadesi (mathtext) sayıp ayrıştırır. Grafik etiketleri
-# capture'dan gelen -- yani SALDIRGANIN KONTROLÜNDEKİ -- hostname'leri içerir
-# (bkz. ip_hostname_map; DNS yanıtlarından türetilir). Ayrıştırılamayan bir
-# ifade ValueError fırlatır ve bu istisna ChartBuilder ile main() arasında
-# hiçbir yerde yakalanmaz: RAPOR HİÇ ÜRETİLEMEZ.
-#
-# Yani hedef ağda "a$$b.example.com" gibi bir alan adının çözümlenmesini
-# sağlayabilen bir saldırgan, kendi trafiğinin adli raporunun hiç
-# oluşturulmamasını sağlayabiliyordu -- delili yok etmeye yakın bir etki.
-# Doğrulanan payload'lar: "a$$b.com", "a$\frac{1}$b.com", "a$\nonexistentcmd$b.com".
-#
-# `text.parse_math=False` mathtext ayrıştırmasını tümüyle kapatır; "$" düz bir
-# karakter olarak basılır. Etiketleri tek tek kaçırmak yerine bunun seçilmesi
-# bilinçlidir: sonradan eklenen her grafik de kendiliğinden korunur.
-#
-# `matplotlib.use()`'un aksine bu ayarın import'lardan ÖNCE olması gerekmez --
-# rcParams render anında okunur -- bu yüzden import bloğunun altında duruyor
-# (E402: import'lar dosyanın başında kalsın).
+# GÜVENLİK: matplotlib etiketlerdeki "$...$" çiftini TeX ifadesi sayar; çözülemeyen ifade
+# ValueError fırlatır ve rapor hiç üretilemez. Etiketler kayıttaki ad çözümlemelerinden,
+# yani saldırganın denetimindeki metinden gelir: "a$$b.com" çözülmesini sağlayan biri kendi
+# trafiğinin raporunu engelleyebiliyordu. Etiketleri tek tek kaçırmak yerine ayrıştırma
+# kapatılır; sonradan eklenen grafikler de korunur.
 matplotlib.rcParams["text.parse_math"] = False
 
 
@@ -68,6 +55,17 @@ class ChartSection:
     val_header: str
 
 
+def _time_label(epoch: float, time_format: str) -> str:
+    """Zaman çizelgesi etiketi. Takvime sığmayan değer ham yazılır.
+
+    Bozuk zaman damgalı (yıl 53827) tek bir paket, HTML ve PDF raporunun tamamını düşürüyordu.
+    """
+    try:
+        return datetime.fromtimestamp(epoch, tz=UTC).strftime(time_format)
+    except (ValueError, OverflowError, OSError):
+        return f"{epoch:.15g}"
+
+
 class ChartBuilder:
     """İstatistik verilerinden base64 kodlu PNG grafikler ve detay tabloları inşa eder.
 
@@ -87,25 +85,13 @@ class ChartBuilder:
     def protocol_distribution_chart(
         self, distribution: dict[str, int]
     ) -> tuple[str | None, list[TableRow]]:
-        """Protokol dağılımı için yatay bar grafiği ve analist veri tablosu üretir.
+        """Protokol dağılımı için yatay bar grafiği ve veri tablosu üretir.
 
-        NEDEN PASTA DEĞİL: Gerçek trafikte protokol dağılımı neredeyse her
-        zaman tek bir protokolün ezici üstünlüğüyle gelir. Ölçülen bir
-        capture'da 233.136 TLS paketine karşılık 328 DNS ve 26 NTP paketi
-        vardı; yani oran 9000:1. Pasta grafiğinde bu, %98,4'lük tek bir
-        daire ve gözle görülemeyen -bir çizgiden ince- dilimler demekti;
-        legend "NTP (%0.0)" yazıyordu. Oysa adli analizde ilginç olan
-        genellikle ezici çoğunluk DEĞİL, tam da o uzun kuyruktur: 26 paketlik
-        beklenmedik bir protokol, 233 bin paketlik sıradan HTTPS trafiğinden
-        çok daha anlamlıdır.
+        NEDEN PASTA DEĞİL: gerçek bir kayıtta 233.136 TLS paketine karşılık 328 DNS ve 26 NTP paketi
+        vardı. Pastada bunlar görünmez, oysa adli analizde ilginç olan o uzun kuyruktur.
 
-        Yatay bar + gerektiğinde LOGARİTMİK x ekseni bu kuyruğu görünür kılar.
-        Ölçek koşulludur: en büyük/en küçük oranı
-        `_LOG_SCALE_RATIO_THRESHOLD`'un altındaysa doğrusal ölçek daha dürüst
-        ve okunaklıdır. Hangi ölçeğin kullanıldığı eksen etiketine yazılır ki
-        logaritmik bir grafik yanlışlıkla doğrusal okunmasın; ayrıca her
-        barın ucuna GERÇEK sayı ve yüzde yazılır, dolayısıyla görsel oran
-        yanıltsa bile veri tam olarak okunabilir.
+        En büyük/en küçük oranı `_LOG_SCALE_RATIO_THRESHOLD`'u aşarsa x ekseni logaritmiktir. Ölçek
+        eksen etiketine, gerçek sayı ve yüzde her barın ucuna yazılır ki grafik yanıltmasın.
         """
         if not distribution:
             return None, []
@@ -117,33 +103,10 @@ class ChartBuilder:
         labels = [label for label, _ in reversed(items)]
         values = [value for _, value in reversed(items)]
 
-        smallest = min(v for v in values if v > 0) if any(values) else 1
-        use_log = max(values) / smallest >= self._LOG_SCALE_RATIO_THRESHOLD
-
         fig, ax = plt.subplots(figsize=self._FIGSIZE, dpi=self._DPI)
         bars = ax.barh(labels, values, color="#2563eb")
         ax.set_title("Protokol Dağılımı")
-
-        if use_log:
-            self._apply_log_scale(ax)
-            # Log ekseninde bar tabanı 0 olamaz; sol sınır 1 paketin biraz
-            # altına çekilir ki en küçük protokolün barı da görünür kalsın.
-            ax.set_xlim(left=0.7, right=max(values) * 3)
-            ax.set_xlabel("Paket Sayısı (logaritmik ölçek)")
-        else:
-            ax.set_xlim(right=max(values) * 1.25)
-            ax.set_xlabel("Paket Sayısı")
-
-        for bar, value in zip(bars, values, strict=True):
-            ax.annotate(
-                f"{value:,} ({value / total:.1%})",
-                xy=(bar.get_width(), bar.get_y() + bar.get_height() / 2),
-                xytext=(4, 0),
-                textcoords="offset points",
-                va="center",
-                fontsize=8,
-            )
-
+        self._scale_and_annotate(ax, bars, values, [f"{value:,} ({value / total:.1%})" for value in values])
         fig.tight_layout()
 
         table_data = [
@@ -174,24 +137,11 @@ class ChartBuilder:
         transport: dict[str, int],
         application: dict[str, int],
     ) -> tuple[str | None, list[TableRow]]:
-        """Ağ / taşıma / uygulama katmanlarının her birini ayrı ayrı gösterir.
+        """Ağ, taşıma ve uygulama katmanlarının her birini ayrı gösterir.
 
-        Neden `protocol_distribution_chart`'a ek olarak gerekli: o grafik her
-        paketi TEK BİR kez, tespit edilebilen EN ÜST katmanın adıyla sayar.
-        Bu, "hangi uygulama trafiği var" sorusunu yanıtlar ama katmanları
-        birbirinin üstüne katlar: 233.136 TLS paketinin aynı zamanda 233.136
-        TCP paketi olduğu görünmez, çünkü o paketler TCP olarak hiç sayılmaz.
-        Analistin sorduğu "bu capture'da taşıma katmanında ne var" ya da
-        "kaç paketin uygulama protokolü belirlenemedi" soruları o grafikten
-        cevaplanamaz.
-
-        Üç dağılımın her biri toplam paket sayısına eşittir (eksik katmanlar
-        "UNKNOWN" altında sayılır), dolayısıyla katmanlar birbiriyle
-        karşılaştırılabilir.
-
-        Ölçek ve etiketleme `protocol_distribution_chart` ile aynı kuralları
-        izler (koşullu logaritmik eksen, bar ucunda gerçek sayı + yüzde), ki
-        iki grafik yan yana dururken aynı dilde konuşsunlar.
+        `protocol_distribution_chart` her paketi bir kez, en üst katmanın adıyla sayar; 233 bin TLS
+        paketinin aynı zamanda TCP olduğu orada görünmez. Burada her katmanın toplamı paket sayısına
+        eşittir (eksik katman "UNKNOWN"). Ölçek ve etiket kuralları iki grafikte aynıdır.
         """
         layers = (network, transport, application)
         if not any(layers):
@@ -229,46 +179,18 @@ class ChartBuilder:
         height = max(self._FIGSIZE[1], 0.34 * len(bar_values) + 1.4)
         fig, ax = plt.subplots(figsize=(self._FIGSIZE[0], height), dpi=self._DPI)
 
-        positions = range(len(bar_values))
-        bars = ax.barh(
-            list(positions),
-            list(reversed(bar_values)),
-            color=list(reversed(bar_colors)),
-        )
-        ax.set_yticks(list(positions))
-        ax.set_yticklabels(list(reversed(bar_labels)))
+        positions = list(range(len(bar_values)))
+        drawn_values = bar_values[::-1]
+        bars = ax.barh(positions, drawn_values, color=bar_colors[::-1])
+        ax.set_yticks(positions)
+        ax.set_yticklabels(bar_labels[::-1])
         ax.set_title("Katman Bazlı Protokol Dağılımı")
 
-        drawn_values = list(reversed(bar_values))
-        smallest = min(v for v in drawn_values if v > 0)
-        if max(drawn_values) / smallest >= self._LOG_SCALE_RATIO_THRESHOLD:
-            self._apply_log_scale(ax)
-            ax.set_xlim(left=0.7, right=max(drawn_values) * 3)
-            ax.set_xlabel("Paket Sayısı (logaritmik ölçek)")
-        else:
-            ax.set_xlim(right=max(drawn_values) * 1.25)
-            ax.set_xlabel("Paket Sayısı")
+        self._scale_and_annotate(ax, bars, drawn_values, [f"{value:,}" for value in drawn_values])
 
-        for bar, value in zip(bars, drawn_values, strict=True):
-            ax.annotate(
-                f"{value:,}",
-                xy=(bar.get_width(), bar.get_y() + bar.get_height() / 2),
-                xytext=(4, 0),
-                textcoords="offset points",
-                va="center",
-                fontsize=8,
-            )
-
-        handles = [
-            plt.Rectangle((0, 0), 1, 1, color=color)
-            for (name, color), distribution in zip(self._PROTOCOL_LAYERS, layers, strict=True)
-            if distribution
-        ]
-        names = [
-            name
-            for (name, _color), distribution in zip(self._PROTOCOL_LAYERS, layers, strict=True)
-            if distribution
-        ]
+        shown = [layer for layer, items in zip(self._PROTOCOL_LAYERS, layers, strict=True) if items]
+        handles = [plt.Rectangle((0, 0), 1, 1, color=color) for _, color in shown]
+        names = [name for name, _ in shown]
         # loc="best": barlar katman içinde azalan sırada olduğu için boş alan
         # genellikle sağ altta kalır, ama tek satırlık bir katman varsa orası
         # dolu olabilir. Sabit bir köşe seçmek yerine matplotlib'in çakışmayı
@@ -376,14 +298,10 @@ class ChartBuilder:
         # Bir günü aşan capture'da yalnızca saat yazmak iki farklı günü aynı gösterir.
         multi_day = items[-1][0] - items[0][0] >= 86400
         time_format = "%d.%m %H:%M:%S" if multi_day else "%H:%M:%S"
-        formatted_labels = [
-            datetime.fromtimestamp(ts, tz=UTC).strftime(time_format) for ts, _ in items
-        ]
+        formatted_labels = [_time_label(ts, time_format) for ts, _ in items]
         bin_width, bins = self._resample_timeline(items)
         values = [count for _, count in bins]
-        bin_labels = [
-            datetime.fromtimestamp(ts, tz=UTC).strftime(time_format) for ts, _ in bins
-        ]
+        bin_labels = [_time_label(ts, time_format) for ts, _ in bins]
 
         fig, ax = plt.subplots(figsize=self._FIGSIZE, dpi=self._DPI)
         ax.plot(range(len(values)), values, color="#dc2626", linewidth=1.5)
@@ -400,6 +318,30 @@ class ChartBuilder:
 
         table_data = self._build_timeline_table(items, formatted_labels)
         return self._to_base64(fig), table_data
+
+    @classmethod
+    def _scale_and_annotate(cls, ax: plt.Axes, bars: Sequence, values: list[int], texts: list[str]) -> None:
+        """Yatay barların eksenini seçer (gerekirse logaritmik) ve ucuna gerçek değeri yazar."""
+        smallest = min((value for value in values if value > 0), default=1)
+        if max(values) / smallest >= cls._LOG_SCALE_RATIO_THRESHOLD:
+            cls._apply_log_scale(ax)
+            # Log ekseninde bar tabanı 0 olamaz; sol sınır 1 paketin biraz
+            # altına çekilir ki en küçük protokolün barı da görünür kalsın.
+            ax.set_xlim(left=0.7, right=max(values) * 3)
+            ax.set_xlabel("Paket Sayısı (logaritmik ölçek)")
+        else:
+            ax.set_xlim(right=max(values) * 1.25)
+            ax.set_xlabel("Paket Sayısı")
+
+        for bar, text in zip(bars, texts, strict=True):
+            ax.annotate(
+                text,
+                xy=(bar.get_width(), bar.get_y() + bar.get_height() / 2),
+                xytext=(4, 0),
+                textcoords="offset points",
+                va="center",
+                fontsize=8,
+            )
 
     @staticmethod
     def _apply_log_scale(ax: plt.Axes) -> None:
@@ -477,7 +419,10 @@ class ChartBuilder:
         """
         buffer = io.BytesIO()
         try:
-            fig.savefig(buffer, format="png", bbox_inches="tight")
+            with warnings.catch_warnings():
+                # Yazı tipinde olmayan karakter kutu olarak çizilir; tabloda metni zaten yazar.
+                warnings.filterwarnings("ignore", message="Glyph .* missing", category=UserWarning)
+                fig.savefig(buffer, format="png", bbox_inches="tight")
             return base64.b64encode(buffer.getvalue()).decode("ascii")
         finally:
             plt.close(fig)
@@ -499,145 +444,115 @@ def build_chart_sections(
     """
     charts: list[ChartSection] = []
 
-    img, table = chart_builder.protocol_distribution_chart(
-        statistics.protocol_distribution
+    def add(chart: tuple[str | None, list[TableRow]], **texts: str) -> None:
+        image, table = chart
+        if image:
+            charts.append(ChartSection(image=image, table=table, **texts))
+
+    add(
+        chart_builder.protocol_distribution_chart(
+            statistics.protocol_distribution
+        ),
+        id="protocol_distribution",
+        title="Protokol Dağılımı",
+        description=(
+            "Yakalanan her paket, tespit edilebilen en üst katmanın protokolüyle "
+            "tam olarak bir kez sayılır (uygulama → taşıma → ağ katmanı). Tek bir "
+            "protokolün baskın olduğu capture'larda küçük protokollerin de "
+            "görünebilmesi için ölçek logaritmik olabilir; bar uçlarındaki "
+            "sayılar her zaman gerçek paket sayısıdır."
+        ),
+        val_header="Paket Sayısı",
     )
-    if img:
-        charts.append(
-            ChartSection(
-                id="protocol_distribution",
-                title="Protokol Dağılımı",
-                description=(
-                    "Yakalanan her paket, tespit edilebilen en üst katmanın protokolüyle "
-                    "tam olarak bir kez sayılır (uygulama → taşıma → ağ katmanı). Tek bir "
-                    "protokolün baskın olduğu capture'larda küçük protokollerin de "
-                    "görünebilmesi için ölçek logaritmik olabilir; bar uçlarındaki "
-                    "sayılar her zaman gerçek paket sayısıdır."
-                ),
-                image=img,
-                table=table,
-                val_header="Paket Sayısı",
-            )
-        )
 
     # Protokol grafiğinin hemen ardında: o grafik her paketi yalnızca en
     # üst katmanıyla sayar, bu grafik ise üç katmanın her birini ayrı ayrı
     # gösterir (bkz. ChartBuilder.layered_protocol_chart).
-    img, table = chart_builder.layered_protocol_chart(
-        statistics.network_protocol_distribution,
-        statistics.transport_protocol_distribution,
-        statistics.application_protocol_distribution,
+    add(
+        chart_builder.layered_protocol_chart(
+            statistics.network_protocol_distribution,
+            statistics.transport_protocol_distribution,
+            statistics.application_protocol_distribution,
+        ),
+        id="layered_protocol_distribution",
+        title="Katman Bazlı Protokol Dağılımı",
+        description=(
+            "Ağ, taşıma ve uygulama katmanlarının her biri ayrı ayrı. Bir üstteki "
+            "grafik her paketi yalnızca en üst katmanıyla saydığı için, örneğin "
+            "TLS paketlerinin aynı zamanda TCP paketi olduğu orada görünmez. "
+            "Uygulama katmanındaki \"Belirlenemedi\" satırı, protokolü tespit "
+            "edilemeyen paketleri gösterir."
+        ),
+        val_header="Paket Sayısı",
     )
-    if img:
-        charts.append(
-            ChartSection(
-                id="layered_protocol_distribution",
-                title="Katman Bazlı Protokol Dağılımı",
-                description=(
-                    "Ağ, taşıma ve uygulama katmanlarının her biri ayrı ayrı. Bir üstteki "
-                    "grafik her paketi yalnızca en üst katmanıyla saydığı için, örneğin "
-                    "TLS paketlerinin aynı zamanda TCP paketi olduğu orada görünmez. "
-                    "Uygulama katmanındaki \"Belirlenemedi\" satırı, protokolü tespit "
-                    "edilemeyen paketleri gösterir."
-                ),
-                image=img,
-                table=table,
-                val_header="Paket Sayısı",
-            )
-        )
 
-    img, table = chart_builder.top_hosts_chart(
-        statistics.top_source_ips,
-        "En Aktif Hostlar (Top Talkers)",
-        "Paket Sayısı",
-        hostname_map=statistics.ip_hostname_map,
+    add(
+        chart_builder.top_hosts_chart(
+            statistics.top_source_ips,
+            "En Aktif Hostlar (Top Talkers)",
+            "Paket Sayısı",
+            hostname_map=statistics.ip_hostname_map,
+        ),
+        id="top_talkers",
+        title="En Aktif Hostlar (Top Talkers)",
+        description="Ağ üzerinde en yüksek miktarda paket üreten/gönderen kaynak IP adresleri.",
+        val_header="Paket Sayısı",
     )
-    if img:
-        charts.append(
-            ChartSection(
-                id="top_talkers",
-                title="En Aktif Hostlar (Top Talkers)",
-                description="Ağ üzerinde en yüksek miktarda paket üreten/gönderen kaynak IP adresleri.",
-                image=img,
-                table=table,
-                val_header="Paket Sayısı",
-            )
-        )
 
-    img, table = chart_builder.top_hosts_chart(
-        statistics.top_bandwidth_hosts,
-        "En Yüksek Bant Genişliği Kullananlar",
-        "Boyut",
-        value_formatter=format_bytes,
-        hostname_map=statistics.ip_hostname_map,
+    add(
+        chart_builder.top_hosts_chart(
+            statistics.top_bandwidth_hosts,
+            "En Yüksek Bant Genişliği Kullananlar",
+            "Boyut",
+            value_formatter=format_bytes,
+            hostname_map=statistics.ip_hostname_map,
+        ),
+        id="top_bandwidth_hosts",
+        title="En Yüksek Bant Genişliği Kullananlar",
+        description="Toplam veri aktarım hacmi açısından ağ bant genişliğini en çok tüketen hostlar.",
+        val_header="Toplam Boyut",
     )
-    if img:
-        charts.append(
-            ChartSection(
-                id="top_bandwidth_hosts",
-                title="En Yüksek Bant Genişliği Kullananlar",
-                description="Toplam veri aktarım hacmi açısından ağ bant genişliğini en çok tüketen hostlar.",
-                image=img,
-                table=table,
-                val_header="Toplam Boyut",
-            )
-        )
 
-    img, table = chart_builder.port_distribution_chart(
-        dict(statistics.top_tcp_ports),
-        title=f"TCP Port Dağılımı (İlk {config.TOP_N_PORTS})",
+    add(
+        chart_builder.port_distribution_chart(
+            dict(statistics.top_tcp_ports),
+            title=f"TCP Port Dağılımı (İlk {config.TOP_N_PORTS})",
+        ),
+        id="port_distribution",
+        title="TCP Port Dağılımı",
+        description="Trafikte en sık hedef alınan ve kullanılan ilk TCP portlarının paket yoğunluğu.",
+        val_header="Paket Sayısı",
     )
-    if img:
-        charts.append(
-            ChartSection(
-                id="port_distribution",
-                title="TCP Port Dağılımı",
-                description="Trafikte en sık hedef alınan ve kullanılan ilk TCP portlarının paket yoğunluğu.",
-                image=img,
-                table=table,
-                val_header="Paket Sayısı",
-            )
-        )
 
     # `top_udp_ports` istatistik motorunda hesaplanıyordu ama rapora hiç
     # girmiyordu: DNS, DHCP, NTP ve günümüzde web trafiğinin büyük
     # bölümünü taşıyan QUIC/HTTP3 UDP üzerinde koşar, dolayısıyla yalnızca
     # TCP portlarını göstermek capture'ın önemli bir kısmını görünmez
     # bırakıyordu.
-    img, table = chart_builder.port_distribution_chart(
-        dict(statistics.top_udp_ports),
-        title=f"UDP Port Dağılımı (İlk {config.TOP_N_PORTS})",
-        color="#7c3aed",
+    add(
+        chart_builder.port_distribution_chart(
+            dict(statistics.top_udp_ports),
+            title=f"UDP Port Dağılımı (İlk {config.TOP_N_PORTS})",
+            color="#7c3aed",
+        ),
+        id="udp_port_distribution",
+        title="UDP Port Dağılımı",
+        description=(
+            "UDP üzerinde en sık görülen portlar (DNS, DHCP, NTP, QUIC/HTTP3 vb.) "
+            "ve paket yoğunlukları."
+        ),
+        val_header="Paket Sayısı",
     )
-    if img:
-        charts.append(
-            ChartSection(
-                id="udp_port_distribution",
-                title="UDP Port Dağılımı",
-                description=(
-                    "UDP üzerinde en sık görülen portlar (DNS, DHCP, NTP, QUIC/HTTP3 vb.) "
-                    "ve paket yoğunlukları."
-                ),
-                image=img,
-                table=table,
-                val_header="Paket Sayısı",
-            )
-        )
 
-    img, table = chart_builder.timeline_chart(statistics.timeline)
-    if img:
-        charts.append(
-            ChartSection(
-                id="timeline",
-                title="Zaman Çizelgesi (Paket Trafiği)",
-                description=(
-                    "Analiz edilen zaman aralığı boyunca ağ trafiğinde meydana gelen "
-                    "anlık yoğunlaşma ve dalgalanmalar."
-                ),
-                image=img,
-                table=table,
-                val_header="Paket Sayısı",
-            )
-        )
+    add(
+        chart_builder.timeline_chart(statistics.timeline),
+        id="timeline",
+        title="Zaman Çizelgesi (Paket Trafiği)",
+        description=(
+            "Analiz edilen zaman aralığı boyunca ağ trafiğinde meydana gelen "
+            "anlık yoğunlaşma ve dalgalanmalar."
+        ),
+        val_header="Paket Sayısı",
+    )
 
     return charts

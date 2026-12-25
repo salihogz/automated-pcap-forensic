@@ -131,6 +131,7 @@ def analyze_packets(
     settings = config.current_settings()
     if intel_limit is not None:
         settings["THREAT_INTEL_MAX_IPS"] = intel_limit
+    changed_settings = config.changed_settings(settings)
 
     statistics = build_general_statistics(packets)
     statistics.capture_notes = list(capture_notes)
@@ -138,6 +139,7 @@ def analyze_packets(
 
     detector = ThreatDetector(statistics)
     findings = detector.detect(packets)
+    statistics.top_connections = detector.top_connections
     failed_rules = list(detector.failed_rules)
 
     threat_intel, intel_coverage = _query_threat_intel(
@@ -163,7 +165,8 @@ def analyze_packets(
         threat_intel=threat_intel,
         duration_seconds=perf_counter() - start_time,
         details=AnalysisDetails(
-            failed_rules=tuple(failed_rules), intel=intel_coverage, settings=settings
+            failed_rules=tuple(failed_rules), intel=intel_coverage, settings=settings,
+            changed_settings=changed_settings,
         ),
     )
 

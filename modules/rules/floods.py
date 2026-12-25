@@ -8,7 +8,7 @@ from collections.abc import Iterator
 
 import config
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
-from modules.rules.connections import connection_key, is_initial_syn
+from modules.rules.connections import ConnectionKey, connection_key, is_initial_syn
 from modules.rules.context import DetectionContext
 from modules.rules.windows import slide_count_windows
 
@@ -76,23 +76,50 @@ def _drop_ping_fragments(packets: list[PacketInfo]) -> list[PacketInfo]:
     return messages if explained else packets
 
 
+def _explained_connections(ctx: DetectionContext) -> set[ConnectionKey]:
+    """SYN'i selden başka bir nedeni olabilecek bağlantılar.
+
+    Yük dengeleyici sunucuyu SYN, SYN-ACK, RST ile yoklar; 9 saniyede 600 yoklama HIGH sayılıyordu.
+    Yalnız istemci yönü yakalanmış kalabalık bir web sunucusunda ise yanıt hiç görünmez. İkisini de
+    saldırgan taklit edebilir (gerçek adresli bir selde de çekirdek SYN-ACK'e RST döner); bu yüzden
+    yalnız önem düşer. Yanıtsız ya da yalnız ACK'le sürdürülen bağlantı burada yoktur.
+    """
+    speakers = {packet.src_ip for packet in ctx.packets if packet.transport_protocol == "TCP"}
+    explained = {
+        flow.key for flow in ctx.flows
+        if flow.protocol == "TCP" and flow.established and not flow.received_packets and flow.sent_packets >= 3
+        and flow.dst_ip not in speakers
+    }
+    answered: dict[ConnectionKey, str | None] = {}  # SYN-ACK alan istemci
+    for packet in ctx.packets:
+        if packet.transport_protocol != "TCP" or not (flags := packet.tcp_flags):
+            continue
+        if "S" in flags and "A" in flags:
+            answered[connection_key(packet)] = packet.dst_ip
+        elif "R" in flags and answered.get(key := connection_key(packet)) == packet.src_ip:
+            explained.add(key)
+    return explained
+
+
+_EXPLAINED = (
+    " Bağlantıların çoğu yanıtlanıp hemen kapatılmış ya da sunucunun yanıtları kayda hiç girmemiş; yük "
+    "dengeleyicinin sağlık denetimi ve tek yönlü yakalanmış yoğun trafik de böyle görünür."
+)
+
+
 def detect_syn_flood(ctx: DetectionContext) -> list[ThreatFinding]:
     """Tek bir hedef servise yönelen hacimsel SYN yoğunluğunu tespit eder.
 
-    NEDEN AYRI BİR KURAL: Mevcut kuralların hiçbiri bu senaryoyu görmüyordu.
-    `detect_syn_scan` tek kaynaktan ÇOK SAYIDA FARKLI PORTA bakar; flood
-    ise TEK PORTA yığılır, dolayısıyla o kuralın eşiğini hiç zorlamaz.
-    `detect_failed_tcp_connections` ise yalnızca YANITSIZ SYN'leri sayar;
-    hedef SYN-ACK ile cevap veriyorsa (yani sunucu ayaktayken yapılan
-    sıradan bir flood) hiçbir SYN "başarısız" görünmez. İstemcinin de
-    sürdürdüğü bağlantılar (`served_connections`) ise sayılmaz: yoğun ama
-    sağlıklı bir web sunucusu flood altında görünüyordu. Sonuç, saniyede
-    yüzlerce SYN alan bir servisin raporda hiç yer almamasıydı.
+    `detect_syn_scan` çok sayıda farklı porta bakar, `detect_failed_tcp_connections` yalnız
+    yanıtsız SYN'leri sayar; ayakta kalıp SYN-ACK veren sunucuya yapılan flood ikisinde de
+    görünmez. İstemcinin sürdürdüğü bağlantılar (`served_connections`) sayılmaz: yoğun ama
+    sağlıklı bir web sunucusu flood altında görünüyordu.
 
-    HEDEFE göre gruplanır (kaynağa değil): flood'larda kaynak IP'ler
-    genellikle sahtedir (spoofed) ve her paket farklı bir kaynaktan
-    geliyormuş gibi görünür; kaynağa göre gruplamak saldırıyı binlerce
-    tek paketlik kovaya bölerek görünmez kılardı.
+    Açıklanabilen bağlantılar düşülünce eşiğin altında kalan yoğunluk LOW'dur
+    (bkz. `_explained_connections`).
+
+    HEDEFE göre gruplanır: flood'da kaynak IP'ler çoğu zaman sahtedir, kaynağa göre gruplamak
+    saldırıyı binlerce tek paketlik kovaya bölerdi.
     """
     logger.info("SYN Flood kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []
@@ -101,6 +128,7 @@ def detect_syn_flood(ctx: DetectionContext) -> list[ThreatFinding]:
     threshold = config.SYN_FLOOD_PACKET_THRESHOLD
 
     reported: set[str] = set()
+    explained: set[ConnectionKey] | None = None
     # (dst_ip, dst_port) -> saf SYN paketleri
     target_buckets: dict[tuple[str, int], list[PacketInfo]] = defaultdict(list)
 
@@ -139,15 +167,21 @@ def detect_syn_flood(ctx: DetectionContext) -> list[ThreatFinding]:
             source = next(iter(sources)) if len(sources) == 1 else "VARIOUS"
 
             reported.add(dst_ip)
+            is_explained = False
+            if count < threshold * config.SYN_FLOOD_EXPLAINED_FACTOR:
+                if explained is None:
+                    explained = _explained_connections(ctx)
+                # Bağlantı başına tek SYN düşülür: aynı bağlantıyı yineleyen sel açıklanmış sayılmaz.
+                is_explained = count - len({connection_key(p) for p in window_pkts} & explained) < threshold
             findings.append(
                 ThreatFinding(
                     rule_id="SEC-SYN-FLOOD-001",
                     title="TCP SYN Flood Saldırısı Tespiti",
-                    severity=ThreatSeverity.HIGH,
+                    severity=ThreatSeverity.LOW if is_explained else ThreatSeverity.HIGH,
                     description=(
                         f"{where} {time_window} saniye içinde "
                         f"{count} adet TCP SYN paketi gönderildi "
-                        f"({len(sources)} farklı kaynak IP)."
+                        f"({len(sources)} farklı kaynak IP)." + (_EXPLAINED if is_explained else "")
                     ),
                     evidence={
                         "packet_count": count,
@@ -168,24 +202,8 @@ def detect_syn_flood(ctx: DetectionContext) -> list[ThreatFinding]:
     return findings
 
 
-def detect_icmp_flood(ctx: DetectionContext) -> list[ThreatFinding]:
-    """ICMP ve ICMPv6 Flood DoS/DDoS saldırılarını tespit eder.
-
-    Kurbanın echo YANITLARI sayılmaz: 100 ping'e 100 yanıt dönen hedef de
-    saldırgan olarak raporlanıyordu. Karşılığında istek bulunmayan yanıtlar
-    (yansıtmalı/smurf saldırısı) sayılmaya devam eder.
-
-    Hata mesajlarında (ulaşılamadı, süre doldu) aynı ölçü geçerlidir: ağ geçidi,
-    durmadan ölü adres arayan bir makineye yüzlerce "ulaşılamadı" döner ve saldırgan
-    sanılırdı. Hedef onları doğuracak kadar paket göndermediyse sayılırlar; hata
-    mesajıyla yapılan flood (BlackNurse) böyle görünür.
-    """
-    logger.info("ICMP Flood kuralı çalıştırılıyor...")
-    findings: list[ThreatFinding] = []
-
-    time_window = config.ICMP_FLOOD_TIME_WINDOW_SECONDS
-    threshold = config.ICMP_FLOOD_PACKET_THRESHOLD
-
+def _collect_icmp_candidates(ctx: DetectionContext, threshold: int) -> list[tuple[str, str, list[PacketInfo]]]:
+    """(kaynak, hedef, sayılacak ICMP paketleri); eşiği ancak birlikte aşan kaynaklar "VARIOUS" olur."""
     pair_buckets: dict[tuple[str, str], list[PacketInfo]] = defaultdict(list)
     # Yalnız gerekirse bir kez hesaplanır.
     sent_counts: Counter[str | None] | None = None
@@ -234,8 +252,28 @@ def detect_icmp_flood(ctx: DetectionContext) -> list[ThreatFinding]:
         else:
             spread[dst_ip] += icmp_pkts
 
-    candidates += [("VARIOUS", dst_ip, pkts) for dst_ip, pkts in spread.items() if len(pkts) >= threshold]
-    for src_ip, dst_ip, icmp_pkts in candidates:
+    return candidates + [("VARIOUS", dst_ip, pkts) for dst_ip, pkts in spread.items() if len(pkts) >= threshold]
+
+
+def detect_icmp_flood(ctx: DetectionContext) -> list[ThreatFinding]:
+    """ICMP ve ICMPv6 Flood DoS/DDoS saldırılarını tespit eder.
+
+    Kurbanın echo YANITLARI sayılmaz: 100 ping'e 100 yanıt dönen hedef de
+    saldırgan olarak raporlanıyordu. Karşılığında istek bulunmayan yanıtlar
+    (yansıtmalı/smurf saldırısı) sayılmaya devam eder.
+
+    Hata mesajlarında (ulaşılamadı, süre doldu) aynı ölçü geçerlidir: ağ geçidi,
+    durmadan ölü adres arayan bir makineye yüzlerce "ulaşılamadı" döner ve saldırgan
+    sanılırdı. Hedef onları doğuracak kadar paket göndermediyse sayılırlar; hata
+    mesajıyla yapılan flood (BlackNurse) böyle görünür.
+    """
+    logger.info("ICMP Flood kuralı çalıştırılıyor...")
+    findings: list[ThreatFinding] = []
+
+    time_window = config.ICMP_FLOOD_TIME_WINDOW_SECONDS
+    threshold = config.ICMP_FLOOD_PACKET_THRESHOLD
+
+    for src_ip, dst_ip, icmp_pkts in _collect_icmp_candidates(ctx, threshold):
         sorted_pkts = sorted(icmp_pkts, key=lambda p: p.epoch_time)
 
         for left, right in slide_count_windows(sorted_pkts, time_window, threshold):

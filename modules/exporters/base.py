@@ -1,25 +1,10 @@
 # modules/exporters/base.py
 """
-Automated PCAP Forensic Analysis Tool - Export katmanının ortak sözleşmesi.
+Dışa aktarma biçimlerinin (JSON, CSV, PDF) ortak girdisi ve sözleşmesi.
 
-Her export biçimi (JSON / CSV / PDF) AYNI girdiyi tüketir: ``ExportPayload``.
-Bu, biçimlerin birbirinden bağımsız kalmasını sağlar (yeni bir biçim eklemek
-mevcutları değiştirmez -- OCP) ve daha önemlisi, pahalı ya da hataya açık
-türetmelerin YALNIZCA BİR KEZ yapılmasını garanti eder:
-
-* ``sha256`` -- kaynak capture'ın tamamı okunarak hesaplanır. Her export
-  kendi hesaplasaydı 1,3 GB'lık bir delil dosyası dört kez okunurdu.
-* ``risk_summary`` -- eşik tablosu bir API sözleşmesidir (bkz. risk.py);
-  her biçimin kendi hesabını yapması, aynı capture için farklı risk seviyesi
-  bildiren iki çıktı üretme riski demektir.
-
-NEDEN uzlaşı ve sunum hesapları ortak modüllerden geliyor:
-``intel_consensus.summarize_threat_intel`` ve ``presentation`` tek doğruluk
-kaynağıdır. Özellikle TI uzlaşısı (consensus), "cevap verememe"yi "temiz"
-saymama kuralını taşır ve bu kural daha önce bir kez sessizce bozulmuştu (bkz.
-intel_consensus.py'deki uzun açıklama). PDF çıktısının kendi uzlaşı hesabını
-yapması, aynı IP için HTML'de "KISMİ TEMİZ", PDF'te "TEMİZ" yazan iki adli
-belge üretebilirdi.
+Pahalı ya da yoruma açık türetmeler BİR KEZ yapılır ve `ExportPayload` ile taşınır: SHA-256
+her biçimde hesaplansaydı 1,3 GB'lık delil dört kez okunurdu; risk ya da istihbarat uzlaşısı
+ayrı hesaplansaydı aynı IP bir belgede "KISMİ TEMİZ", ötekinde "TEMİZ" çıkabilirdi.
 """
 import logging
 from abc import ABC, abstractmethod

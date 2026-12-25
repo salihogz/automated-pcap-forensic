@@ -186,7 +186,7 @@ def test_setup_logging_sets_level_and_silences_scapy(tmp_path: Path, monkeypatch
 
 
 def test_setup_logging_creates_missing_log_directory(tmp_path: Path, monkeypatch):
-    """config.py klasör açmıyor; ilk çalıştırmada logs/ yokken araç çökmemeli."""
+    """config klasör açmıyor; ilk çalıştırmada logs/ yokken araç çökmemeli."""
     monkeypatch.setattr(config, "LOGS_DIR", tmp_path / "yeni" / "logs")
 
     main_module.setup_logging()
@@ -230,6 +230,7 @@ class _PipelinePatches:
         parser.duplicate_packets = 0
         detector = MagicMock()
         detector.detect.return_value = self.findings
+        detector.top_connections = []
 
         patches = [
             patch.object(analysis, "PCAPParser", return_value=parser),
@@ -436,7 +437,8 @@ def test_parse_arguments_rejects_unknown_format(monkeypatch):
 
 def test_parse_arguments_reads_intel_limit(monkeypatch):
     monkeypatch.setattr("sys.argv", ["main.py"])
-    assert main_module.parse_arguments().intel_limit == config.THREAT_INTEL_MAX_IPS
+    # Varsayılan analizde okunur: `--config` onu bu satırdan SONRA değiştirebilir.
+    assert main_module.parse_arguments().intel_limit is None
     monkeypatch.setattr("sys.argv", ["main.py", "--intel-limit", "7"])
     assert main_module.parse_arguments().intel_limit == 7
 

@@ -1,40 +1,14 @@
-"""HTML rapor üretim modülü — PCAP Forensic Analysis Tool.
+"""
+HTML rapor üretimi: analiz sonuçlarını tek dosyalık, çevrimdışı açılan bir rapora çevirir.
 
-Sorumluluk
-----------
-Bu modül; Statistics, Threat Detector (ve Threat Intel) çıktısını
-tek dosyalık, tamamen offline çalışan profesyonel bir HTML rapora
-dönüştürür. Görünüm (Jinja2 template) ile üretim mantığı (bu dosya)
-kesin olarak birbirinden ayrılmıştır.
-
-Mimari
-------
-    GeneralStatistics ─┐
-    Sequence[ThreatFinding] ─┼─> Reporter.generate() ─> report.html
-    dict[str, list[NormalizedIOCResult]] ─┤
-    ReportMetadata ─┘
-                    │
-                    ├─ ChartBuilder       (matplotlib -> base64 PNG & TableRow)
-                    └─ compute_risk_summary  (severity ağırlıklı skor)
-
-Neden bu ayrım (Single Responsibility + testability):
-    - ChartBuilder: yalnızca "veri -> görsel ve tablo" dönüşümünden sorumludur,
-      Jinja2'den veya dosya sisteminden habersizdir -> saf birim testi.
-    - compute_risk_summary: yalnızca "bulgu listesi -> risk skoru"
-      hesaplar, yan etkisi yoktur -> saf fonksiyon, saf test.
-    - Reporter: yalnızca orkestrasyon yapar (girdi doğrulama, çağrı
-      sırası, dosya yazma) -> mock'lanabilir bağımlılıklarla test edilir.
-
-Offline gereksinimi: Üretilen grafikler harici bir .png dosyasına referans
-vermez; base64 olarak HTML içine gömülür. Böylece rapor tek dosya olarak
-taşınabilir ve internet bağlantısı olmayan bir adli inceleme
-istasyonunda da açılabilir.
+Görünüm Jinja2 şablonundadır; veriyi görsele ve tabloya `ChartBuilder`, riske
+`compute_risk_summary` çevirir. `Reporter` yalnız bunları sıraya koyar ve dosyayı yazar.
+Grafikler base64 olarak gömülür: rapor, interneti olmayan inceleme makinesinde de açılır.
 """
 
 from __future__ import annotations
 
 import logging
-import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -45,14 +19,19 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from jinja2.exceptions import TemplateError, UndefinedError
 
 import config
+from modules.atomic_write import write_text
 from modules.charts import ChartBuilder, ChartSection, build_chart_sections
 from modules.integrity import compute_sha256
 from modules.intel_consensus import ThreatIntelSummary, summarize_threat_intel
 from modules.models import AnalysisDetails, GeneralStatistics, ThreatFinding
 from modules.output_paths import display_name, resolve_output_dir, resolve_output_stem
 from modules.presentation import (
+    ReportTable,
+    build_traffic_tables,
+    describe_changed_settings,
     describe_failed_rules,
     describe_intel_coverage,
+    describe_partly_read,
     describe_settings,
     format_risk_level,
     group_recurring_findings,
@@ -64,7 +43,6 @@ from modules.threat_intel import NormalizedIOCResult
 
 logger = logging.getLogger(__name__)
 
-_TEMPLATE_DIR: Final[Path] = Path(__file__).resolve().parent.parent / "templates"
 _TEMPLATE_NAME: Final[str] = "report.html.j2"
 # Sürüm tek kaynaktan (config) okunur; rapordaki "Araç Sürümü" alanı adli bir
 # belgenin parçası olduğu için bu değerin başka yerlerdeki sürümlerle
@@ -84,9 +62,6 @@ class ReportMetadata:
     analysis_duration_seconds: float
     sha256: str | None = None
     tool_version: str = _TOOL_VERSION
-    python_version: str = field(
-        default_factory=lambda: f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
-    )
     # UTC: rapordaki diğer tüm zamanlar UTC'dir; dilimi yazılmamış bir yerel saat
     # onlarla karıştırılırdı.
     generated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -108,7 +83,7 @@ class Reporter:
         template_name: str = _TEMPLATE_NAME,
         chart_builder: ChartBuilder | None = None,
     ) -> None:
-        resolved_dir = template_dir or _TEMPLATE_DIR
+        resolved_dir = template_dir or config.TEMPLATES_DIR
         if not resolved_dir.is_dir():
             raise ReportGenerationError(f"Şablon dizini bulunamadı: {resolved_dir}")
 
@@ -200,6 +175,7 @@ class Reporter:
             threat_intel=summarize_threat_intel(threat_intel),
             risk_summary=risk_summary,
             charts=charts_list,
+            traffic_tables=build_traffic_tables(statistics),
             details=details,
         )
         self._write(html, output_path)
@@ -226,6 +202,7 @@ class Reporter:
         threat_intel: list[ThreatIntelSummary],
         risk_summary: RiskSummary,
         charts: list[ChartSection],
+        traffic_tables: Sequence[ReportTable] = (),
         details: AnalysisDetails | None = None,
     ) -> str:
         """Hazırlanan verileri Jinja2 şablonuna aktararak HTML metnini oluşturur."""
@@ -242,7 +219,10 @@ class Reporter:
                 severity_order=SEVERITY_ORDER,
                 failed_rule_notes=describe_failed_rules(details),
                 intel_coverage_notes=describe_intel_coverage(details),
+                partly_read_note=describe_partly_read(statistics.get("partly_read_requests", 0)),
+                traffic_tables=traffic_tables,
                 settings_rows=describe_settings(details),
+                changed_settings_note=describe_changed_settings(details),
                 risk_level_text=format_risk_level(
                     risk_summary.risk_level, details, statistics.get("capture_notes", ())
                 ),
@@ -260,7 +240,7 @@ class Reporter:
         """Üretilen HTML metnini belirtilen hedef dosyaya yazar."""
         try:
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.write_text(html, encoding="utf-8")
+            write_text(output_path, html)
         except OSError as exc:
             raise ReportGenerationError(f"Rapor dosyaya yazılamadı: {exc}") from exc
 

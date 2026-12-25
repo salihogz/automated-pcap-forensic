@@ -43,7 +43,7 @@ def detect_dhcp_starvation(ctx: DetectionContext) -> list[ThreatFinding]:
     # kampüsün olağan toplamı saldırı gibi görünür.
     requests: dict[str, list[PacketInfo]] = defaultdict(list)
     offers: list[PacketInfo] = []
-    for packet in ctx.packets:
+    for packet in ctx.app_packets:
         message = packet.app
         if not isinstance(message, DhcpMessage) or packet.epoch_time <= 0:
             continue

@@ -11,6 +11,8 @@ from dataclasses import dataclass
 # Yöntem adı satırın sonunda da olabilir; uzun iş tanımları boşuna taranmasın.
 _MAX_SCAN = 1024
 _METHOD = re.compile(rb'"method"\s{0,8}:\s{0,8}"([A-Za-z_.]{3,24})"')
+_RESULT = re.compile(rb'"result"\s{0,8}:\s{0,8}[^\s]')
+RESULT = "result"  # havuzun çağrıya yanıtı; yöntem adı taşımaz
 _MINER_METHODS = frozenset({
     b"mining.subscribe", b"mining.authorize", b"mining.submit",
     b"eth_submitLogin", b"eth_getWork", b"eth_submitWork", b"eth_submitHashrate",
@@ -33,7 +35,8 @@ def read_stratum(payload: bytes) -> StratumMessage | None:
     line = payload[:_MAX_SCAN]
     match = _METHOD.search(line)
     if match is None:
-        return None
+        # Tek başına madencilik kanıtı değildir: her JSON-RPC sunucusu böyle yanıt verir.
+        return StratumMessage(RESULT, False) if _RESULT.search(line) and b'"id"' in line else None
     method = match.group(1)
     if method in _MINER_METHODS:
         return StratumMessage(method.decode("ascii"), True)

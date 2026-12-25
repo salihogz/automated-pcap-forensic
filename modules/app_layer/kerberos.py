@@ -11,6 +11,7 @@ bilet istek gövdesinden ÖNCE geldiği için servis adı boş döner. TGS-REP't
 """
 from dataclasses import dataclass
 
+from modules.app_layer.ber import read_element
 from modules.app_layer.dns_header import escape_text
 
 _SEQUENCE, _INTEGER, _GENERAL_STRING = 0x30, 0x02, 0x1B
@@ -55,25 +56,11 @@ class KerberosMessage:
     has_preauth: bool | None  # istekte; mesaj kesikse ve kanıt görülmediyse None
 
 
-def _read_element(data: bytes, offset: int, end: int) -> tuple[int, int, int] | None:
-    """DER öğesi: (etiket, içeriğin başı, içeriğin sonu). Son, veriyi aşabilir (kesik öğe)."""
-    if offset + 2 > end:
-        return None
-    size, start = data[offset + 1], offset + 2
-    if size >= 0x80:
-        count = size & 0x7F
-        if not 1 <= count <= 4 or start + count > end:
-            return None
-        size = int.from_bytes(data[start : start + count])
-        start += count
-    return data[offset], start, start + size
-
-
 def _open(data: bytes, span: Span | None, tag: int) -> Span | None:
     """Beklenen etiketli kapsayıcının içi; kesikse eldeki kadarı."""
     if span is None:
         return None
-    element = _read_element(data, *span)
+    element = read_element(data, *span)
     if element is None or element[0] != tag:
         return None
     return element[1], min(element[2], span[1])
@@ -87,7 +74,7 @@ def _fields(data: bytes, span: Span | None) -> dict[int, Span]:
         return fields
     offset, end = inner
     for _ in range(_MAX_FIELDS):
-        element = _read_element(data, offset, end)
+        element = read_element(data, offset, end)
         if element is None:
             break
         fields.setdefault(element[0] - _CONTEXT, (element[1], min(element[2], end)))
@@ -97,7 +84,7 @@ def _fields(data: bytes, span: Span | None) -> dict[int, Span]:
 
 def _primitive(data: bytes, span: Span | None, tag: int, limit: int) -> bytes | None:
     """Tam ve sınırdan kısa bir basit değer; kesik değer yanlış okunmasın diye None."""
-    element = _read_element(data, *span) if span else None
+    element = read_element(data, *span) if span else None
     if element is None or element[0] != tag or element[2] > span[1] or not 0 < element[2] - element[1] <= limit:
         return None
     return data[element[1] : element[2]]
@@ -120,7 +107,7 @@ def _principal(data: bytes, span: Span | None) -> str:
     offset, end = inner
     parts: list[str] = []
     while offset < end:
-        element = _read_element(data, offset, end)
+        element = read_element(data, offset, end)
         part = _text(data, (offset, end))
         if element is None or not part or len(parts) >= _MAX_NAME_PARTS:
             return ""
@@ -140,7 +127,7 @@ def _etypes(data: bytes, span: Span | None) -> tuple[int, ...]:
         if value is None:
             break
         values.append(value)
-        offset = _read_element(data, offset, end)[2]
+        offset = read_element(data, offset, end)[2]
     return tuple(values)
 
 
@@ -156,7 +143,7 @@ def _has_preauth(data: bytes, span: Span | None, is_complete: bool) -> bool | No
         for _ in range(_MAX_PADATA):
             if offset >= end:
                 break
-            element = _read_element(data, offset, end)
+            element = read_element(data, offset, end)
             if element is None:
                 return None
             if _integer(data, _fields(data, (offset, end)).get(1)) in _PROOF_PADATA:
@@ -174,7 +161,7 @@ def read_kerberos(message: bytes) -> KerberosMessage | None:
     # Bazı istemciler uzunluk önekini ayrı bir parçada gönderir; o zaman mesaj baştan başlar.
     start = 0 if message[0] in _MESSAGES else _LENGTH_PREFIX
     known = _MESSAGES.get(message[start])
-    outer = _read_element(message, start, len(message))
+    outer = read_element(message, start, len(message))
     if known is None or outer is None:
         return None
     name, number, version_field, type_field = known
@@ -216,7 +203,7 @@ def starts_kerberos(payload: bytes) -> bool:
 def measure_kerberos(payload: bytes) -> tuple[int, int | None]:
     """(mesajın eksik baytı, toplam uzunluğu)."""
     if payload[0] in _MESSAGES:
-        element = _read_element(payload, 0, len(payload))
+        element = read_element(payload, 0, len(payload))
         return (1, None) if element is None else (element[2] - len(payload), element[2])
     if len(payload) < _LENGTH_PREFIX:
         return _LENGTH_PREFIX - len(payload), None

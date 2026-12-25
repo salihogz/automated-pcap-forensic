@@ -4,6 +4,7 @@ import logging
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Final
 
 import config
@@ -22,6 +23,9 @@ _NAME_NOT_FOUND: Final[int] = 3
 # bundan çok daha geç gelir. Ayrılmazsa her çift kayıt "yeniden deneme" sayılırdı.
 _DUPLICATE_SECONDS: Final[float] = 0.05
 _MAX_NAME_IN_EVIDENCE: Final[int] = 80
+# Tek sorguya gelen on binlerce farklı yanıtın hepsi birbiriyle karşılaştırılırsa 1 MB'lık kayıt
+# bir dakika sürüyordu. Gerçek bir çelişki ilk yanıtlarda görülür.
+_MAX_COMPARED_ANSWERS: Final[int] = 32
 
 # İstemci adresi ve portu, sunucu, işlem numarası, ad, tip
 type _TransactionKey = tuple[str, int, str, int, str, str | None]
@@ -35,8 +39,8 @@ class _Transaction:
     started: float
     last_query: float
     query_count: int = 1
-    # Yanıtın içeriği -> ilk görüldüğü paket. "Ad yok" yanıtı boş kümedir.
-    answers: dict[frozenset[str], PacketInfo] = field(default_factory=dict)
+    # Yanıtın içeriği -> (ilk görüldüğü paket, iç adres veriyor mu). "Ad yok" yanıtı boş kümedir.
+    answers: dict[frozenset[str], tuple[PacketInfo, bool | None]] = field(default_factory=dict)
     is_reported: bool = False
 
 
@@ -69,17 +73,18 @@ def _answer_content(packet: PacketInfo) -> frozenset[str] | None:
 def _find_conflict(transaction: _Transaction, reply: PacketInfo) -> _Conflict | None:
     """Yanıt, aynı sorgunun öncekiyle çelişiyor ve yeniden denemeyle açıklanamıyorsa çakışma."""
     content = _answer_content(reply)
-    if content is None or content in transaction.answers:
+    if transaction.is_reported or content is None or content in transaction.answers:
         return None
+    inside = _gives_inside_address(reply)
     # Örtüşen yanıtlar CDN'de olağandır. Saldırgan sahte yanıta gerçek adresi de ekleyerek bunun
     # arkasına saklanabilir; o zaman yanıtlardan yalnız birinde iç ağ adresi vardır.
     earlier = next((
-        packet for known, packet in transaction.answers.items()
-        if not known & content or _points_inside(_Conflict(packet, reply))
+        packet for known, (packet, known_inside) in islice(transaction.answers.items(), _MAX_COMPARED_ANSWERS)
+        if not known & content or (None not in (known_inside, inside) and known_inside != inside)
     ), None)
-    transaction.answers[content] = reply
+    transaction.answers[content] = reply, inside
     # CDN her soruda başka adres verebilir: iki kez soran iki farklı yanıt alabilir.
-    if earlier is None or transaction.is_reported or len(transaction.answers) <= transaction.query_count:
+    if earlier is None or len(transaction.answers) <= transaction.query_count:
         return None
     transaction.is_reported = True
     return _Conflict(earlier, reply)
@@ -96,7 +101,7 @@ def _scan_transactions(
     conflicts: dict[_Pair, list[_Conflict]] = defaultdict(list)
     unmatched: dict[_Pair, list[PacketInfo]] = defaultdict(list)
 
-    for packet in sorted(filter(_is_usable, ctx.packets), key=lambda packet: packet.epoch_time):
+    for packet in sorted(filter(_is_usable, ctx.dns_packets), key=lambda packet: packet.epoch_time):
         name = packet.dns_query_name.lower().rstrip(".")
         now = packet.epoch_time
         if not packet.dns_is_response:
@@ -128,18 +133,19 @@ def _scan_transactions(
     return conflicts, unmatched, query_times
 
 
-def _points_inside(conflict: _Conflict) -> bool:
-    """Yanıtlardan yalnız biri iç ağ adresi mi veriyor?
+def _gives_inside_address(packet: PacketInfo) -> bool | None:
+    """Yanıt iç ağ adresi mi veriyor? Karşılaştırılacak adres yoksa None.
 
     0.0.0.0 ve 127.0.0.1 iç ağ sayılmaz: engelleyen sağlayıcı ya da filtre bu adresi verir,
     kurbanı başka bir makineye götürmez.
     """
-    answers = [
-        [ip for ip, _name in packet.dns_answers if ip not in _BLOCKED_ADDRESSES and not ip.startswith("127.")]
-        for packet in (conflict.first, conflict.second)
-    ]
-    inside = [not all(map(is_external_host, ips)) for ips in answers if ips]
-    return len(inside) == 2 and inside[0] != inside[1]
+    ips = [ip for ip, _name in packet.dns_answers if ip not in _BLOCKED_ADDRESSES and not ip.startswith("127.")]
+    return not all(map(is_external_host, ips)) if ips else None
+
+
+def _points_inside(conflict: _Conflict) -> bool:
+    """Yanıtlardan yalnız biri iç ağ adresi mi veriyor?"""
+    return {_gives_inside_address(conflict.first), _gives_inside_address(conflict.second)} == {True, False}
 
 
 def _describe_content(packet: PacketInfo) -> str:

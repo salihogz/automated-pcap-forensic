@@ -1,6 +1,7 @@
 # modules/rules/ransomware.py
 """Dosya paylaşımında fidye yazılımı kuralı: SEC-RANSOMWARE-SMB-001."""
 import logging
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Final
@@ -28,6 +29,11 @@ _HARMLESS_EXTENSIONS: Final[frozenset[str]] = _DOCUMENT_EXTENSIONS | {
     "tmp", "temp", "old", "orig", "new", "gz", "bz2", "xz", "zst", "part", "partial", "crdownload", "download",
     "lnk", "lock", "log", "md5", "sha1", "sha256", "sig", "asc", "p7s", "p7m", "gpg", "swp", "filepart",
 }
+# Olağan ek uzantılar da fidye yazılımının seçimi olabilir (`.lock`). Belge uzantısına çevirmek ise dönüştürmedir.
+_COMMON_SUFFIXES: Final[frozenset[str]] = _HARMLESS_EXTENSIONS - _DOCUMENT_EXTENSIONS
+# Sıkıştırma, indirme ve imza araçlarının her gün toplu bıraktığı ekler; belge ayrıca değiştirilmediyse iz değildir.
+_ROUTINE_SUFFIXES: Final[frozenset[str]] = _COMMON_SUFFIXES - {"tmp", "temp", "old", "orig", "new", "lock"}
+_VERSION: Final = re.compile(r"v?\d[\d_-]*")
 _NOTE_EXTENSIONS: Final[frozenset[str]] = frozenset({"txt", "html", "htm", "hta", "rtf"})
 
 
@@ -42,6 +48,8 @@ class _FileEvent:
     is_new: bool
     overwrites: bool
     failed: bool = False
+    is_rename: bool = False
+    replaced: str = ""  # yeniden adlandırmada belge uzantısı kalmamış adın tanınmayan uzantısı
 
     @property
     def file(self) -> tuple[str, str]:
@@ -61,6 +69,14 @@ def _added_extension(path: str) -> str:
     return extension[:_MAX_EXTENSION_LENGTH] if _DOCUMENT_EXTENSIONS.intersection(parts[1:-1]) else ""
 
 
+def _replaced_extension(path: str) -> str:
+    """`rapor.kilit` için `kilit`; ad belge uzantısı taşıyorsa ya da uzantı olağansa boş."""
+    parts = path.rsplit("/", 1)[-1].lower().split(".")
+    if len(parts) < 2 or not parts[-1] or parts[-1] in _HARMLESS_EXTENSIONS or _DOCUMENT_EXTENSIONS & set(parts[1:]):
+        return ""
+    return parts[-1][:_MAX_EXTENSION_LENGTH]
+
+
 def _read_event(command: SmbCommand, packet: PacketInfo) -> _FileEvent | None:
     """İstekteki dosya değişikliği; okuma, klasör ya da adı bilinmeyen dosyada None."""
     is_rename = command.name == "RENAME"
@@ -70,19 +86,15 @@ def _read_event(command: SmbCommand, packet: PacketInfo) -> _FileEvent | None:
     return _FileEvent(
         packet.epoch_time, packet.dst_ip, command.path,
         extension="" if overwrites else _added_extension(command.path), is_new=not overwrites, overwrites=overwrites,
+        is_rename=is_rename, replaced=_replaced_extension(command.path) if is_rename else "",
     )
 
 
-def _collect_events(packets: list[PacketInfo]) -> dict[str, list[_FileEvent]]:
+def _collect_events(ctx: DetectionContext) -> dict[str, list[_FileEvent]]:
     """İstemci -> paylaşımlardaki dosya değişiklikleri; reddedilenler hariç, zaman sırasında."""
     events: dict[str, list[_FileEvent]] = defaultdict(list)
     pending: dict[tuple[str, int | None, str, int], _FileEvent] = {}
-    messages = [
-        packet for packet in packets
-        if isinstance(packet.app, SmbMessage) and packet.epoch_time > 0 and packet.src_ip and packet.dst_ip
-    ]
-    messages.sort(key=lambda packet: packet.epoch_time)
-    for packet in messages:
+    for packet in ctx.messages(SmbMessage):
         for command in packet.app.commands:
             if command.is_response:
                 key = (packet.dst_ip, packet.dst_port, packet.src_ip, command.message_id)
@@ -108,6 +120,63 @@ def _in_windows(events: list[_FileEvent], threshold: int) -> list[_FileEvent]:
     return matched
 
 
+def _find_disguised(events: list[_FileEvent]) -> list[_FileEvent]:
+    """Ortak bir EK uzantı bırakmayan şifreleme: her dosyaya başka uzantı ya da belge uzantısının yerine yenisi.
+
+    İkisi de tek başına daha zayıf izdir. Sürüm ya da tarih (`yedek.sql.12`, `.v3`) sayılmaz; yerine
+    konan uzantı ise ancak aynı istemci o sırada belgeleri yazma izniyle açtıysa sayılır.
+    """
+    threshold = config.RANSOMWARE_RENAME_THRESHOLD
+    scattered = [
+        event for event in events
+        # rsync geçici dosyayı `.rapor.docx.aB3xZ9` diye adlandırır; başka araçlar da rastgele ekle
+        # YENİ dosya açar. Şifreleyen yazılım ise var olan dosyayı yeniden adlandırır.
+        if event.is_rename and event.extension and _VERSION.fullmatch(event.extension) is None
+        and not event.path.rpartition("/")[2].startswith(".")
+    ]
+    if matched := _in_windows(scattered, threshold):
+        return matched
+    by_extension: dict[str, list[_FileEvent]] = defaultdict(list)
+    for event in events:
+        if event.replaced:
+            by_extension[event.replaced].append(event)
+    for found in by_extension.values():
+        if not (matched := _in_windows(found, threshold)):
+            continue
+        start = matched[0].epoch_time - config.RANSOMWARE_TIME_WINDOW_SECONDS
+        documents = {
+            event.file for event in events
+            if event.overwrites and start <= event.epoch_time <= matched[-1].epoch_time
+            and event.path.rpartition(".")[2].lower() in _DOCUMENT_EXTENSIONS
+        }
+        if len(documents) >= threshold:
+            return matched
+    return []
+
+
+def _find_common_suffix(events: list[_FileEvent]) -> tuple[list[_FileEvent], str, bool]:
+    """`.lock`, `.old` gibi olağan bir ek alan belgeler: (olaylar, uzantı, içerikleri de değişti mi).
+
+    Yedekleyen araç eski dosyayı `.old` yapar ama önce onu yazma izniyle AÇMAZ; şifreleyen açar.
+    """
+    by_suffix: dict[str, list[_FileEvent]] = defaultdict(list)
+    for event in events:
+        parts = event.path.rpartition("/")[2].lower().split(".")
+        if event.is_rename and parts[-1] in _COMMON_SUFFIXES and _DOCUMENT_EXTENSIONS.intersection(parts[1:-1]):
+            by_suffix[parts[-1]].append(event)
+    best: tuple[list[_FileEvent], str, bool] = [], "", False
+    for suffix, found in by_suffix.items():
+        if not (matched := _in_windows(found, config.RANSOMWARE_RENAME_THRESHOLD)):
+            continue
+        opened = {event.file for event in events if event.overwrites}
+        changed = {event.file for event in matched if (event.server, event.path.rpartition(".")[0]) in opened}
+        if len(changed) >= config.RANSOMWARE_RENAME_THRESHOLD:
+            return matched, suffix, True
+        if suffix not in _ROUTINE_SUFFIXES:
+            best = matched, suffix, False
+    return best
+
+
 def _note_names(events: list[_FileEvent]) -> list[str]:
     """Birçok klasöre aynı adla bırakılan metin dosyaları (olası fidye notu)."""
     folders: dict[str, set[tuple[str, str]]] = defaultdict(set)
@@ -119,7 +188,8 @@ def _note_names(events: list[_FileEvent]) -> list[str]:
 
 
 def _build_finding(
-    client: str, matched: list[_FileEvent], extensions: list[str], events: list[_FileEvent]
+    client: str, matched: list[_FileEvent], extensions: list[str], events: list[_FileEvent], disguised: list[str],
+    common: str = "", severity: ThreatSeverity = ThreatSeverity.MEDIUM,
 ) -> ThreatFinding:
     files = {event.file for event in matched}
     servers = sorted({event.server for event in matched})
@@ -130,6 +200,18 @@ def _build_finding(
             "adlandırdı. Bu, dosyaları şifreleyen bir fidye yazılımının tipik izidir; toplu şifreleme yapan "
             "kurumsal bir araç da benzer iz bırakabilir."
         )
+    elif disguised:
+        action = (
+            f"{len(files)} belgeyi tanınmayan uzantılara (.{', .'.join(disguised[:3])}) çevirdi. Dosyaları şifreleyip "
+            "adını gizleyen bir fidye yazılımı olabilir; toplu dönüştürme araçları da benzer iz bırakır."
+        )
+    elif common:
+        action = (
+            f"{len(files)} belgeyi sonuna .{common} ekleyerek yeniden adlandırdı"
+            + (", aynı belgeleri önce yazma izniyle açtı. " if severity == ThreatSeverity.MEDIUM else ". ")
+            + "Şifrelediği dosyaları olağan bir uzantıyla gizleyen bir fidye yazılımı olabilir; toplu yedekleme ve "
+            "arşivleme de benzer iz bırakır."
+        )
     else:
         action = (
             f"var olan {len(files)} dosyayı kısa sürede yazma izniyle açtı. Dosyalarını yerinde şifreleyen bir "
@@ -138,11 +220,11 @@ def _build_finding(
     return ThreatFinding(
         rule_id="SEC-RANSOMWARE-SMB-001",
         title="Dosya Paylaşımında Fidye Yazılımı Şüphesi",
-        severity=ThreatSeverity.HIGH if extensions else ThreatSeverity.MEDIUM,
+        severity=ThreatSeverity.HIGH if extensions else severity,
         description=f"{client} adresi paylaşımdaki {action}",
         evidence={
             "affected_file_count": len(files),
-            "added_extensions": extensions[:_SAMPLE_SIZE],
+            "added_extensions": (extensions or disguised or [common] * bool(common))[:_SAMPLE_SIZE],
             "ransom_note_names": _note_names([e for e in events if e.epoch_time >= first_seen])[:_SAMPLE_SIZE],
             "sampled_files": sorted({event.path for event in matched})[:_SAMPLE_SIZE],
             "sampled_hosts": servers[:_SAMPLE_SIZE],
@@ -165,7 +247,7 @@ def detect_smb_ransomware(ctx: DetectionContext) -> list[ThreatFinding]:
     """
     logger.info("Paylaşımda fidye yazılımı kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []
-    for client, events in _collect_events(ctx.packets).items():
+    for client, events in _collect_events(ctx).items():
         by_extension: dict[str, list[_FileEvent]] = defaultdict(list)
         for event in events:
             if event.extension:
@@ -174,14 +256,26 @@ def detect_smb_ransomware(ctx: DetectionContext) -> list[ThreatFinding]:
             extension: matched for extension, found in by_extension.items()
             if (matched := _in_windows(found, config.RANSOMWARE_RENAME_THRESHOLD))
         }
+        disguised: dict[str, None] = {}
+        common, severity = "", ThreatSeverity.MEDIUM
         if groups:
             matched = sorted((e for found in groups.values() for e in found), key=lambda e: e.epoch_time)
             extensions = sorted(groups, key=lambda extension: (-len(groups[extension]), extension))
         else:
-            matched = _in_windows([e for e in events if e.overwrites], config.RANSOMWARE_OVERWRITE_THRESHOLD)
+            matched = _find_disguised(events)
+            disguised = {event.extension or event.replaced: None for event in matched}
             extensions = []
+            if not matched:
+                renamed, common, is_changed = _find_common_suffix(events)
+                written = _in_windows([e for e in events if e.overwrites], config.RANSOMWARE_OVERWRITE_THRESHOLD)
+                matched = renamed or written
+                # Yüzlerce dosyayı yerinde değiştiren istemci, yanında yirmi `.old` bıraktı diye LOW'a inmez.
+                if written and not is_changed:
+                    matched, common = written, ""
+                elif not is_changed:
+                    severity = ThreatSeverity.LOW
         if matched:
-            findings.append(_build_finding(client, matched, extensions, events))
+            findings.append(_build_finding(client, matched, extensions, events, list(disguised), common, severity))
 
     logger.info("Paylaşımda fidye yazılımı kuralı tamamlandı. %d bulgu üretildi.", len(findings))
     return findings

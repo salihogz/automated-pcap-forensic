@@ -1,6 +1,6 @@
 [project]
 name = "automated-pcap-forensic"
-version = "1.5.0"
+version = "1.6.0"
 description = "Automated PCAP/PCAPNG forensic analysis tool for DFIR and network security"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -55,6 +55,9 @@ ignore = [
 # load_dotenv() import'lardan ÖNCE çağrılmak zorunda: config modülü import
 # edildiği anda ortam değişkenlerinin okunmuş olması gerekiyor.
 "main.py" = ["E402"]
+
+# Ayarlar her yerde `config.AD` diye okunur; paket alt modüllerin bütün adlarını dışa verir.
+"config/__init__.py" = ["F403"]
 
 # ----------------------------------------------------------------------
 # Pytest

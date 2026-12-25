@@ -7,7 +7,7 @@ from typing import Final
 
 import config
 from modules.app_layer.smb import SmbCommand, SmbMessage
-from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
+from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 
 logger = logging.getLogger(__name__)
@@ -60,7 +60,7 @@ def _classify(command: SmbCommand, share: str) -> str | None:
     return None
 
 
-def _collect_signals(packets: list[PacketInfo]) -> dict[tuple[str, str], list[_Signal]]:
+def _collect_signals(ctx: DetectionContext) -> dict[tuple[str, str], list[_Signal]]:
     """(istemci, sunucu) -> sunucunun KABUL ETTİĞİ şüpheli açılışlar, zaman sırasında.
 
     Yanıtsız ya da reddedilen istek sayılmaz: yetkisi olmayan bir makinenin denemesi
@@ -70,12 +70,7 @@ def _collect_signals(packets: list[PacketInfo]) -> dict[tuple[str, str], list[_S
     shares: dict[tuple[_Connection, int], str] = {}
     pending: dict[tuple[_Connection, int], tuple[str, str]] = {}  # istek -> (tür, ad)
 
-    messages = [
-        packet for packet in packets
-        if isinstance(packet.app, SmbMessage) and packet.epoch_time > 0 and packet.src_ip and packet.dst_ip
-    ]
-    messages.sort(key=lambda packet: packet.epoch_time)
-    for packet in messages:
+    for packet in ctx.messages(SmbMessage):
         for command in packet.app.commands:
             if command.name not in ("TREE_CONNECT", "CREATE"):
                 continue
@@ -132,7 +127,7 @@ def detect_remote_execution(ctx: DetectionContext) -> list[ThreatFinding]:
     """
     logger.info("Uzaktan komut çalıştırma kuralı çalıştırılıyor...")
     clients: dict[str, dict[str, list[_Signal]]] = defaultdict(dict)
-    for (client, server), signals in _collect_signals(ctx.packets).items():
+    for (client, server), signals in _collect_signals(ctx).items():
         if matched := _match(signals):
             clients[client][server] = matched
 

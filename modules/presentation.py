@@ -9,232 +9,37 @@ tek tek olaylar geri getirilemez.
 """
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Final
 
 import config
+from modules.app_layer.http import MAX_BODY, escape_text
+from modules.evidence_labels import EVIDENCE_LABELS, EVIDENCE_TIME_KEYS
 from modules.models import AnalysisDetails, GeneralStatistics, IntelSkipReason, ThreatFinding
 from modules.risk import event_key
-
-# Bulgu (evidence) sözlüklerinde epoch/unix zaman damgası taşıdığı bilinen
-# anahtarlar. Bu anahtarların değerleri, rapora yazılmadan önce insan
-# tarafından okunabilir bir tarihe çevrilir. Yeni bir tespit kuralı evidence
-# içine zaman damgası koyarsa, anahtarını buraya eklemesi yeterlidir.
-#
-# NOT: `first_seen_epoch`/`last_seen_epoch`, modules/rules/ altındaki
-# kuralların (port/syn scan, SYN flood, ICMP flood, failed-TCP, DNS tunneling,
-# exfiltration) fiilen ürettiği anahtarlardır. `ilk_gorulme`/`son_gorulme`
-# ise yalnızca `group_recurring_findings()`'in tekrarlanan bulguları
-# birleştirirken ürettiği anahtarlardır (bkz. o fonksiyon).
-_EVIDENCE_TIME_KEYS: Final[frozenset[str]] = frozenset(
-    {"first_seen_epoch", "last_seen_epoch", "ilk_gorulme", "son_gorulme"}
-)
-
-_EVIDENCE_LABELS: Final[dict[str, str]] = {
-    "distinct_port_count": "Farklı Port Sayısı",
-    "distinct_host_count": "Farklı Host Sayısı",
-    "distinct_source_count": "Farklı Kaynak Sayısı",
-    "distinct_query_count": "Farklı Sorgu Adı Sayısı",
-    "sampled_hosts": "Örneklenen Hostlar",
-    "sampled_sources": "Örneklenen Kaynaklar",
-    "target_port": "Hedef Port",
-    "reply_count": "Hedefin Yanıt Sayısı",
-    "connection_count": "Bağlantı Sayısı",
-    "established_count": "Kurulan Bağlantı Sayısı",
-    "scan_types": "Tarama Türleri",
-    "destination_names": "Hedefin Alan Adları",
-    "median_interval_seconds": "Ortanca Aralık (sn)",
-    "regular_interval_ratio": "Düzenli Aralık Oranı",
-    "median_duration_seconds": "Ortanca Bağlantı Süresi (sn)",
-    "median_sent_bytes": "Ortanca Giden Byte",
-    "median_received_bytes": "Ortanca Gelen Byte",
-    "provider_verdicts": "Sağlayıcı Hükümleri",
-    "contacted_by": "İletişim Kuran Hostlar",
-    "time_window_seconds": "Zaman Penceresi (sn)",
-    "first_seen_epoch": "İlk Görülme",
-    "last_seen_epoch": "Son Görülme",
-    "sampled_ports": "Örneklenen Portlar",
-    "total_packets_in_window": "Pencere İçindeki Paket Sayısı",
-    "transport_protocols": "Taşıma Protokolleri",
-    "packet_count": "Paket Sayısı",
-    "failed_attempt_count": "Başarısız Deneme Sayısı",
-    "sampled_target_ports": "Örneklenen Hedef Portlar",
-    "base_domain": "Temel Alan Adı",
-    "query_count": "Sorgu Sayısı",
-    "suspicious_qtype_count": "Şüpheli Kayıt Tipi Sayısı",
-    "sampled_queries": "Örneklenen Sorgular",
-    "total_bytes": "Toplam Byte",
-    "total_megabytes": "Toplam MB",
-    "total_received_bytes": "Karşılığında Alınan Byte",
-    "threshold_bytes": "Eşik (Byte)",
-    "total_long_domains": "Uzun Alan Adı Sayısı",
-    "total_dga_domains": "DGA Şüpheli Alan Adı Sayısı",
-    "unanswered_host_count": "Yanıtsız Host Sayısı",
-    "mismatched_reply_count": "İstekle Uyuşmayan Yanıt Sayısı",
-    "distinct_reply_size_count": "Farklı Yanıt Boyu Sayısı",
-    "smallest_reply_bytes": "En Küçük Yanıt (Byte)",
-    "largest_reply_bytes": "En Büyük Yanıt (Byte)",
-    "service_sent_bytes": "Servisin Gönderdiği Byte",
-    "reflector_port": "Yansıtıcı Port",
-    "tcp_packet_types": "TCP Paket Türleri",
-    "concurrent_connection_count": "Eşzamanlı Bağlantı Sayısı",
-    "domains": "Alan Adları",
-    "tekrar_sayisi": "Tekrar Sayısı",
-    # "İlk/Son Görülme" (yukarıda) son pencerenin kendi sınırlarıdır; aynı ad
-    # verilince gruplanmış satırda iki farklı "İlk Görülme" yan yana çıkıyordu.
-    "ilk_gorulme": "İlk Tekrar",
-    "son_gorulme": "Son Tekrar",
-    # `domains` listesindeki kayıtların içindeki alanlar (bkz.
-    # _format_evidence_record).
-    "domain": "Alan Adı",
-    "length": "Uzunluk",
-    "label": "Etiket",
-    "entropy": "Entropi",
-    "src_ip": "Kaynak IP",
-    "timestamp": "Zaman",
-    "missing_domain_count": "Bulunamayan Farklı Alan Adı Sayısı",
-    "nxdomain_reply_count": "\"Ad Bulunamadı\" Yanıt Sayısı",
-    "resolved_domain_count": "Aynı Sürede Çözülen Alan Adı Sayısı",
-    "rebind_count": "Genelden İç Adrese Dönüş Sayısı",
-    "dns_server": "DNS Sunucusu",
-    "public_ip": "Önceki Genel Adres",
-    "sampled_inner_ips": "Örneklenen İç Adresler",
-    "spoof_type": "Sahtecilik Türü",
-    "distinct_client_count": "Farklı İstemci Sayısı",
-    "inside_answer_count": "İç Ağ Adresi Verilen Sorgu Sayısı",
-    "conflicting_query_count": "Çelişen Yanıt Alan Sorgu Sayısı",
-    "first_answer": "İlk Gelen Yanıt",
-    "second_answer": "Sonra Gelen Yanıt",
-    "reply_gap_ms": "İki Yanıt Arası (ms)",
-    "wrong_id_count": "Farklı Yanlış İşlem Numarası Sayısı",
-    "claimed_name_count": "Üstlenilen Farklı Ad Sayısı",
-    "reply_packet_count": "Yanıt Paketi Sayısı",
-    "victim_count": "Yanıtlanan Makine Sayısı",
-    "answer_ip": "Yanıtta Verilen Adres",
-    "name_protocols": "Ad Protokolleri",
-    "sampled_names": "Örneklenen Adlar",
-    "attacker_mac": "Üstlenen Donanım Adresi",
-    "forged_message_count": "Şüpheli ARP Mesajı Sayısı",
-    "claimed_ip_count": "Üstlenilen IP Sayısı",
-    "claimed_ips": "Üstlenilen IP Adresleri",
-    "previous_macs": "Önceki Donanım Adresleri",
-    "mac_change_count": "Donanım Adresi Değişim Sayısı",
-    "contested_ip": "Çekişilen IP Adresi",
-    "sampled_macs": "Örneklenen Donanım Adresleri",
-    "advert_identity_count": "Farklı Yönlendirici Kimliği/Önek Sayısı",
-    "rogue_router_count": "Çelişen Yönlendirici Sayısı",
-    "conflicting_fields": "Çelişen Bilgiler",
-    "rogue_mac": "Çelişen Yönlendiricinin Donanım Adresi",
-    "rogue_prefixes": "Duyurduğu Ağ Önekleri",
-    "rogue_dns_servers": "Duyurduğu DNS Sunucuları",
-    "known_router": "Önceki Yönlendirici",
-    "known_prefixes": "Öncekinin Ağ Önekleri",
-    "known_dns_servers": "Öncekinin DNS Sunucuları",
-    "rogue_server_count": "Çelişen Sunucu Sayısı",
-    "offered_router": "Dağıttığı Ağ Geçidi",
-    "route_gateways": "Statik Rotaların Ağ Geçidi",
-    "proxy_urls": "Vekil Sunucu Ayarı (WPAD)",
-    "offered_dns_servers": "Dağıttığı DNS Sunucuları",
-    "known_dhcp_server": "Önceki DHCP Sunucusu",
-    "known_dhcp_router": "Öncekinin Ağ Geçidi",
-    "affected_client_count": "Etkilenen İstemci Sayısı",
-    "distinct_mac_count": "Farklı Donanım Adresi Sayısı",
-    "invalid_mac_count": "Gerçek Olamayacak Donanım Adresi Sayısı",
-    "random_mac_count": "Rastgele Üretilmiş Donanım Adresi Sayısı",
-    "request_count": "DHCP İsteği Sayısı",
-    "offered_address_count": "Teklif Edilen Adres Sayısı",
-    "relay_address": "Röle Adresi",
-    "tls_versions": "TLS Sürümleri",
-    "old_client_connection_count": "İstemcinin de Yeni Sürüm Önermediği Bağlantı Sayısı",
-    "sampled_servers": "Örneklenen Sunucular",
-    "invalid_date_count": "Süresi Geçersiz Sertifikalı Bağlantı Sayısı",
-    "self_signed_count": "Kendinden İmzalı Sertifikalı Bağlantı Sayısı",
-    "sampled_certificates": "Örneklenen Sertifikalar",
-    "stratum_message_count": "Stratum Mesajı Sayısı",
-    "pool_domains": "Madencilik Havuzları",
-    "matched_names": "Eşleşen Adlar",
-    "app_protocols": "Uygulama Protokolleri",
-    "message_count": "Mesaj Sayısı",
-    "answered_host_count": "Yanıt Görülen Host Sayısı",
-    "tor_traces": "Tor İzleri",
-    "usual_tor_ports": "Bilinen Tor Portları",
-    "remote_tools": "Uzaktan Yönetim Programları",
-    "tls_connection_count": "TLS Bağlantı Sayısı",
-    "tool_names": "Araç Adları",
-    "credential_places": "Giriş Bilgisinin Yeri",
-    "sampled_packet_ids": "Örneklenen Paket Numaraları",
-    "success_status_count": "2xx Yanıt Sayısı",
-    "response_statuses": "Yanıt Kodları",
-    "attack_techniques": "Görülen Teknikler",
-    "web_hosts": "Web Sitesi Adları (Host)",
-    "sampled_requests": "Örneklenen İstekler",
-    "distinct_path_count": "Farklı Yol Sayısı",
-    "missing_path_count": "Bulunamayan Farklı Yol Sayısı",
-    "status_codes": "Yanıt Kodları",
-    "sampled_paths": "Örneklenen Yollar",
-    "attempt_count": "Deneme Sayısı",
-    "login_path": "Giriş Yolu",
-    "download_count": "İndirme Sayısı",
-    "file_kinds": "Dosya Türleri",
-    "sampled_file_names": "Örneklenen Dosya Adları",
-    "requested_hosts": "İstenen Alan Adları (Host)",
-    "declared_types": "Beyan Edilen Türler",
-    "masked_suspicious_count": "Gizlenen Değerinde Özel Karakter Olan İstek Sayısı",
-    "callback_connections": "Hedefin Geri Bağlandığı Adresler",
-    "callback_dns_queries": "Hedefin Sorduğu Geri Bağlantı Adları",
-    "requested_scripts": "İstenen Betikler",
-    "distinct_user_count": "Farklı Kullanıcı Sayısı",
-    "unknown_user_count": "Var Olmayan Kullanıcı Sayısı",
-    "sampled_users": "Örneklenen Kullanıcılar",
-    "later_success_users": "Sonradan Oturum Açan Kullanıcılar",
-    "distinct_account_count": "Farklı Hesap Sayısı",
-    "weak_ticket_count": "RC4 Şifreli Bilet Sayısı",
-    "sampled_accounts": "Örneklenen Hesaplar",
-    "smb1_client_count": "SMBv1 Konuşan İstemci Sayısı",
-    "smb1_only_client_count": "Yalnız SMBv1 Sunan İstemci Sayısı",
-    "remote_control_pipes": "Uzak Denetim Boruları",
-    "remote_exec_files": "Yazılan ya da Açılan Araç Dosyaları",
-    "affected_file_count": "Etkilenen Dosya Sayısı",
-    "added_extensions": "Eklenen Uzantılar",
-    "ransom_note_names": "Olası Fidye Notu Adları",
-    "sampled_files": "Örneklenen Dosyalar",
-}
 
 
 def _format_evidence_record(record: dict[str, Any]) -> str:
     """Kanıt listesindeki tek bir kaydı ("domains" öğesi) okunabilir metne çevirir."""
     parts = []
     for key, value in record.items():
-        label = _EVIDENCE_LABELS.get(key, key)
+        label = EVIDENCE_LABELS.get(key, key)
         rendered = _format_timestamp_value(value) if key == "timestamp" else value
         parts.append(f"{label}: {rendered}")
     return " · ".join(parts)
 
 
 def _format_evidence_value(value: Any) -> Any:
-    """Kanıt değerini şablona hazır, insan tarafından okunabilir biçime getirir.
+    """Kanıt değerini insanın okuyacağı metne çevirir.
 
-    Neden gerekli: kanıt sözlüğündeki bazı değerler LİSTEDİR (`domains`,
-    `sampled_ports`, `sampled_queries`, `transport_protocols`). Şablon bunları
-    doğrudan `{{ val }}` ile bastığında Jinja, Python'un `repr()` çıktısını
-    yazıyordu; yani adli raporun "Kanıt" sütununda şuna benzer bir blok
-    görünüyordu:
-
-        [{'domain': 'j7r8af...example.com', 'length': 72, 'src_ip':
-        '10.0.0.66', 'timestamp': 1772355840.0}, {'domain': ...
-
-    Süslü parantezler, tırnaklar ve ham epoch sayıları raporu okuyan analist
-    için gürültüdür; üstelik SEC-DGA-001/SEC-LONG-DOMAIN-001 bulgularında bu
-    tek hücre yüzlerce satıra çıkıp tabloyu ezip geçiyordu. Burada listeler
-    satır satır, sözlükler "Etiket: değer" çiftleri olarak yazılır; zaman
-    damgaları da diğer kanıt alanlarıyla aynı biçime çevrilir.
-
-    Satırlar "\\n" ile birleştirilir; şablondaki `.evidence-val` sınıfı
-    `white-space: pre-line` ile bunları görsel satır sonlarına dönüştürür
-    (HTML üretmek yerine düz metin döndürmek autoescape'i bozmamak için
-    bilinçli bir tercihtir).
+    Listeler satır satır, sözlükler "Etiket: değer" olarak yazılır, zaman damgaları çevrilir.
+    Şablon değeri doğrudan bassaydı "Kanıt" sütununda Python'un `repr()` çıktısı görünürdü.
+    HTML değil düz metin döner ki şablonun otomatik kaçışlaması bozulmasın; satır sonlarını
+    `.evidence-val` sınıfı (`white-space: pre-line`) gösterir.
     """
+    if value is None:
+        return "-"
     if isinstance(value, (list, tuple)):
         if not value:
             return "-"
@@ -278,19 +83,10 @@ def _format_timestamp_value(value: Any) -> str:
 
 
 def _with_hostname(ip_or_endpoint: str | None, hostname_map: dict[str, str]) -> str | None:
-    """Bir IP (veya 'IP:port' biçimindeki endpoint) değerini, DNS'te
-    görülmüş bir hostname varsa "IP (hostname)" biçiminde zenginleştirir.
+    """IP'yi (ya da 'IP:port' ucunu), DNS'te görülmüş adı varsa "IP (ad)" biçiminde yazar.
 
-    Önce değerin TAMAMI aranır, ancak sonra ':' öncesindeki parçaya bakılır.
-    Bu sıra IPv6 için zorunludur: bir IPv6 adresi (`2606:4700::1111`) baştan
-    sona iki nokta içerir, dolayısıyla yalnızca ':' öncesine bakan eski
-    davranış anahtarı `2606` sanıyor ve HİÇBİR IPv6 adresi için hostname
-    bulamıyordu -- DNS'in AAAA yanıtından hostname öğrenilmiş olsa bile.
-    Sonuç, aynı raporda IPv4 hostlarının "IP (hostname)", IPv6 hostlarının
-    ise yalnızca "IP" olarak görünmesiydi.
-
-    ':' öncesine düşülmesi, port taşıyan endpoint biçimi ('1.2.3.4:443')
-    içindir; port bilgisi görüntüde korunur.
+    Önce değerin TAMAMI aranır, sonra ':' öncesi. Sıra IPv6 için zorunludur: `2606:4700::1111`
+    adresinde yalnız ':' öncesine bakılırsa anahtar `2606` sanılır ve ad hiç bulunmaz.
     """
     if not ip_or_endpoint:
         return ip_or_endpoint
@@ -326,6 +122,7 @@ def describe_failed_rules(details: AnalysisDetails) -> list[str]:
     ]
 
 
+_MAX_CHANGED_NAMES: Final[int] = 5
 _INTEL_SKIP_LABELS: Final[dict[IntelSkipReason, str]] = {
     IntelSkipReason.DISABLED: "sorgu kapatıldı (--no-intel)",
     IntelSkipReason.NO_API_KEY: "API anahtarı yok",
@@ -356,12 +153,50 @@ def describe_intel_coverage(details: AnalysisDetails) -> list[str]:
     return lines
 
 
-def describe_settings(details: AnalysisDetails) -> list[tuple[str, str]]:
-    """Kullanılan eşikleri (açıklama, değer) satırlarına çevirir."""
+def describe_partly_read(count: int) -> str:
+    """Gövdesinin tamamı okunmayan HTTP istekleri; yoksa boş metin."""
+    if not count:
+        return ""
+    return (
+        f"{count:,} HTTP isteğinin gövdesi {MAX_BODY} bayttan (ya da adresi 8 KB'tan) uzundu; yalnız başı incelendi, "
+        "saldırı izi kalan kısımda olabilir"
+    )
+
+
+def describe_settings(details: AnalysisDetails, limit: int | None = None) -> list[tuple[str, str]]:
+    """Kullanılan eşikleri (açıklama, değer) satırlarına çevirir; değiştirilenler işaretlidir.
+
+    `limit` bir değerin en çok kaç karakter yazılacağıdır: PDF'te tablo hücresi sayfaya
+    sığmazsa belge hiç üretilemiyordu.
+    """
+    def text(value: Any) -> str:
+        whole = ", ".join(map(str, value)) if isinstance(value, (list, tuple)) else str(value)
+        if limit is None or len(whole) <= limit:
+            return whole
+        count = f"{len(value)} değer, " if isinstance(value, (list, tuple)) else ""
+        return f"{whole[:limit]}… ({count}tamamı JSON çıktısında)"
+
     return [
-        (config.setting_label(name), ", ".join(map(str, value)) if isinstance(value, (list, tuple)) else str(value))
+        (
+            config.setting_label(name),
+            f"{text(value)} (DEĞİŞTİRİLDİ, varsayılan: {text(details.changed_settings[name])})"
+            if name in details.changed_settings else text(value),
+        )
         for name, value in details.settings.items()
     ]
+
+
+def describe_changed_settings(details: AnalysisDetails) -> str:
+    """Raporun başında görünen uyarı; bütün eşikler varsayılansa boş metin."""
+    if not details.changed_settings:
+        return ""
+    names = ", ".join(config.setting_label(name) for name in list(details.changed_settings)[:_MAX_CHANGED_NAMES])
+    more = len(details.changed_settings) - _MAX_CHANGED_NAMES
+    return (
+        f"Varsayılandan farklı {len(details.changed_settings)} eşik kullanıldı: {names}"
+        + (f" ve {more} tane daha" if more > 0 else "")
+        + ". Sonuçlar varsayılan eşiklerle üretilmiş bir raporla doğrudan karşılaştırılamaz."
+    )
 
 
 def format_risk_level(risk_level: str, details: AnalysisDetails, capture_notes: Sequence[str] = ()) -> str:
@@ -374,23 +209,13 @@ def format_risk_level(risk_level: str, details: AnalysisDetails, capture_notes: 
 
 
 def group_recurring_findings(findings: Sequence[ThreatFinding]) -> list[ThreatFinding]:
-    """Aynı olaya ait (bkz. `risk.event_key`) tekrar eden bulguları
-    rapor GÖRÜNÜMÜNDE tek satıra indirger.
+    """Aynı olaya ait (bkz. `risk.event_key`) tekrar eden bulguları GÖRÜNÜMDE tek satıra indirir.
 
-    Neden gerekli: Kayan pencere tabanlı kurallar (Port Scan ve benzerleri),
-    bir saldırı/tarama devam ettiği sürece art arda bir çok ayrı ThreatFinding
-    üretir (her biri kendi zaman penceresinin geçerli kanıtıdır). Bu, adli
-    açıdan doğrudur ama aynı satırın onlarca kez tekrarlandığı bir raporu
-    analist için okunaksız hale getirir.
+    Pencereli kurallar süren bir saldırıda her pencere için ayrı bulgu üretir; hepsi doğru
+    kanıttır ama aynı satırın onlarca kez yinelenmesi raporu okunmaz yapar.
 
-    Saf fonksiyon: girdiyi değiştirmez, `dataclasses.replace` ile SADECE
-    description/evidence alanlarını bu bulgu grubunu özetleyecek şekilde
-    zenginleştirilmiş YENİ ThreatFinding nesneleri üretir; hiçbir orijinal
-    alan icat edilmez veya silinmez (chain of custody korunur).
-
-    ÖNEMLİ: Bu fonksiyonun çıktısı SADECE raporun "Tehdit Bulguları" tablosu
-    içindir. Makine çıktıları (JSON/CSV) her pencereyi ayrı yazar; risk skoru
-    da ham listeden hesaplanır ve tekrarları kendisi ayıklar.
+    Girdi değişmez; özet için YENİ ThreatFinding nesneleri üretilir. Makine çıktıları (JSON/CSV)
+    her pencereyi ayrı yazar, risk skoru da ham listeden hesaplanır.
     """
     groups: dict[tuple[Any, ...], list[ThreatFinding]] = defaultdict(list)
     order: list[tuple[Any, ...]] = []
@@ -431,6 +256,58 @@ def group_recurring_findings(findings: Sequence[ThreatFinding]) -> list[ThreatFi
         )
 
     return result
+
+
+@dataclass(frozen=True, slots=True)
+class ReportTable:
+    """HTML ve PDF'in aynı başlık, not ve satırlarla bastığı düz tablo."""
+
+    identifier: str
+    title: str
+    note: str
+    header: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...]
+
+
+def _format_endpoint(ip: str, port: int) -> str:
+    return f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+
+
+def build_traffic_tables(stats: GeneralStatistics) -> list[ReportTable]:
+    """En büyük bağlantılar ve TLS ile gidilen adlar; boş olan tablo hiç üretilmez."""
+    tables = []
+    if stats.top_connections:
+        tables.append(ReportTable(
+            "top_connections", "En Büyük Bağlantılar",
+            f"En çok veri taşıyan {len(stats.top_connections)} bağlantı. (*) işaretlide kayıt bağlantının "
+            "başını görmedi ya da bağlantı UDP'dir; başlatan, ilk paketi görülen uçtur.",
+            ("Protokol", "Başlatan", "Hedef", "Giden", "Gelen", "Paket", "Başlangıç", "Süre"),
+            tuple(
+                (
+                    c.protocol, _format_endpoint(c.src_ip, c.src_port) + ("" if c.saw_start else " (*)"),
+                    _format_endpoint(c.dst_ip, c.dst_port), format_bytes(c.sent_bytes),
+                    format_bytes(c.received_bytes), f"{c.packets:,}", _format_timestamp_value(c.first_seen),
+                    f"{c.duration:.1f} sn",
+                )
+                for c in stats.top_connections
+            ),
+        ))
+    if stats.tls_sites:
+        tables.append(ReportTable(
+            "tls_sites", "TLS ile Bağlanılan Adlar",
+            f"{stats.tls_site_count} farklı ad ve parmak izinden en çok bağlanılan {len(stats.tls_sites)} tanesi. "
+            "Adı istemci yazar, doğrulanmamıştır. JA4 bağlanan programın kütüphanesini tanıtır; tek başına suç "
+            "kanıtı değildir. QUIC (HTTP/3) bağlantıları bu tabloda yoktur.",
+            ("Ad (SNI)", "JA4", "Bağlantı", "İstemci", "Sunucu"),
+            tuple(
+                (
+                    escape_text(s.name) if s.name else "(ad yok)", s.ja4 or "—", f"{s.connections:,}",
+                    f"{s.clients:,}", f"{s.servers:,}",
+                )
+                for s in stats.tls_sites
+            ),
+        ))
+    return tables
 
 
 def prepare_statistics_for_template(stats: GeneralStatistics) -> dict[str, Any]:
@@ -481,12 +358,12 @@ def prepare_findings_for_template(
     rows: list[dict[str, Any]] = []
     for finding in findings:
         evidence = dict(finding.evidence)
-        for key in _EVIDENCE_TIME_KEYS:
+        for key in EVIDENCE_TIME_KEYS:
             if key in evidence:
                 evidence[key] = _format_timestamp_value(evidence[key])
 
         evidence_display = [
-            (_EVIDENCE_LABELS.get(k, k), _format_evidence_value(v))
+            (EVIDENCE_LABELS.get(k, k), _format_evidence_value(v))
             for k, v in evidence.items()
         ]
 

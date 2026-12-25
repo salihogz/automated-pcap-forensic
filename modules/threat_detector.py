@@ -4,15 +4,18 @@ Automated PCAP Forensic Analysis Tool - Threat Detector Engine
 Kural tabanlı tehdit tespit motoru. Kuralların kendisi `modules/rules/` altındadır.
 """
 
+import heapq
 import logging
 from collections.abc import Iterable
 from dataclasses import replace
 from typing import Any
 
+import config
 from modules.app_layer.http import escape_text
-from modules.models import GeneralStatistics, PacketInfo, RuleFailure, ThreatFinding
+from modules.models import ConnectionSummary, GeneralStatistics, PacketInfo, RuleFailure, ThreatFinding
 from modules.rules import RULES
 from modules.rules.context import DetectionContext
+from modules.rules.flows import Flow
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +42,21 @@ def _make_printable(finding: ThreatFinding) -> ThreatFinding:
     )
 
 
+def largest_connections(flows: Iterable[Flow]) -> list[ConnectionSummary]:
+    """En çok bayt taşıyan bağlantılar; eşitlikte önce başlayan önde gelir."""
+    largest = heapq.nlargest(
+        config.TOP_N_CONNECTIONS, flows, key=lambda flow: flow.sent_bytes + flow.received_bytes
+    )
+    return [
+        ConnectionSummary(
+            flow.protocol, flow.src_ip, flow.src_port, flow.dst_ip, flow.dst_port,
+            flow.sent_bytes, flow.received_bytes, flow.sent_packets + flow.received_packets,
+            flow.first_seen, round(flow.duration, 6), flow.saw_start,
+        )
+        for flow in largest
+    ]
+
+
 class ThreatDetector:
     """Paket akışını analiz ederek adli bilişim bulguları üreten kural motoru."""
 
@@ -46,21 +64,17 @@ class ThreatDetector:
         self.statistics = statistics
         # detect() sonrasında dolar; çöken kuralların raporlara yazılması için.
         self.failed_rules: list[RuleFailure] = []
+        # Akışlar zaten kurallar için kuruluyor; tablo için ikinci kez kurulmasın diye buradan verilir.
+        self.top_connections: list[ConnectionSummary] = []
 
     def detect(self, packets: Iterable[PacketInfo]) -> list[ThreatFinding]:
         """Verilen paket akışı üzerinde tüm tehdit tespit kurallarını çalıştırır."""
         findings: list[ThreatFinding] = []
         self.failed_rules = []
+        self.top_connections = []
 
-        # Jeneratör/iteratör tipindeki girdiler listeye alınır: kurallar paket
-        # listesini birden çok kez dolaşır, tek seferlik bir iteratör ilk
-        # kuraldan sonra tükenmiş olurdu.
-        #
-        # Girdi ZATEN bir liste ise kopyalanmaz. `list(...)` içeriği değil
-        # yalnızca işaretçileri kopyalar, ama bu bile paket başına 8 bayttır:
-        # main.py'nin verdiği 10 milyon paketlik listede sırf bu kopya 80 MB
-        # eder ve o sırada iki liste birden bellekte durur. PacketInfo frozen
-        # olduğundan paylaşılan liste üzerinde çalışmak güvenlidir.
+        # Kurallar paketleri birden çok kez dolaşır; tek seferlik iteratör ilk kuraldan sonra
+        # tükenirdi. Zaten liste olan girdi kopyalanmaz: 10 milyon pakette yalnız işaretçiler 80 MB.
         packet_list = packets if isinstance(packets, list) else list(packets)
         if not packet_list:
             logger.info("Tehdit tespiti için paket bulunamadı (boş liste).")
@@ -81,6 +95,14 @@ class ThreatDetector:
             except Exception as exc:
                 logger.exception("%s kuralı çalışırken hata verdi; diğer kurallar sürüyor.", rule.__name__)
                 self.failed_rules.append(RuleFailure(rule.__name__, type(exc).__name__))
+
+        try:
+            self.top_connections = largest_connections(ctx.flows)
+        except MemoryError:
+            raise
+        except Exception as exc:
+            logger.exception("En büyük bağlantılar tablosu üretilemedi.")
+            self.failed_rules.append(RuleFailure(largest_connections.__name__, type(exc).__name__))
 
         logger.info("Tehdit tespiti tamamlandı. Toplam %d bulgu üretildi.", len(findings))
         return findings

@@ -2,13 +2,14 @@
 """Log4Shell (CVE-2021-44228) denemesi ve geri bağlantı kuralı: SEC-LOG4SHELL-001."""
 import logging
 import re
-from bisect import bisect_right
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Iterator
 from typing import Final
 
 import config
-from modules.app_layer.http import JNDI_ATTACK, escape_text
+from modules.app_layer.http import escape_text
+from modules.app_layer.secret_masking import JNDI_ATTACK
 from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.web_requests import (
@@ -26,8 +27,11 @@ from modules.rules.web_requests import (
 logger = logging.getLogger(__name__)
 
 # İç içe gizleme her turda bir kat açılır; sınır, düşmanca bir metnin işi uzatmasını önler.
-_MAX_ROUNDS: Final[int] = 8
-_INNERMOST: Final = re.compile(r"\$\{([^${}]{0,256})\}")
+_MAX_ROUNDS: Final[int] = 64
+_MAX_EVENTS: Final[int] = 50
+_INNERMOST: Final = re.compile(r"\$\{([^${}]*+)\}")
+_MAX_DEPTH: Final[int] = 8
+_BRACES: Final = re.compile(r"\$\{|\}")
 _JNDI: Final = re.compile(r"\$\{\s*+jndi\s*+:", re.IGNORECASE)
 _CALLBACK: Final = re.compile(
     r"\$\{\s*+jndi\s*+:\s*+([a-z]{2,10})\s*+:/{1,3}(\[[0-9a-f:.]{2,64}\]|[^/:}\s]{1,253})(?::(\d{1,5}))?",
@@ -63,7 +67,14 @@ def _deobfuscate(text: str) -> str:
         if resolved == text:
             break
         text = resolved
-    return text
+    # Bu kadar iç içe ifadeyi yalnız gizlenmek isteyen yazar; yarım kaldı diye susulmaz.
+    else:
+        return "${jndi:" + text
+    depth = deepest = 0
+    for brace in _BRACES.finditer(text):
+        depth = depth + 1 if brace.group() != "}" else max(0, depth - 1)
+        deepest = max(deepest, depth)
+    return "${jndi:" + text if deepest > _MAX_DEPTH else text
 
 
 def _texts(request: WebRequest) -> Iterator[RequestValue]:
@@ -124,51 +135,68 @@ class _CallbackWatch:
     """Denemelerin geri bağlantı adreslerini, hedefin sonraki trafiğiyle eşler."""
 
     def __init__(self, groups: dict[Pair, list[WebHit]]) -> None:
-        # (hedef sunucu, geri bağlantı adresi) -> (port, grup) -> deneme zamanları. Aynı
-        # adresi taşıyan binlerce deneme tek girdide toplanır, her akış için gezilmez.
-        self._attempts: dict[Pair, dict[tuple[int | None, Pair], list[float]]] = {}
+        # (hedef sunucu, geri bağlantı adresi) -> (grup, deneme zamanı, port)
+        self._attempts: dict[Pair, list[tuple[Pair, float, int | None]]] = defaultdict(list)
         for pair, hits in groups.items():
-            for hit in hits:  # zaman sırasında
+            for hit in hits:
                 if (callback := _read_callback(hit.request)) is not None:
                     host, port = callback
-                    targets = self._attempts.setdefault((pair[1], host), {})
-                    targets.setdefault((port, pair), []).append(hit.request.epoch_time)
+                    self._attempts[pair[1], host].append((pair, hit.request.epoch_time, port))
 
-    def _match(self, server: str, host: str, when: float, port: int | None = None) -> set[Pair]:
-        """`when` anından önceki süre içinde bu adresi bu sunucuya gönderen gruplar."""
-        found: set[Pair] = set()
-        for (expected, pair), times in self._attempts.get((server, host), {}).items():
-            if port is not None and expected is not None and port != expected:
-                continue
-            index = bisect_right(times, when) - 1
-            if index >= 0 and when - times[index] < config.LOG4SHELL_CALLBACK_SECONDS:
-                found.add(pair)
+    def _match(self, events: dict[Pair, list[tuple[float, int | None, str]]]) -> dict[Pair, set[str]]:
+        """Grup başına, denemeyi süresi içinde izleyen olaylar.
+
+        Deneme başına en çok `_MAX_EVENTS` olaya bakılır; her olayı her denemeyle eşlemek, 2 MB'lık
+        kayıtta yarım dakika sürüyordu. Tek olay bile yeterli kanıttır.
+        """
+        found: dict[Pair, set[str]] = defaultdict(set)
+        for key, happened in events.items():
+            happened.sort(key=lambda event: event[0])
+            # Port yazan ifade yalnız o porta giden bağlantıyla eşleşir (DNS sorgusunun portu yoktur).
+            by_port: dict[int | None, list[tuple[float, str]]] = defaultdict(list)
+            for moment, port, text in happened:
+                by_port[None].append((moment, text))
+                if port is not None:
+                    by_port[port].append((moment, text))
+            has_ports = any(port is not None for _moment, port, _text in happened)
+            for pair, sent, port in self._attempts[key]:
+                timeline = by_port.get(port if has_ports else None, [])
+                first = bisect_left(timeline, (sent,))
+                for moment, text in timeline[first : first + _MAX_EVENTS]:
+                    if moment - sent < config.LOG4SHELL_CALLBACK_SECONDS:
+                        found[pair].add(text)
         return found
 
     def find(self, ctx: DetectionContext) -> tuple[dict[Pair, set[str]], dict[Pair, set[str]]]:
         """Grup başına (hedefin geri bağlandığı adresler, yalnız DNS'te sorduğu adlar)."""
-        connected: dict[Pair, set[str]] = defaultdict(set)
-        queried: dict[Pair, set[str]] = defaultdict(set)
         if not self._attempts:
-            return connected, queried
+            return {}, {}
+        connections: dict[Pair, list[tuple[float, int | None, str]]] = defaultdict(list)
+        queries: dict[Pair, list[tuple[float, int | None, str]]] = defaultdict(list)
         servers = {server for server, _ in self._attempts}
+        # Tek adrese çözülen binlerce adı her akışta yeniden gezmek karesel sürüyordu.
+        matching: dict[Pair, list[str]] = {}
         for flow in ctx.flows:
             # SYN'i görülmeyen akışta başlatan taraf tahmindir; hedef suçlanmaz.
             if flow.src_ip not in servers or not flow.saw_start:
                 continue
-            hosts = {flow.dst_ip}
-            for name in ctx.resolved_names.get(flow.dst_ip, ()):
-                hosts.update(_parent_names(name))
-            for host in hosts:
-                for pair in self._match(flow.src_ip, host, flow.first_seen, flow.dst_port):
-                    connected[pair].add(f"{flow.dst_ip}:{flow.dst_port}")
-        for packet in ctx.packets:
+            pair = (flow.src_ip, flow.dst_ip)
+            if pair not in matching:
+                hosts = {flow.dst_ip}
+                for name in ctx.resolved_names.get(flow.dst_ip, ()):
+                    hosts.update(_parent_names(name))
+                matching[pair] = [host for host in hosts if (flow.src_ip, host) in self._attempts]
+            for host in matching[pair]:
+                event = (flow.first_seen, flow.dst_port, f"{flow.dst_ip}:{flow.dst_port}")
+                connections[flow.src_ip, host].append(event)
+        for packet in ctx.dns_packets:
             if packet.dns_query_name is None or packet.dns_is_response or packet.src_ip not in servers:
                 continue
             for name in _parent_names(packet.dns_query_name):
-                for pair in self._match(packet.src_ip, name, packet.epoch_time):
-                    queried[pair].add(escape_text(packet.dns_query_name)[:120])
-        return connected, queried
+                if (packet.src_ip, name) in self._attempts:
+                    event = (packet.epoch_time, None, escape_text(packet.dns_query_name)[:120])
+                    queries[packet.src_ip, name].append(event)
+        return self._match(connections), self._match(queries)
 
 
 def detect_log4shell(ctx: DetectionContext) -> list[ThreatFinding]:

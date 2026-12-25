@@ -78,7 +78,8 @@ WORKDIR /app
 
 # Yalnızca çalışma zamanında gerekenler (test paketi ve geliştirme araçları
 # imaja alınmaz -- bkz. .dockerignore).
-COPY --chown=forensic:forensic config.py main.py ./
+COPY --chown=forensic:forensic config/ ./config/
+COPY --chown=forensic:forensic main.py ./
 COPY --chown=forensic:forensic modules/ ./modules/
 COPY --chown=forensic:forensic templates/ ./templates/
 COPY --chown=forensic:forensic samples/ ./samples/

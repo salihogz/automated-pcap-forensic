@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from modules.app_layer.http import decode_text
+from modules.app_layer.ja4 import build_ja4, is_grease
 
 CLIENT_HELLO = 1
 SERVER_HELLO = 2
@@ -29,6 +30,8 @@ MAX_HANDSHAKE = 16_384
 _RANDOM_LENGTH = 32
 _MAX_NAME = 255
 _SERVER_NAME = 0
+_SIGNATURE_ALGORITHMS = 13
+_ALPN = 16
 _SUPPORTED_VERSIONS = 43
 
 # Adlar alfabetik sıralandığında sürüm sırasını verir; kural doğrudan karşılaştırabilir.
@@ -54,10 +57,11 @@ _TIME_FORMATS = {
 
 @dataclass(frozen=True, slots=True)
 class ClientHello:
-    """İstemcinin istediği ad ve önerdiği en yüksek sürüm."""
+    """İstemcinin istediği ad, önerdiği en yüksek sürüm ve programının parmak izi."""
     sni: str | None
     version: str
     offers_tls13: bool
+    ja4: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +82,11 @@ class CertificateInfo:
 
 def _uint(data: bytes, start: int, size: int) -> int:
     return int.from_bytes(data[start:start + size])
+
+
+def _codes(data: bytes) -> list[int]:
+    """Ardışık iki baytlık değerler; artan tek bayt atılır."""
+    return [_uint(data, index, 2) for index in range(0, len(data) - 1, 2)]
 
 
 def _version_name(code: int) -> str | None:
@@ -147,7 +156,9 @@ def read_client_hello(payload: bytes) -> ClientHello | None:
     position += 1 + body[position]                # oturum kimliği
     if legacy is None or position + 2 > len(body):
         return None
-    position += 2 + _uint(body, position, 2)      # şifre takımları
+    ciphers_start = position + 2
+    position += 2 + _uint(body, position, 2)
+    ciphers = _codes(body[ciphers_start:position])
     if position >= len(body):
         return None
     position += 1 + body[position]                # sıkıştırma yöntemleri
@@ -156,17 +167,28 @@ def read_client_hello(payload: bytes) -> ClientHello | None:
 
     sni = None
     versions = []
+    version_code = _uint(body, 0, 2)
+    kinds = []
+    signatures: list[int] = []
+    alpn = b""
     for kind, data in _extensions(body, position):
+        kinds.append(kind)
         if kind == _SERVER_NAME and sni is None:
             sni = _read_server_name(data)
+        elif kind == _SIGNATURE_ALGORITHMS:
+            signatures = _codes(data[2:2 + _uint(data, 0, 2)])
+        elif kind == _ALPN and len(data) > 2:
+            alpn = data[3:3 + data[2]]
         elif kind == _SUPPORTED_VERSIONS and data:
             # GREASE değerleri adsızdır ve burada elenir; yoksa "en yüksek sürüm" onlar olurdu.
-            codes = data[1:1 + data[0]]
-            versions += [
-                name for index in range(0, len(codes) - 1, 2) if (name := _version_name(_uint(codes, index, 2)))
-            ]
+            codes = _codes(data[1:1 + data[0]])
+            versions += [name for code in codes if (name := _version_name(code))]
+            version_code = max((code for code in codes if not is_grease(code)), default=version_code)
     version = max(versions, default=legacy)
-    return ClientHello(sni=sni, version=version, offers_tls13=version == TLS13)
+    return ClientHello(
+        sni=sni, version=version, offers_tls13=version == TLS13,
+        ja4=build_ja4(version_code, ciphers, kinds, signatures, alpn),
+    )
 
 
 def read_server_hello(payload: bytes) -> ServerHello | None:

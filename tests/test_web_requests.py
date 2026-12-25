@@ -64,10 +64,11 @@ def test_interim_reply_is_not_the_answer():
 
 
 def test_overlapping_requests_get_no_status():
-    """Yanlış kod vermek yerine kodsuz bırakılır; kayma bağlantı bitene kadar bilinemez."""
+    """Yanlış kod vermek yerine kodsuz bırakılır; bütün yanıtlar gelince belirsizlik kalmaz."""
     packets = [_get("/a"), _get("/b", 1), _reply(200, 2), _reply(404, 3), _get("/c", 4), _reply(302, 5)]
 
-    assert _statuses(*packets) == [None, None, None]
+    assert _statuses(*packets) == [200, 404, 302]
+    assert _statuses(*packets[:3], *packets[4:]) == [None, None, None]
 
 
 def test_other_connection_does_not_answer():
@@ -107,7 +108,8 @@ def test_path_and_user_agent():
     ("a=1&b=x%27y", [("a", "1"), ("b", "x'y")]),
     (r'{"a": "x\"y", "n": 5, "b": "\u003cz"}', ["x\"y", "n", "b", "<z"]),
     ("<a>x</a>", ["<a>x</a>"]),
-    ('--B\r\nContent-Disposition: form-data; name="t"\r\n\r\nline1\r\nline2\r\n--B--', ["line1\n\nline2"]),
+    ('--B\r\nContent-Disposition: form-data; name="t"\r\n\r\nline1\r\nline2\r\n--B--', [("t", "line1\n\nline2")]),
+    ('--B\r\nContent-Disposition: form-data; name="f"; filename="a.txt"\r\n\r\n/etc/x\r\n--B--', ["/etc/x"]),
 ])
 def test_body_formats(body, expected):
     found = _texts(_post(body), BODY)

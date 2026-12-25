@@ -116,24 +116,16 @@ def collect_tcp_receivers(packets: list[PacketInfo]) -> set[str | None]:
 def _collect_syn_ack_times(
     packets: list[PacketInfo]
 ) -> dict[ConnectionKey, list[float]]:
-    """Bağlantı anahtarı -> SYN-ACK zamanları (artan sırada) haritası üretir.
+    """Bağlantı anahtarı -> SYN-ACK zamanları (artan sırada).
 
-    Küme değil ZAMAN LİSTESİ tutulur, çünkü "bu bağlantı yanıtlandı mı"
-    sorusu zamandan bağımsız sorulamaz: ephemeral portlar çekirdek
-    tarafından geri dönüşüme sokulduğu için aynı 4'lü capture içinde
-    birden çok kez, farklı sonuçlarla görülebilir (bkz.
-    `config.FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS`).
+    Küme değil ZAMAN LİSTESİ tutulur: aynı 4'lü kayıt içinde yeniden kullanılıp farklı sonuç
+    verebilir (bkz. `config.FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS`).
 
-    SYN-ACK ya da SYN'i izleyen ACK "başarılı yanıt" sayılır. ACK, tek
-    yönlü capture'lar içindir (yalnızca giden trafiği gören bir TAP):
-    SYN-ACK orada hiç görünmez ama istemcinin ACK'i bağlantının kurulduğunu
-    kanıtlar. İstemcinin kendi ACK'i yalnız kayıt istemciye gelen hiçbir TCP
-    paketini görmüyorsa ve arkasından bir paket daha geliyorsa sayılır: aksi
-    halde tarayıcı her SYN'in ardına bir ACK ekleyerek kuralı susturabiliyordu.
-    Bağlantı başına tek ACK tutulur; bellek paket sayısıyla büyümez. RST ile reddedilen bir
-    bağlantı bilinçli olarak BAŞARISIZ kabul edilir: port taramasının
-    tipik imzası tam olarak budur (SYN -> RST) ve analistin görmek
-    isteyeceği şey de odur.
+    SYN'i izleyen ACK de yanıt sayılır; yalnız giden trafiği gören kayıtta SYN-ACK hiç görünmez.
+    İstemcinin kendi ACK'i yalnız kayıt istemciye gelen hiçbir TCP paketini görmüyorsa ve
+    arkasından bir paket daha geliyorsa sayılır: aksi halde tarayıcı her SYN'in ardına bir ACK
+    ekleyerek kuralı susturabiliyordu. Bağlantı başına tek ACK tutulur; bellek büyümez.
+    RST ile reddedilen bağlantı bilerek BAŞARISIZ sayılır (SYN -> RST, port taramasının imzası).
     """
     syn_ack_times: dict[ConnectionKey, list[float]] = defaultdict(list)
     # Yanıt bekleyen bağlantı -> [SYN'i gönderen, gönderenin sonraki paket sayısı].
@@ -186,31 +178,15 @@ def _is_answered_within_timeout(
 
 def collect_failed_syns(packets: list[PacketInfo]) -> list[PacketInfo]:
     """Yanıtsız kalan her bağlantı denemesi için EN ERKEN SYN'i döndürür."""
-    # Yanıt zamanları, IP ÇİFTİ KOVALARINDAN BAĞIMSIZ olarak, tüm paketler
-    # üzerinden tek bir geçişte toplanır.
-    #
-    # NEDEN BÖYLE OLMAK ZORUNDA: Bir SYN istemciden sunucuya, ona karşılık
-    # gelen SYN-ACK ise sunucudan istemciye gider. Kovalar (src_ip, dst_ip)
-    # ile anahtarlandığı için bu iki paket FARKLI kovalara düşer; SYN-ACK
-    # aranırken yalnızca SYN'in kendi kovasına bakmak, orada hiçbir zaman
-    # SYN-ACK bulunmaması demekti. Sonuç: her SYN "yanıtsız" sayılıyordu ve
-    # kural, aynı hedefe 60 saniyede 20+ bağlantı açan HERHANGİ bir istemci
-    # için (sıradan bir tarayıcı, yedekleme istemcisi, API çağrısı yapan bir
-    # servis) MEDIUM bulgu üretiyordu. Doğrulandı: 25 paket alışverişi tam
-    # ve başarılı el sıkışma "25 adet başarısız TCP bağlantı denemesi"
-    # olarak raporlanıyordu.
+    # SYN istemciden sunucuya, SYN-ACK ters yönde gider. Yanıtlar bu yüzden yönden bağımsız
+    # bağlantı anahtarıyla toplanır; yalnız SYN'in kendi yönüne bakılsaydı her bağlantı yanıtsız
+    # sayılırdı.
     syn_ack_times = _collect_syn_ack_times(packets)
     handshake_timeout = config.FAILED_TCP_HANDSHAKE_TIMEOUT_SECONDS
 
-    # BAĞLANTI BAŞINA TEK KAYIT: TCP, yanıt alamadığı bir SYN'i aynı
-    # 4'lü üzerinden defalarca yeniden gönderir (Linux varsayılanı
-    # tcp_syn_retries=6 -> t=0,1,3,7,15,31,63 sn). Her retransmission
-    # ayrı bir "deneme" sayılırsa TEK bir başarısız bağlantı 6-7 kez
-    # sayılır: güvenlik duvarı tarafından sessizce düşürülen bir
-    # servise 4 soket açan sıradan bir istemci, 24 paketle 20'lik eşiği
-    # aşıp MEDIUM bulgu üretirdi. Bulgunun "24 adet başarısız bağlantı
-    # denemesi" iddiası da gerçekle örtüşmezdi -- gerçek sayı 4'tü.
-    # Bağlantı başına EN ERKEN SYN temsilci alınır.
+    # BAĞLANTI BAŞINA TEK KAYIT: TCP yanıtsız SYN'i aynı 4'lüyle 6-7 kez yineler. Her yineleme
+    # sayılsaydı, güvenlik duvarının düşürdüğü bir servise 4 soket açan istemci eşiği aşar ve
+    # rapor "24 başarısız bağlantı" yazardı. En erken SYN temsilci alınır.
     earliest_syns: dict[tuple[str, ConnectionKey], PacketInfo] = {}
     for pkt in packets:
         if not (

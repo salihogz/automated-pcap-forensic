@@ -14,15 +14,20 @@ from scapy.all import TCP, UDP
 
 from modules import fast_headers
 from modules.app_layer.reader import AppReader
-from modules.fast_headers import HeaderReader
+from modules.fast_headers import HeaderReader, as_ethernet
 from modules.parser import PCAPParser
 
 # Scapy'nin tanıdığı portlar, yalnızca port kuralıyla tanınanlar ve serbest portlar.
-PORTS = [0, 20, 21, 22, 53, 67, 80, 88, 123, 161, 443, 445, 4789, 5353, 6000, 8080, 8443, 40000, 65535]
+PORTS = [
+    0, 20, 21, 22, 53, 67, 68, 80, 88, 123, 135, 137, 138, 139, 161, 162, 443, 445, 4789, 5353, 6000, 8080, 8443,
+    40000, 65535,
+]
 PAYLOADS = [
     b"",
     b"GET / HTTP/1.1\r\nHost: a.example\r\n\r\n",
     b"\x16\x03\x01\x00\x05hello",
+    bytes.fromhex("302602010104067075626c6963a019020101020100020100300e300c06082b060102010101000500"),  # SNMP
+    b"\x00\x00\x00\x24\xfeSMB" + bytes(32),
     b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03abc\x03com\x00\x00\x01\x00\x01",
 ]
 TIMESTAMP = b"\x01\x01\x08\x0a"
@@ -38,6 +43,8 @@ TCP_OPTIONS = [
 class _ScapyOnly:
     def read(self, _frame):
         return None
+
+    read_fragment = read
 
 
 def _frame(rng: random.Random) -> bytes:
@@ -64,7 +71,7 @@ def _frame(rng: random.Random) -> bytes:
     else:
         length = 20 + len(segment) if honest_length else rng.randrange(90)
         version = rng.choice([0x45] * 12 + [0x40, 0x46, 0x65])
-        fragment = rng.choice([0] * 8 + [0x4000, 0x8000, 0x2000, 1])
+        fragment = rng.choice([0] * 8 + [0x4000, 0x8000, 0x2000, 0x2000, 0x2001, 1, 2])
         packet = struct.pack("!BBHHHBBH", version, 0, length, 1, fragment, 64, protocol, 0)
         packet += bytes([10, 0, 0, rng.randrange(1, 9), 8, 8, 8, 8])
         ether_type = 0x0800
@@ -79,9 +86,25 @@ def _frame(rng: random.Random) -> bytes:
     return frame[: rng.randrange(1, len(frame))] if rng.random() < 0.15 else frame
 
 
-def _parse(frame: bytes, headers) -> object:
+def _parse(frame: bytes, headers, linktype: int = 1) -> object:
+    """Paketin kendisi ve rapora not düşüren bütün sayaçlar."""
     metadata = SimpleNamespace(sec=1_700_000_000, usec=123_456, wirelen=len(frame), caplen=len(frame))
-    return PCAPParser("x.pcap")._parse_record(frame, metadata, SimpleNamespace(linktype=1), headers, 1, AppReader())
+    parser = PCAPParser("x.pcap")
+    info = parser._parse_record(frame, metadata, SimpleNamespace(linktype=linktype), headers, 1, AppReader())
+    parser._fragments.finish()
+    return (
+        info, parser._tunnels, parser._opaque, parser._unread, parser._joined, parser._fragments.incomplete,
+        parser._fragments.rejected,
+    )
+
+
+def _as_linktype(frame: bytes, linktype: int) -> bytes:
+    """Ethernet çerçevesini `tcpdump -i any` (113, 276) ya da ham IP (101) kaydına çevirir."""
+    if linktype == 113:
+        return b"\x00\x00\x00\x01\x00\x06" + frame[6:12] + b"\x00\x00" + frame[12:]
+    if linktype == 276:
+        return frame[12:14] + b"\x00\x00\x00\x00\x00\x02\x00\x01\x00\x06" + frame[6:12] + b"\x00\x00" + frame[14:]
+    return frame[14:]
 
 
 def _tcp_frame(sport: int, dport: int) -> bytes:
@@ -101,6 +124,66 @@ def test_fast_path_never_disagrees_with_scapy():
 
     # Boş geçme koruması: hem hızlı yol hem Scapy yolu gerçekten sınanmış olmalı.
     assert 500 < fast < 2500
+
+
+def test_length_is_what_was_captured_not_what_scapy_rebuilds():
+    """Bozuk RPC içeriğini Scapy 8 bayt uzatarak yeniden kuruyor, paket boyu fazla sayılıyordu."""
+    frame = bytes.fromhex(
+        "02020202020202020202020286dd6000000000240640005c0000000000000000ffff01020304ff0200000000000000000000000000fb"
+        "008712b5000000010000000256ce006400000000a833a0f20cb1a17072b047493fdb74f9"
+    )
+    assert _parse(frame, _ScapyOnly())[0].length == len(frame) == _parse(frame, HeaderReader())[0].length
+
+
+@pytest.mark.parametrize("linktype", [113, 276, 101])
+def test_cooked_and_raw_ip_captures_never_disagree_with_scapy(linktype):
+    """`tcpdump -i any` ve VPN arayüzü kayıtları baştan sona Scapy ile okunuyordu."""
+    rng = random.Random(linktype)
+    headers = HeaderReader()
+    fast = 0
+    for _ in range(700):
+        record = _as_linktype(_frame(rng), linktype) or b"\x45"  # boş kaydı parse() kendisi atlar
+        frame = as_ethernet(record, linktype)
+        fast += frame is not None and headers.read(frame) is not None
+        assert repr(_parse(record, headers, linktype)) == repr(_parse(record, _ScapyOnly(), linktype)), record.hex()
+    assert fast > 100
+
+
+def test_fragmented_datagrams_never_disagree_with_scapy(tmp_path):
+    """Parçalar hızlı yolda da birleşir; iki yoldan gelen parçalar aynı datagrama sayılır."""
+    rng = random.Random(7)
+    records = []
+    for identity in range(400):
+        frame = _frame(rng)
+        if frame[12:15] != b"\x08\x00\x45" or len(frame) < 60:
+            continue
+        body = frame[34:] * rng.choice([1, 1, 3])
+        size = rng.choice([8, 16, 24, 40])
+        pieces = [(at, body[at:at + size]) for at in range(0, len(body), size)]
+        if rng.random() < 0.3:
+            rng.shuffle(pieces)
+        for at, piece in pieces:
+            more = 0x2000 if at + size < len(body) else 0
+            head = struct.pack("!BBHHH", 0x45, 0, 20 + len(piece), identity, more | at // 8) + frame[22:34]
+            # Bir kısmı VLAN etiketlidir: o parçalar Scapy yolundan geçer.
+            tag = b"\x81\x00\x00\x05" if rng.random() < 0.2 else b""
+            if rng.random() > 0.03:
+                records.append(frame[:12] + tag + b"\x08\x00" + head + piece + bytes(rng.choice([0, 0, 6])))
+    path = tmp_path / "parca.pcap"
+    with path.open("wb") as file:
+        file.write(struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1))
+        for at, record in enumerate(records):
+            file.write(struct.pack("<IIII", 1_700_000_000 + at // 50, at % 50 * 20_000, len(record), len(record)))
+            file.write(record)
+
+    parser, slow = PCAPParser(path), PCAPParser(path)
+    packets = parser.parse()
+    with patch.object(HeaderReader, "read", return_value=None), patch.object(
+        HeaderReader, "read_fragment", return_value=None
+    ):
+        assert repr(packets) == repr(slow.parse())
+    assert parser.capture_notes == slow.capture_notes
+    assert sum(packet.src_port is not None for packet in packets) > 40
 
 
 def _dns_name(rng: random.Random, *, after_question: bool = True) -> bytes:
@@ -142,7 +225,10 @@ def _dns_frame(rng: random.Random) -> bytes:
     if rng.random() < 0.05:
         message = message[: rng.randrange(len(message))]
 
-    ports = rng.choice([(53, 40000), (40000, 53)] * 4 + [(53, 53), (53, 5353), (53, 443)])
+    ports = rng.choice(
+        [(53, 40000), (40000, 53)] * 4
+        + [(53, 53), (53, 5353), (53, 443), (5353, 5353), (5353, 5353), (40000, 5353), (5353, 443)]
+    )
     honest_length = rng.random() < 0.95
     if rng.random() < 0.3:
         protocol = 6
@@ -199,7 +285,7 @@ def test_unexpected_fast_path_error_falls_back_to_scapy():
     with patch.object(HeaderReader, "read", side_effect=IndexError("simüle")):
         packet = _parse(frame, HeaderReader())
     assert packet == _parse(frame, HeaderReader())
-    assert (packet.dst_port, packet.application_protocol) == (443, "TLS")
+    assert (packet[0].dst_port, packet[0].application_protocol) == (443, "TLS")
 
 
 @pytest.mark.parametrize("layer", [TCP, UDP])
