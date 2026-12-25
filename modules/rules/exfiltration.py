@@ -13,7 +13,7 @@ from modules.rules.connections import (
     is_external_host,
 )
 from modules.rules.context import DetectionContext
-from modules.rules.windows import slide_count_windows
+from modules.rules.windows import RunningTotal, slide_count_windows
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +72,11 @@ _UNDERWAY_SECONDS = 1.0
 # 1024 altındaki UDP servislerinden yüklü veri sunan yalnız QUIC'tir; DNS, NTP ya da SNMP sunucusu
 # tek bir istemciye saniyeler içinde onlarca MB göndermez.
 _QUIC_PORT = 443
+# Beş dakikalık bir görüntülü görüşme 65 MB gönderir ve CRITICAL sayılıyordu. Görüşmede karşıdan da
+# görüntü gelir ve hız 8 Mbit/sn'yi aşmaz. Karşı uç saldırganınsa bunu taklit edebilir: bulgu LOW kalır.
+_CALL_MIN_INBOUND_SHARE = 0.25
+_CALL_MAX_BYTES_PER_SECOND = 1_000_000
+_CALL = " Karşı taraftan da benzer hacimde veri geldi; görüntülü görüşme olabilir."
 
 
 def _collect_started(ctx: DetectionContext) -> set[ConnectionKey]:
@@ -142,6 +147,26 @@ def _collect_egress(
     return pair_buckets, inferred_pairs
 
 
+def _collect_inbound(ctx: DetectionContext, pairs: set[tuple[str, str]]) -> dict[tuple[str, str], RunningTotal]:
+    """(iç, dış) çifti başına dışarıdan gelen UDP hacmi."""
+    inbound: dict[tuple[str, str], list[tuple[float, int]]] = defaultdict(list)
+    for pkt in ctx.packets:
+        if pkt.transport_protocol == "UDP" and pkt.src_ip and pkt.dst_ip and (pkt.dst_ip, pkt.src_ip) in pairs:
+            inbound[pkt.dst_ip, pkt.src_ip].append((pkt.epoch_time, pkt.length))
+    return {pair: RunningTotal(parts) for pair, parts in inbound.items()}
+
+
+def _is_call(window: list[PacketInfo], total_bytes: int, inbound: RunningTotal | None) -> bool:
+    """Görüntülü görüşme gibi iki yönlü, orta hızda bir UDP akışı mı?"""
+    if inbound is None or any(p.transport_protocol != "UDP" for p in window):
+        return False
+    start, end = window[0].epoch_time, window[-1].epoch_time
+    return (
+        inbound.between(start, end) >= total_bytes * _CALL_MIN_INBOUND_SHARE
+        and total_bytes <= _CALL_MAX_BYTES_PER_SECOND * (end - start)
+    )
+
+
 def detect_exfiltration(ctx: DetectionContext) -> list[ThreatFinding]:
     """Zaman penceresi içinde aşırı dışa veri aktarımını (Data Exfiltration) tespit eder.
 
@@ -156,6 +181,7 @@ def detect_exfiltration(ctx: DetectionContext) -> list[ThreatFinding]:
     threshold = config.EXFILTRATION_THRESHOLD
 
     pair_buckets, inferred_pairs = _collect_egress(ctx, threshold)
+    inbound = _collect_inbound(ctx, {(src, dst) for src, dst, _served in pair_buckets}) if pair_buckets else {}
     for (src_ip, dst_ip, served), pair_packets in pair_buckets.items():
         # Hızlı ön-eleme: bir pencerenin byte toplamı, tüm çiftin
         # toplamını asla aşamaz; çiftin toplamı eşiğin altındaysa hiçbir
@@ -181,15 +207,16 @@ def detect_exfiltration(ctx: DetectionContext) -> list[ThreatFinding]:
             first_seen = window_pkts[0].epoch_time
             last_seen = window_pkts[-1].epoch_time
             mb_size = total_bytes / (1024 * 1024)
+            is_call = not served and _is_call(window_pkts, total_bytes, inbound.get((src_ip, dst_ip)))
 
             finding = ThreatFinding(
                 rule_id="SEC-EXFIL-001",
                 title="Yüksek Hacimli Veri Sızdırma (Data Exfiltration) Tespiti",
-                severity=severity,
+                severity=ThreatSeverity.LOW if is_call else severity,
                 description=(
                     f"{src_ip} iç IP adresinden {dst_ip} dış IP adresine {time_window} "
                     f"saniye içinde {mb_size:.2f} MB boyutunda şüpheli veri aktarımı tespiti yapıldı."
-                    + note
+                    + note + (_CALL if is_call else "")
                 ),
                 evidence={
                     "total_bytes": total_bytes,

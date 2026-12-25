@@ -1,7 +1,7 @@
 # modules/rules/arp_spoofing.py
 """ARP sahteciliği kuralı: SEC-ARP-SPOOF-001."""
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from itertools import combinations, pairwise
 from typing import Final
@@ -169,8 +169,8 @@ def _find_forgeries(
         directions = {(event.ip, event.target_ip) for event in events}
         mutual = {ip for ip, target in directions if (target, ip) in directions}
         repeated = {
-            ip for ip in {event.ip for event in events}
-            if sum(event.ip == ip for event in events) >= config.ARP_SPOOF_MIN_UNSOLICITED
+            ip for ip, count in Counter(event.ip for event in events).items()
+            if count >= config.ARP_SPOOF_MIN_UNSOLICITED
             and (first_owner[ip] != mac if ip in first_owner else len(claimed[mac]) >= 2)
         }
         if mutual and has_requests:

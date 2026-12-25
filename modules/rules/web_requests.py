@@ -115,8 +115,22 @@ def _part_name(header: str) -> str:
     return match.group(1) if match else ""
 
 
-def _body_values(body: str) -> Iterator[RequestValue]:
-    """Biçim içerikten anlaşılır; Content-Type saldırganın yazdığı bir iddiadır."""
+def _body_values(body: str, content_type: str | None) -> Iterator[RequestValue]:
+    """Biçim içerikten anlaşılır; Content-Type saldırganın yazdığı bir iddiadır.
+
+    Yalnız ilk karaktere güvenilmez: sunucu `{=1&id=...` gövdesini form olarak okur, bizse JSON
+    sanıp saldırıyı görmezdik. Tür başka biçim söylemiyorsa form alanlarına da bakılır.
+    """
+    structured = list(_structured_values(body))
+    yield from structured
+    kind = (content_type or "").lower()
+    if not structured or not any(name in kind for name in ("json", "xml", "multipart")):
+        first, separator, rest = _ESCAPED_SPACE.sub("\n", body).partition("&")
+        yield from _form_values(rest if structured else first + separator + rest, BODY)
+
+
+def _structured_values(body: str) -> Iterator[RequestValue]:
+    """Çok parçalı, JSON ya da XML gövdenin değerleri; hiçbiri değilse boş."""
     if body.startswith("--"):
         parts = body.split(_MULTIPART_GAP)
         for before, part in pairwise(parts):
@@ -132,8 +146,6 @@ def _body_values(body: str) -> Iterator[RequestValue]:
             return
     if start in ("{", "[", "<"):
         yield RequestValue(BODY, "", text)
-        return
-    yield from _form_values(text, BODY)
 
 
 def _read_values(message: HttpMessage) -> tuple[RequestValue, ...]:
@@ -141,7 +153,7 @@ def _read_values(message: HttpMessage) -> tuple[RequestValue, ...]:
     values = [RequestValue(PATH, "", decode_url(path))]
     values += _form_values(query, QUERY)
     if message.body_start:
-        values += _body_values(message.body_start)
+        values += _body_values(message.body_start, message.content_type)
     if message.user_agent:
         values.append(RequestValue(USER_AGENT, "", message.user_agent))
     # Struts 2 bozuk Content-Type'ı ifade olarak çalıştırır (CVE-2017-5638); olağan değerde ayraç yoktur.

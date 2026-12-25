@@ -5,6 +5,11 @@ import zlib
 from pathlib import Path
 from typing import IO
 
+# Sıradan bir kaydın sıkıştırma oranı 2-20'dir. Birkaç MB'lık bir gzip bombası belleği doldurup
+# süreci hiçbir rapor yazmadan öldürüyordu.
+_MAX_EXPANSION = 100
+_FREELY_EXPANDED_BYTES = 100 * 1024 * 1024
+
 
 class CaptureStream:
     """Capture dosyasını saran ve EKSİK okumayı fark eden salt-okunur akış.
@@ -18,19 +23,27 @@ class CaptureStream:
     def __init__(self, path: Path) -> None:
         self.name = str(path)
         self.truncated = False
+        self.expanded_too_much = False
         self._raw = path.open("rb")
         self._stream: IO[bytes] = self._raw
+        self._limit: int | None = None
         # Scapy gzip'i yalnızca kendisine dosya YOLU verildiğinde açar.
         if self._raw.read(2) == b"\x1f\x8b":
             self._stream = gzip.GzipFile(fileobj=self._raw)
+            self._limit = max(_FREELY_EXPANDED_BYTES, path.stat().st_size * _MAX_EXPANSION)
         self._raw.seek(0)
+        self._read_bytes = 0
 
     def read(self, size: int = -1) -> bytes:
+        if self._limit is not None and self._read_bytes > self._limit:
+            self.expanded_too_much = True
+            return b""
         try:
             data = self._stream.read(size)
         except (EOFError, zlib.error, gzip.BadGzipFile):  # yarıda kesilmiş ya da bozuk gzip
             self.truncated = True
             return b""
+        self._read_bytes += len(data)
         if 0 < len(data) < size:
             self.truncated = True
         return data

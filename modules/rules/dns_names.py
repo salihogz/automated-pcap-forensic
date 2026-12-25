@@ -25,6 +25,9 @@ _RARE_PAIRS = frozenset(
 )
 # Rakamlarla karışık etikette sözcük sayılacak en kısa harf dizisi.
 _MIN_WORD_LENGTH = 6
+_MIN_SCATTERED_LENGTH = 30
+# Yinelenen birkaç harf (`abababab…`) sözcük değildir.
+_MIN_WORD_ENTROPY = 2.5
 
 # Ters DNS (in-addr.arpa / ip6.arpa) adında bulunması normal olan etiketler:
 # sekizli ve RFC 2317 aralıkları ("0-25"), IPv6 yarım baytı ("f") ve DNS-SD gezinme
@@ -88,6 +91,48 @@ def carries_encoded_data(subdomain: str) -> bool:
         len(chunk) >= config.DNS_TUNNEL_MIN_CHUNK_LENGTH
         for chunk in re.split(r"[.-]", subdomain)
     ) or any(looks_generated(label) for label in subdomain.split("."))
+
+
+def _is_readable(subdomain: str) -> bool:
+    """Uzun parçaların hepsi sözcüklerden mi oluşuyor (`greenbluekitchen.zendesk.com`)?"""
+    return not any(looks_generated(label) for label in subdomain.split(".")) and all(
+        _is_mostly_words(chunk) and shannon_entropy(chunk) >= _MIN_WORD_ENTROPY
+        for chunk in re.split(r"[.-]", subdomain)
+        if len(chunk) >= config.DNS_TUNNEL_MIN_CHUNK_LENGTH
+    )
+
+
+def _is_address_lookup(subdomain: str) -> bool:
+    """Ters yazılmış bir IP adresiyle mi başlıyor (`4.3.2.1.zen`)? Kara liste ve ASN sorguları böyledir."""
+    labels = subdomain.split(".")
+    if len(labels) >= 32 and all(re.fullmatch(r"[0-9a-f]", label) for label in labels[:32]):
+        return all(label.isalpha() for label in labels[32:])
+    return (
+        4 <= len(labels) <= 7 and all(label.isdigit() and int(label) <= 255 for label in labels[:4])
+        and all(label.isalpha() for label in labels[4:])
+    )
+
+
+def is_scattered_data(subdomain: str) -> bool:
+    """Veri, uzunluk ölçüsünün altında kalan kısa etiketlere mi bölünmüş (`k3xq7za.p0wm2jd.…`)?"""
+    joined = re.sub(r"[.-]", "", subdomain)
+    return (
+        len(joined) >= _MIN_SCATTERED_LENGTH and looks_generated(joined) and not _is_address_lookup(subdomain)
+        and _rare_pair_ratio(joined) >= config.DGA_MIN_RARE_PAIR_RATIO
+    )
+
+
+def is_weak_carrier(subdomain: str, is_suspicious_type: bool) -> bool:
+    """Veri taşıyabilen ama sıradan bir servisin de kullandığı ad mı?
+
+    Kiracı başına alt alan veren servisler (zendesk, sharepoint) ve posta sunucusunun kara liste
+    sorguları dakikada 30 farklı adı aşıyor, her ofis ağında CRITICAL tünel çıkıyordu.
+    """
+    if _is_address_lookup(subdomain):
+        return True
+    if is_suspicious_type:
+        return False
+    return _is_readable(subdomain) if carries_encoded_data(subdomain) else is_scattered_data(subdomain)
 
 
 def is_digest_lookup(subdomain: str) -> bool:

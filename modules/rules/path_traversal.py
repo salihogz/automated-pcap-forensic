@@ -199,13 +199,16 @@ def detect_path_traversal(ctx: DetectionContext) -> list[ThreatFinding]:
         )
 
     # Bir iç makinenin birçok dış sunucuyu yoklaması arka plan gürültüsü değildir: tarayan odur.
-    targets: dict[str, set[str]] = defaultdict(set)
+    by_source: dict[str, list[WebHit]] = defaultdict(list)
     for hit in background:
-        if not is_external_host(hit.request.src_ip) and is_external_host(hit.request.dst_ip):
-            targets[hit.request.src_ip].add(hit.request.dst_ip)
-    for source in sorted(ip for ip, hosts in targets.items() if len(hosts) >= config.SENSITIVE_PROBE_THRESHOLD):
-        findings.append(_outbound_finding([hit for hit in background if hit.request.src_ip == source]))
-        background = [hit for hit in background if hit.request.src_ip != source]
+        by_source[hit.request.src_ip].append(hit)
+    background = []
+    for source, hits in sorted(by_source.items()):
+        targets = {hit.request.dst_ip for hit in hits if is_external_host(hit.request.dst_ip)}
+        if len(targets) >= config.SENSITIVE_PROBE_THRESHOLD and not is_external_host(source):
+            findings.append(_outbound_finding(hits))
+        else:
+            background += hits
 
     if background:
         findings.append(_background_finding(background))

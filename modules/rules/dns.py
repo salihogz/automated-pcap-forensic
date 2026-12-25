@@ -18,6 +18,8 @@ from modules.rules.dns_names import (
     is_fake_reverse_name,
     is_infrastructure_name,
     is_registrable_name,
+    is_scattered_data,
+    is_weak_carrier,
     looks_generated,
     shannon_entropy,
 )
@@ -27,6 +29,10 @@ logger = logging.getLogger(__name__)
 
 # dnscat2, alan adı olmadan doğrudan kendi sunucusuna sorduğunda adın tamamı veridir.
 _NO_DOMAIN = "(alan adsız)"
+_WEAK_NOTE = (
+    " Adların çoğu okunur sözcüklerden, IP adreslerinden ya da kısa parçalardan oluşuyor; müşteri başına alt alan "
+    "veren servisler ve posta sunucusunun kara liste sorguları da böyle görünür."
+)
 
 
 def _single_or_various(clients: set[str]) -> str:
@@ -93,7 +99,7 @@ def _find_tunnel_windows(dns_pkts: list[PacketInfo], base_domain: str) -> list[t
         p for p in dns_pkts
         if p.dns_query_type in suspicious_qtypes or (
             len(sub := _subdomain(p, base_domain)) >= config.DNS_TUNNEL_MIN_SUBDOMAIN_LENGTH
-            and (carries_encoded_data(sub) or is_fake_reverse_name(p.dns_query_name or ""))
+            and (carries_encoded_data(sub) or is_scattered_data(sub) or is_fake_reverse_name(p.dns_query_name or ""))
         )
     ]
     return [
@@ -120,6 +126,8 @@ def detect_dns_tunneling(ctx: DetectionContext) -> list[ThreatFinding]:
       aranır: EC2 adları ve IPv6 kara liste sorguları da uzundur.
     * LOW: adların hepsi tek bir dosya özeti taşıyorsa; antivirüsün bulut
       sorgusu ile 16 baytlık parçalara bölünmüş veri birbirinden ayrılamaz.
+    * LOW: adların çoğu okunur sözcüklerden ya da ters yazılmış IP adresinden oluşuyorsa
+      veya veri kısa etiketlere bölünmüş olabilirse; sıradan servisler de böyle sorar.
     * HIGH: aynı ada yoğun TXT/NULL/CNAME sorgusu. Veri burada yanıtla iner
       (komuta-kontrol kanalı), ad değişmek zorunda değildir.
     """
@@ -142,6 +150,15 @@ def detect_dns_tunneling(ctx: DetectionContext) -> list[ThreatFinding]:
             names = list({(p.dns_query_name or "").lower(): p.dns_query_name for p in window_pkts}.values())
             suspicious_count = sum(p.dns_query_type in suspicious_qtypes for p in window_pkts)
             first_seen = window_pkts[0].epoch_time
+            strong_names = {
+                (p.dns_query_name or "").lower() for p in window_pkts
+                if is_fake_reverse_name(p.dns_query_name or "")
+                or not is_weak_carrier(_subdomain(p, base_domain), p.dns_query_type in suspicious_qtypes)
+            }
+            is_weak = len(names) >= query_threshold > len(strong_names)
+            note = _WEAK_NOTE if is_weak else ""
+            if is_weak:
+                severity = ThreatSeverity.LOW
             if not suspicious_count and all(is_digest_lookup(_subdomain(p, base_domain)) for p in window_pkts):
                 severity = ThreatSeverity.LOW
             findings.append(
@@ -152,7 +169,7 @@ def detect_dns_tunneling(ctx: DetectionContext) -> list[ThreatFinding]:
                     description=(
                         f"{client} adresi {base_domain} alan adı için {time_window} saniyede "
                         f"{count} adet veri taşıyabilecek DNS sorgusu yaptı "
-                        f"({len(names)} farklı ad, şüpheli tip sayısı: {suspicious_count})."
+                        f"({len(names)} farklı ad, şüpheli tip sayısı: {suspicious_count}).{note}"
                     ),
                     evidence={
                         "base_domain": base_domain,

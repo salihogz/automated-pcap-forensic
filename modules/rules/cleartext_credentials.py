@@ -34,7 +34,8 @@ _IN_BODY: Final[str] = "gövdedeki parola alanı"
 _IN_HEADER: Final[str] = "Authorization başlığı"
 _WEAK_PLACES: Final[frozenset[str]] = frozenset({_IN_LONE_ADDRESS, _IN_HEADER})
 _SERVICES: Final[dict[int, str]] = {
-    21: "FTP", 23: "Telnet", 2323: "Telnet", 25: "SMTP", 587: "SMTP", 2525: "SMTP", 110: "POP3", 143: "IMAP",
+    21: "FTP", 2121: "FTP", 23: "Telnet", 2323: "Telnet", 25: "SMTP", 587: "SMTP", 2525: "SMTP", 110: "POP3",
+    143: "IMAP",
 }
 
 

@@ -78,6 +78,9 @@ def _plausible_wire_length(captured: int, wire_length: int | None) -> int:
         return wire_length
     return captured
 
+# Saniyenin trilyonda biri: hiçbir yakalama aracı daha incesini yazmaz.
+_FINEST_RESOLUTION = 10**12
+
 
 class PCAPParser:
     """PCAP/PCAPNG dosyalarını çözerek PacketInfo nesnelerine dönüştüren kütüphane sınıfı."""
@@ -152,6 +155,8 @@ class PCAPParser:
         if hasattr(metadata, "tshigh"):
             if metadata.tshigh is None:
                 return None
+            if metadata.tsresol > _FINEST_RESOLUTION:
+                return 0.0  # bozuk çözünürlük alanı bütün paketleri 1970'in ilk anına sıkıştırırdı
             return ((metadata.tshigh << 32) + metadata.tslow) / metadata.tsresol
         resolution = 10**9 if nano else 10**6
         return (metadata.sec * resolution + metadata.usec) / resolution
@@ -465,7 +470,7 @@ class PCAPParser:
                         self._joined = None
                     if self._joined is not None:
                         self._apply_joined(parsed_packets, headers, apps)
-                incomplete = stream.truncated or stream.has_unread_data()
+                incomplete = not stream.expanded_too_much and (stream.truncated or stream.has_unread_data())
         except (Scapy_Exception, OSError, ValueError, TypeError) as stream_err:
             if not parsed_packets:
                 logger.error("PCAP okuma akışı kritik hatayla kesildi: %s", stream_err)
@@ -484,6 +489,11 @@ class PCAPParser:
                 parsed_packets[position] = replace(parsed_packets[position], app=message)
         self._contested = apps.messages.contested
 
+        if stream.expanded_too_much:
+            self.capture_notes.append(
+                f"Sıkıştırılmış dosya boyutunun 100 katından fazlasına açılıyor; bellek dolmasın diye okuma paket "
+                f"#{packet_count} sonrasında durduruldu. Bu rapor yalnızca o noktaya kadarki trafiği kapsar."
+            )
         self._collect_capture_notes(parsed_packets, packet_count, incomplete)
         if copies := self._copies.confirm(parsed_packets):
             self.duplicate_packets = len(copies)
@@ -504,6 +514,8 @@ class PCAPParser:
                 f"Capture dosyası kesik ya da bozuk: okuma paket #{packet_count} sonrasında durdu. "
                 "Bu rapor yalnızca o noktaya kadarki trafiği kapsar."
             )
+        elif not packet_count:
+            self.capture_notes.append("Kayıtta hiç paket yok; incelenecek trafik bulunamadı.")
         skipped = packet_count - len(parsed_packets)
         if skipped:
             self.capture_notes.append(f"{skipped} paket çözümlenemediği için analize dahil edilmedi.")

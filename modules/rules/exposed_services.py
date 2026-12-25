@@ -12,6 +12,9 @@ from modules.rules.flows import Flow
 
 logger = logging.getLogger(__name__)
 
+# VLAN etiketli Ethernet, seçenekli IPv4 (IPv6 daha kısa) ve seçenekli TCP başlığı; daha uzunu veri taşır.
+_LONGEST_HEADERS: Final[int] = 14 + 8 + 60 + 60
+
 _SERVICE_NAMES: Final[dict[int, str]] = {
     1433: "MSSQL", 1521: "Oracle", 3306: "MySQL", 5432: "PostgreSQL", 5984: "CouchDB", 6379: "Redis",
     9042: "Cassandra", 9200: "Elasticsearch", 11211: "Memcached", 27017: "MongoDB",
@@ -44,11 +47,12 @@ def _inbound_connections(
     # Veri taşındığı PSH bayrağından anlaşılır. Bayt toplamı yetmez: birkaç
     # baytlık bir komut, TCP seçeneklerinin boy farkı içinde kaybolur. PSH
     # aranmasaydı el sıkışıp kapatan tarama (nmap -sT) açık servis kullanımı
-    # sayılırdı.
+    # sayılırdı. PSH koymayan istemci uzun paketinden tanınır.
     senders = {
         (packet.src_ip, packet.src_port, packet.dst_ip, packet.dst_port)
         for packet in ctx.packets
-        if packet.transport_protocol == "TCP" and "P" in (packet.tcp_flags or "")
+        if packet.transport_protocol == "TCP"
+        and ("P" in (packet.tcp_flags or "") or packet.length > _LONGEST_HEADERS)
         and (packet.src_port in ports or packet.dst_port in ports)
     }
     for flow in candidates:

@@ -10,6 +10,7 @@ from modules.app_layer.secret_masking import SQL_ATTACK
 from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.web_requests import (
+    BODY,
     USER_AGENT,
     WebHit,
     WebRequest,
@@ -25,7 +26,8 @@ logger = logging.getLogger(__name__)
 # Değerlerin çoğu burada elenir; aşağıdaki desenler yalnız kalanlarda çalışır.
 _HINT: Final = re.compile(
     r"""union|sleep|benchmark|waitfor|extractvalue|updatexml|schema|sqlite_master|dbms_"""
-    r"""|['"\d][\s)]*+(?:or|and|xor|order|\|\||&&|;|--|/\*)""",
+    r"""|['"\d][\s)]*+(?:or|and|xor|order|\|\||&&|;|--|/\*|\#)"""
+    r"""|\(\s*select\b|\binto\s+(?:out|dump)file\b""",
     re.IGNORECASE,
 )
 # `UN/**/ION` ve `/*!50000SELECT*/` boşluk yerine yorum koyar. Sürümlü yorumun
@@ -37,6 +39,13 @@ _WHOLE_QUERY: Final = re.compile(
     r"|explain\s|create\s+table\s|alter\s+table\s)",
     re.IGNORECASE | re.DOTALL,
 )
+# Sorgu gibi başlayan ama tırnağı fazla olan değer (`select a from b' UNION ...`) enjeksiyondur.
+_QUOTE: Final = re.compile(r"""['"`]|--(?=[^\n]*\n)""")
+_LITERAL: Final = re.compile(
+    r"""'(?:[^'\\]|\\.|'')*+'|"(?:[^"\\]|\\.|"")*+"|`[^`]*+`|--[^\n]*+\n""", re.DOTALL)
+# `N'metin'`, `E'metin'` gibi önekler dışında metin bir sözcüğe bitişik başlamaz.
+_WORD_BEFORE: Final = re.compile(r"\w[nexb]\Z|[^\Wnexb]\Z", re.IGNORECASE)
+_QUERY_INSIDE: Final = re.compile(r"\bunion\b.{0,40}\bselect\b", re.IGNORECASE | re.DOTALL)
 # Uygulamanın kendi sorgusundan çıkmak için bir tırnak, parantez ya da sayı gerekir.
 # "union select nedir" araması bu koşulu sağlamaz.
 _BREAKOUT: Final = re.compile(r"""\s*+[-(]?\d|[^'")]*+['")]""")
@@ -44,8 +53,10 @@ _FLAGS: Final = re.IGNORECASE
 #: (teknik, desen, kaçış karakteri de aransın mı)
 _PATTERNS: Final = (
     ("UNION SELECT", re.compile(
-        r"""\bunion\s++(?:(?:all|distinct)\s++)?+\(?+\s*+select\b\s*+"""
-        r"""(?:null\b|0x|[-@('"]|\d|[\w.]{1,64}\s*+[,(]|\*|[\w.]{1,64}\s+from\b)""", _FLAGS), True),
+        r"""\bunion(?:\s++(?:all|distinct)\b)?+(?:[\s(]++select\b\s*+"""
+        r"""(?:null\b|0x|[-@('"]|\d|[\w.]{1,64}\s*+[,(]|\*|[\w.]{1,64}\s+from\b)"""
+        r"""|\s++values\s*+\(|\s++table\s+\w{1,64}\s*+(?:--|\#|\Z))""", _FLAGS), True),
+    ("Dosyaya yazma", re.compile(r"\binto\s+(?:out|dump)file\s*+['\"]", _FLAGS), True),
     ("Zaman gecikmesi", re.compile(
         r"""(?:\b(?:and|or|xor|select|if|case|then|else)\b|[;,|+*'(-])[\s(]{0,16}+(?:(?:pg_)?sleep|benchmark)"""
         r"""\s*+\(\s*+\d|\bwaitfor\s+delay\s*+['"]|\bdbms_(?:pipe\.receive_message|lock\.sleep)\s*+\(""",
@@ -56,14 +67,44 @@ _PATTERNS: Final = (
     # meşru süzgeçlerde iki yan farklıdır.
     ("Mantıksal koşul", re.compile(
         r"""['"\d][\s)]*+(?:or|and|xor|\|\||&&)(?=[\s('"\d])[\s(]*+"""
-        r"""(?:\d{1,10}\s*+[=<>]\s*+\d{1,10}\b|(['"])([^'"]{0,32})\1\s*+(?:=|like\b)\s*+\1\2(?:['"]|\Z|\s*+--))""",
+        r"""(?:not\s++)?+"""
+        r"""(?:\d{1,10}\s*+(?:[=<>]|like\b|in\s*+\()\s*+\d{1,10}\b"""
+        r"""|(['"])([^'"]{0,32})\1\s*+(?:=|like\b)\s*+\1\2(?:['"]|\Z|\s*+--)"""
+        r"""|(['"])[^'"]{0,32}\3\s*+(?:<>|!=)\s*+\3)"""
+        r"""|['"][\s)]*+(?:or|\|\|)[\s(]*+(?:not\s++)?+(?:true|\d{1,10})[\s)]*+(?:--|\#|/\*)""",
         _FLAGS), False),
-    ("Sorguyu yorumla kesme", re.compile(r"['\"][\s);]*+--[\s+-]*+\Z"), False),
+    ("Sorguyu yorumla kesme", re.compile(
+        r"['\"][\s);]*+--[\s+-]*+\Z|\A[\w.@-]{1,32}['\"][\s);]*+\#\Z"), False),
     ("Sütun sayma", re.compile(r"['\"][\s)]*+order\s+by\s+\d{1,3}\b", _FLAGS), False),
     ("Ardışık sorgu", re.compile(
         r"""['")\d]\s*+;\s*+(?:drop\s+(?:table|database)\b|insert\s+into\b|delete\s+from\b"""
         r"""|update\s+\w{1,64}\s+set\b|declare\s+@|exec(?:ute)?\s+(?:master|xp_|sp_))""", _FLAGS), False),
+    ("Alt sorgu", re.compile(
+        r"""['"\d][\s)]*+(?:or|and|xor|\|\||&&)\s*+(?:not\s++)?+(?:exists\s*+)?+\(\s*+select\s+"""
+        r"""(?:\d|@@|[\w.*]{1,64}(?:\(|,|\s+from\b))"""
+        r"""|\b(?:ascii|ord|substr|substring|mid|convert|cast|length|char_length)\s*+\((?:[\w\s]{1,32},)?\s*+"""
+        r"""\(\s*+select\b""", _FLAGS), True),
 )
+
+
+def _is_whole_query(text: str, is_cut: bool) -> bool:
+    """Değerin tamamı düzgün bir sorgu mu? Kesik metinde kapanmamış son tırnak olağandır."""
+    if _WHOLE_QUERY.match(text) is None:
+        return False
+    position = 0
+    while (quote := _QUOTE.search(text, position)) is not None:
+        literal = _LITERAL.match(text, quote.start())
+        if literal is None:
+            return is_cut
+        # `b' UNION ... WHERE 'a` da bir çift tırnaktır; sözcüğe bitişik oluşu onu ele verir.
+        before = text[max(0, quote.start() - 2):quote.start()]
+        after = text[literal.end():literal.end() + 1]
+        if quote.group() == "'" and (_WORD_BEFORE.search(before) or after.isalnum()):
+            return False
+        if quote.group() == "'" and _QUERY_INSIDE.search(literal.group()) is not None:
+            return False
+        position = literal.end()
+    return True
 
 
 def _inspect(request: WebRequest) -> WebHit | None:
@@ -77,7 +118,7 @@ def _inspect(request: WebRequest) -> WebHit | None:
             continue
         # Örnek ham değerden kesilir; konum yorum silinince birkaç karakter kayabilir.
         plain = _COMMENT.sub(" ", text)
-        if _WHOLE_QUERY.match(plain):
+        if _is_whole_query(plain, value.location == BODY and request.message.body_cut):
             continue
         for technique, pattern, needs_breakout in _PATTERNS:
             match = pattern.search(plain)

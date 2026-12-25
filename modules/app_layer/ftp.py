@@ -9,7 +9,7 @@ açık (anonymous) olup olmadığı bilinir.
 import re
 from dataclasses import dataclass
 
-LOGIN_PORTS = frozenset({21, 110})
+LOGIN_PORTS = frozenset({21, 110, 2121})
 
 _MAX_BYTES = 512
 _COMMAND = re.compile(rb"^(USER|PASS) ([^\r\n]*)", re.IGNORECASE | re.MULTILINE)

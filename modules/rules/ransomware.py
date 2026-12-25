@@ -42,6 +42,7 @@ class _FileEvent:
     is_new: bool
     overwrites: bool
     failed: bool = False
+    replaced: str = ""  # yeniden adlandırmada belge uzantısı kalmamış adın tanınmayan uzantısı
 
     @property
     def file(self) -> tuple[str, str]:
@@ -61,6 +62,14 @@ def _added_extension(path: str) -> str:
     return extension[:_MAX_EXTENSION_LENGTH] if _DOCUMENT_EXTENSIONS.intersection(parts[1:-1]) else ""
 
 
+def _replaced_extension(path: str) -> str:
+    """`rapor.kilit` için `kilit`; ad belge uzantısı taşıyorsa ya da uzantı olağansa boş."""
+    parts = path.rsplit("/", 1)[-1].lower().split(".")
+    if len(parts) < 2 or not parts[-1] or parts[-1] in _HARMLESS_EXTENSIONS or _DOCUMENT_EXTENSIONS & set(parts[1:]):
+        return ""
+    return parts[-1][:_MAX_EXTENSION_LENGTH]
+
+
 def _read_event(command: SmbCommand, packet: PacketInfo) -> _FileEvent | None:
     """İstekteki dosya değişikliği; okuma, klasör ya da adı bilinmeyen dosyada None."""
     is_rename = command.name == "RENAME"
@@ -70,6 +79,7 @@ def _read_event(command: SmbCommand, packet: PacketInfo) -> _FileEvent | None:
     return _FileEvent(
         packet.epoch_time, packet.dst_ip, command.path,
         extension="" if overwrites else _added_extension(command.path), is_new=not overwrites, overwrites=overwrites,
+        replaced=_replaced_extension(command.path) if is_rename else "",
     )
 
 
@@ -103,6 +113,40 @@ def _in_windows(events: list[_FileEvent], threshold: int) -> list[_FileEvent]:
     return matched
 
 
+def _find_disguised(events: list[_FileEvent]) -> list[_FileEvent]:
+    """Ortak bir EK uzantı bırakmayan şifreleme: her dosyaya başka uzantı ya da belge uzantısının yerine yenisi.
+
+    İkisi de tek başına daha zayıf izdir. Sürüm numarası (`yedek.sql.12`) sayılmaz; yerine
+    konan uzantı ise ancak aynı istemci o sırada belgeleri yazma izniyle açtıysa sayılır.
+    """
+    threshold = config.RANSOMWARE_RENAME_THRESHOLD
+    scattered = [
+        event for event in events
+        # rsync geçici dosyayı `.rapor.docx.aB3xZ9` diye adlandırır.
+        if event.extension and not event.extension.isdigit() and not event.path.rpartition("/")[2].startswith(".")
+    ]
+    if (matched := _in_windows(scattered, threshold)) and (
+        len({event.extension for event in matched}) * 2 > len({event.file for event in matched})
+    ):
+        return matched
+    by_extension: dict[str, list[_FileEvent]] = defaultdict(list)
+    for event in events:
+        if event.replaced:
+            by_extension[event.replaced].append(event)
+    for found in by_extension.values():
+        if not (matched := _in_windows(found, threshold)):
+            continue
+        start = matched[0].epoch_time - config.RANSOMWARE_TIME_WINDOW_SECONDS
+        documents = {
+            event.file for event in events
+            if event.overwrites and start <= event.epoch_time <= matched[-1].epoch_time
+            and event.path.rpartition(".")[2].lower() in _DOCUMENT_EXTENSIONS
+        }
+        if len(documents) >= threshold:
+            return matched
+    return []
+
+
 def _note_names(events: list[_FileEvent]) -> list[str]:
     """Birçok klasöre aynı adla bırakılan metin dosyaları (olası fidye notu)."""
     folders: dict[str, set[tuple[str, str]]] = defaultdict(set)
@@ -114,7 +158,7 @@ def _note_names(events: list[_FileEvent]) -> list[str]:
 
 
 def _build_finding(
-    client: str, matched: list[_FileEvent], extensions: list[str], events: list[_FileEvent]
+    client: str, matched: list[_FileEvent], extensions: list[str], events: list[_FileEvent], disguised: list[str]
 ) -> ThreatFinding:
     files = {event.file for event in matched}
     servers = sorted({event.server for event in matched})
@@ -124,6 +168,11 @@ def _build_finding(
             f"{len(files)} dosyayı belge uzantısının arkasına .{extensions[0]} eklenmiş adla yazdı ya da yeniden "
             "adlandırdı. Bu, dosyaları şifreleyen bir fidye yazılımının tipik izidir; toplu şifreleme yapan "
             "kurumsal bir araç da benzer iz bırakabilir."
+        )
+    elif disguised:
+        action = (
+            f"{len(files)} belgeyi tanınmayan uzantılara (.{', .'.join(disguised[:3])}) çevirdi. Dosyaları şifreleyip "
+            "adını gizleyen bir fidye yazılımı olabilir; toplu dönüştürme araçları da benzer iz bırakır."
         )
     else:
         action = (
@@ -137,7 +186,7 @@ def _build_finding(
         description=f"{client} adresi paylaşımdaki {action}",
         evidence={
             "affected_file_count": len(files),
-            "added_extensions": extensions[:_SAMPLE_SIZE],
+            "added_extensions": (extensions or disguised)[:_SAMPLE_SIZE],
             "ransom_note_names": _note_names([e for e in events if e.epoch_time >= first_seen])[:_SAMPLE_SIZE],
             "sampled_files": sorted({event.path for event in matched})[:_SAMPLE_SIZE],
             "sampled_hosts": servers[:_SAMPLE_SIZE],
@@ -169,14 +218,18 @@ def detect_smb_ransomware(ctx: DetectionContext) -> list[ThreatFinding]:
             extension: matched for extension, found in by_extension.items()
             if (matched := _in_windows(found, config.RANSOMWARE_RENAME_THRESHOLD))
         }
+        disguised: dict[str, None] = {}
         if groups:
             matched = sorted((e for found in groups.values() for e in found), key=lambda e: e.epoch_time)
             extensions = sorted(groups, key=lambda extension: (-len(groups[extension]), extension))
         else:
-            matched = _in_windows([e for e in events if e.overwrites], config.RANSOMWARE_OVERWRITE_THRESHOLD)
+            matched = _find_disguised(events)
+            disguised = {event.extension or event.replaced: None for event in matched}
             extensions = []
+            if not matched:
+                matched = _in_windows([e for e in events if e.overwrites], config.RANSOMWARE_OVERWRITE_THRESHOLD)
         if matched:
-            findings.append(_build_finding(client, matched, extensions, events))
+            findings.append(_build_finding(client, matched, extensions, events, list(disguised)))
 
     logger.info("Paylaşımda fidye yazılımı kuralı tamamlandı. %d bulgu üretildi.", len(findings))
     return findings

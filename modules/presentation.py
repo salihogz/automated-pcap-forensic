@@ -156,7 +156,7 @@ def describe_partly_read(count: int) -> str:
     if not count:
         return ""
     return (
-        f"{count:,} HTTP isteğinin gövdesi {MAX_BODY} bayttan uzundu; yalnız başı incelendi, "
+        f"{count:,} HTTP isteğinin gövdesi {MAX_BODY} bayttan (ya da adresi 8 KB'tan) uzundu; yalnız başı incelendi, "
         "saldırı izi kalan kısımda olabilir"
     )
 

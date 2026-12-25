@@ -103,8 +103,8 @@ FLOW_UDP_IDLE_SECONDS: int = 60
 # serviste bağlantı değil, sunucunun reddettiği parola sayılır (rules/logins.py).
 LOGIN_BURST_TIME_WINDOW_SECONDS: int = 300
 LOGIN_BURST_CONNECTION_THRESHOLD: int = 20
-# FTP, SSH, Telnet, POP3, MSSQL, SSH, MySQL, RDP, VNC, SSH
-LOGIN_BURST_PORTS: tuple[int, ...] = (21, 22, 23, 110, 1433, 2222, 3306, 3389, 5900, 22222)
+# FTP, SSH, Telnet, POP3, MSSQL, FTP, SSH, MySQL, RDP, VNC, SSH
+LOGIN_BURST_PORTS: tuple[int, ...] = (21, 22, 23, 110, 1433, 2121, 2222, 3306, 3389, 5900, 22222)
 
 # --------------------------------------------------------------------
 # Threat Detection: Düzenli aralıklı bağlantı (beaconing)

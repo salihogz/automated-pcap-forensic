@@ -24,7 +24,7 @@ from modules.rules.windows import slide_count_windows, slide_distinct_windows
 logger = logging.getLogger(__name__)
 
 _SERVICE_NAMES: Final[dict[int, str]] = {
-    21: "FTP", 22: "SSH", 23: "Telnet", 110: "POP3", 139: "SMB", 143: "IMAP", 445: "SMB", 1433: "MSSQL",
+    21: "FTP", 2121: "FTP", 22: "SSH", 23: "Telnet", 110: "POP3", 139: "SMB", 143: "IMAP", 445: "SMB", 1433: "MSSQL",
     2222: "SSH", 3306: "MySQL", 3389: "RDP", 5900: "VNC", 22222: "SSH",
 }
 # 22 en çok bu iki porta taşınır.

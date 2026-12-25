@@ -144,6 +144,10 @@ class Masker:
         self.found = False
         self.suspicious = False
 
+    def note_attacks(self, value: str) -> None:
+        """Hiç saklanmayan bir değerin (Authorization) taşıdığı saldırı türlerini kaydeder."""
+        self.attacks |= _name_attacks(value)
+
     def _hide(self, value: str) -> str:
         if not value.strip():
             return value  # boş parola alanı kimlik bilgisi değildir

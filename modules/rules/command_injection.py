@@ -40,6 +40,9 @@ _COMMANDS: Final[str] = "|".join((
     rf"cd{_GAP}/(?:tmp|var|dev|mnt|root)\b",
     rf"uname{_GAP}-a",
     rf"net{_GAP}user\b",
+    rf"(?:nslookup|dig){_GAP}(?:[\w-]{{1,63}}\.){{1,8}}[a-z]{{2,}}\b",
+    # `{cat,/etc/passwd}` kabukta boşluksuz komuttur.
+    r"\{(?:cat|ls|head|tail|wget|curl|nc|bash|sh|ping|chmod),[^{}\s]{1,64}\}",
 ))
 _FLAGS: Final = re.IGNORECASE
 _HINT: Final = re.compile(
@@ -52,7 +55,7 @@ _PATTERNS: Final = (
     # `id`, `ls` sıradan sözcük ve alan adıdır (`fields=name;id`). Yalnız sayı/IP
     # alanına eklendiyse ya da komut yerleştirme içindeyse sayılır.
     ("Ayraçla eklenmiş kısa komut", re.compile(
-        rf"(?:\A[\d.:\s]*+[;|&`\n]{{1,2}}|\$\(|`|&&|\|\|){_BIN}(?:id|ls|dir|pwd|uname|hostname|netstat|env|ps)"
+        rf"(?:\A[\d.: \t]*+[;|&`\n]{{1,2}}|\$\(|`|&&|\|\|){_BIN}(?:id|ls|dir|pwd|uname|hostname|netstat|env|ps)"
         rf"(?:{_GAP}-\w{{1,10}})?\s*+(?:\Z|[;|&`)#>\n])", _FLAGS)),
     ("PHP ayarı ekleme", re.compile(r"\b(?:allow_url_include|auto_prepend_file)\s*+=", _FLAGS)),
     ("Çatı açığıyla kod çalıştırma", re.compile(
@@ -83,6 +86,10 @@ _CLASS_LOADER: Final = re.compile(
 _TEMPLATE_OPEN: Final = re.compile(r"\{[{%]|[$#*]\{|<%")
 
 
+# Kabuk `c''at` ve `w'h'oami` yazımlarını düz komut olarak okur.
+_SPLIT_WORD: Final = re.compile(r"(?<=[a-z])(?:\'\'|\"\"|'([a-z]{1,8})'|\"([a-z]{1,8})\")(?=[a-z])", _FLAGS)
+
+
 def _is_weak(value: RequestValue, match: re.Match[str]) -> bool:
     if is_prose(value.text, match.start()):
         return True
@@ -104,6 +111,9 @@ def _inspect(request: WebRequest) -> WebHit | None:
             return make_hit(request, field, match.start(), "Sınıf yükleyicisine erişim (Spring4Shell)")
         if _HINT.search(value.text) is None:
             continue
+        if "'" in value.text or '"' in value.text:
+            joined = _SPLIT_WORD.sub(lambda match: match.group(1) or match.group(2) or "", value.text)
+            value = RequestValue(value.location, value.name, joined)
         for technique, pattern in _PATTERNS:
             if (match := pattern.search(value.text)) is None:
                 continue

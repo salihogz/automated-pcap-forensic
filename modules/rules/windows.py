@@ -1,7 +1,9 @@
 # modules/rules/windows.py
 """Kuralların ortak kayan zaman penceresi taramaları (O(N), saf fonksiyonlar)."""
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Hashable, Iterator
+from itertools import accumulate
 
 from modules.models import PacketInfo
 
@@ -76,3 +78,15 @@ def slide_distinct_windows(
         if not counts[key]:
             del counts[key]
         left += 1
+
+
+class RunningTotal:
+    """Zaman aralığındaki bayt toplamı; her pencerede bütün parçaları gezmek 10 MB kaydı bir dakikaya çıkarıyordu."""
+
+    def __init__(self, parts: list[tuple[float, int]]) -> None:
+        parts.sort()
+        self._times = [moment for moment, _length in parts]
+        self._totals = [0, *accumulate(length for _moment, length in parts)]
+
+    def between(self, start: float, end: float) -> int:
+        return self._totals[bisect_right(self._times, end)] - self._totals[bisect_left(self._times, start)]

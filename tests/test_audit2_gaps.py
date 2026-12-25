@@ -39,7 +39,7 @@ def test_only_the_password_command_is_a_login():
     assert not read_login_command(b"USER ali\r\n").sends_password
     for line in (b"PASV\r\n", b"PASSWORD x\r\n", b"PASS", b"", b"RETR a\r\n"):
         assert read_login_command(line) is None
-    assert {21, 110} == LOGIN_PORTS
+    assert {21, 110, 2121} == LOGIN_PORTS
 
 
 @pytest.mark.parametrize("port", [21, 110])

@@ -23,7 +23,8 @@ from modules.app_layer.secret_masking import Masker, hide_session_key, mask_secr
 
 # Yaygın sunucular 8-16 KB'tan uzun başlığı reddeder; gerisi HTTP değil, tuzaktır.
 MAX_HEAD = 16_384
-_MAX_TARGET = 2048
+# Sunucular 8 KB'a kadar adres kabul eder. 2 KB'ta kesmek, önüne dolgu konan saldırıyı saklıyordu.
+_MAX_TARGET = 8192
 MAX_BODY = 1024
 # DNS adı en çok 253 karakterdir; port için pay bırakıldı.
 _MAX_HOST = 262
@@ -47,7 +48,7 @@ _TARGET_STARTS = (b"/", b"http://", b"https://")
 _HEAD_END = re.compile(rb"\n\r?\n")
 _CHUNK_SIZE = re.compile(rb"(?:\r?\n)?([0-9A-Fa-f]{1,8})[ \t]*(?:;[^\r\n]{0,128})?\r?\n")
 # Gövdenin maskeleme ve kesme için okunan ham kısmı.
-_BODY_READ = MAX_BODY + _MAX_TARGET
+_BODY_READ = MAX_BODY + 2048
 _COMPRESSED = frozenset({b"gzip", b"x-gzip", b"deflate"})
 _STORED_HEADERS = frozenset({
     b"host", b"user-agent", b"content-type", b"content-length", b"content-disposition", b"transfer-encoding",
@@ -62,8 +63,13 @@ _ATTACK_HINT = re.compile(
     rb"""|(?:['"\d)]|%27|%22)(?:[\s)+]|%20){0,16}+(?:and|or|xor|order|;|%3b|\|\|)(?:[\s+(]|%20)|['"][\s);]{0,16}+--""",
     re.IGNORECASE,
 )
-_MAX_SUSPECT_HEADERS = 8
+_ATTACK_HINT_TEXT = re.compile(_ATTACK_HINT.pattern.decode(), re.IGNORECASE)
+_BREAKOUT_BEFORE = re.compile(r"\w?[^\w]*\Z")
+# Küçük tutulursa zararsız `${a}` başlıkları asıl saldırıyı listenin dışına iter.
+_MAX_SUSPECT_HEADERS = 64
 _MAX_SUSPECT_VALUE = 512
+# Zaten saklanan başlıkların okunan uzunluğu; izi bunun ötesinde olan başlık ayrıca saklanır.
+_READ_LENGTHS = {b"user-agent": _MAX_USER_AGENT, b"content-type": _MAX_CONTENT_TYPE, b"host": _MAX_HOST}
 _CREDENTIAL_HEADERS = frozenset({b"authorization", b"proxy-authorization"})
 _EXTENDED_FILENAME = re.compile(r"(?<![\w*-])filename\*\s*=\s*\"?([\w-]*)'[^']*'([^;\"]+)", re.IGNORECASE)
 _FILENAME = re.compile(r'(?<![\w*-])filename\s*=\s*(?:"((?:[^"\\]|\\.)*+)|([^;"]+))', re.IGNORECASE)
@@ -82,7 +88,7 @@ class HttpMessage:
     content_length: int | None = None
     # Yalnız istekte dolar; yanıt gövdesi başkasının verisidir ve kuralların işine yaramaz.
     body_start: str = ""
-    # İstek gövdesinin `MAX_BODY` baytından sonrası var; oraya bakılmadığı rapora yazılır.
+    # İsteğin bakılmayan bir kısmı var (uzun gövde, adres ya da başlık); rapora yazılır.
     body_cut: bool = False
     # Yalnız yanıtta dolar. Sıkıştırılmış yanıt açılmaz, gzip imzası görünür.
     body_magic: bytes = b""
@@ -115,14 +121,30 @@ def decode_text(raw: bytes, limit: int) -> str:
     return escape_text(raw[:limit].decode("utf-8", "backslashreplace"))[:limit]
 
 
+def _cut_around_attack(text: str) -> str:
+    """Uzun değerin iz taşıyan bölümü. Baştan kesmek, önüne dolgu konan saldırıyı saklardı."""
+    if len(text) <= _MAX_SUSPECT_VALUE or (match := _ATTACK_HINT_TEXT.search(text)) is None:
+        return text[:_MAX_SUSPECT_VALUE]
+    # Sorgudan çıkış izi (`1' union`) kalsın; daha öncesi oturum anahtarı olabilir.
+    start = _BREAKOUT_BEFORE.search(text, max(0, match.start() - 12), match.start()).start()
+    return text[start:start + _MAX_SUSPECT_VALUE]
+
+
 def _read_suspect_headers(head: bytes, masker: Masker) -> tuple[tuple[str, str], ...]:
     """Saldırı izi taşıyan başlıklar. Çerezin yalnız izi taşıyan parçası alınır."""
     found = []
     for line in head.split(b"\n")[1:]:
         name, _, value = line.partition(b":")
         name = name.strip().lower()
-        if name in _STORED_HEADERS or name in _CREDENTIAL_HEADERS:
+        if name in _CREDENTIAL_HEADERS:
+            masker.note_attacks(value.decode("utf-8", "backslashreplace"))
             continue
+        if name in _READ_LENGTHS:
+            value = value.strip()
+            # Sınıra denk gelen iz ikiye bölünmesin.
+            if len(value) <= (read := _READ_LENGTHS[name]):
+                continue
+            value = value[read - 64:]
         # Sorguyu bölen `;` çerez ayracıdır; değer ancak ardından yeni bir `ad=` geliyorsa biter.
         parts = re.split(rb";\s*(?=[\w.-]{1,64}=)", value) if name == b"cookie" else [value]
         for part in parts:
@@ -131,9 +153,11 @@ def _read_suspect_headers(head: bytes, masker: Masker) -> tuple[tuple[str, str],
                 b"%" not in part or _ATTACK_HINT.search(unquote_to_bytes(part)) is None
             ):
                 continue
-            text = part.strip()[:_MAX_SUSPECT_VALUE].decode("utf-8", "backslashreplace")
+            if len(part) > _MAX_SUSPECT_VALUE and b"%" in part:
+                part = unquote_to_bytes(part)
             header = decode_text(name, 64)
-            found.append((header, escape_text(masker.mask(hide_session_key(header, text)))[:_MAX_SUSPECT_VALUE]))
+            text = masker.mask(hide_session_key(header, part.strip().decode("utf-8", "backslashreplace")))
+            found.append((header, escape_text(_cut_around_attack(text))[:_MAX_SUSPECT_VALUE]))
             if len(found) >= _MAX_SUSPECT_HEADERS:
                 return tuple(found)
     return tuple(found)
@@ -307,7 +331,10 @@ def read_http(payload: bytes) -> HttpMessage | None:
         content_type=mask_secrets(kind) if (kind := text(b"content-type", _MAX_CONTENT_TYPE)) else None,
         content_length=length,
         body_start=body_start or "",
-        body_cut=request is not None and max(length or 0, len(body)) > MAX_BODY,
+        body_cut=request is not None and (
+            max(length or 0, len(body)) > MAX_BODY or len(request[1]) > _MAX_TARGET
+            or len(suspect_headers) >= _MAX_SUSPECT_HEADERS
+        ),
         body_magic=body[:_MAGIC_LENGTH] if response else b"",
         disposition_filename=_read_filename(headers.get(b"content-disposition")),
         has_credentials=has_credentials or masker.found,
