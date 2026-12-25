@@ -16,6 +16,7 @@ maskelenemez, bu yüzden alan adı listesi bilerek geniştir.
 """
 import re
 import zlib
+from collections.abc import Iterator
 from dataclasses import dataclass
 from urllib.parse import unquote, unquote_to_bytes
 
@@ -121,30 +122,36 @@ def decode_text(raw: bytes, limit: int) -> str:
     return escape_text(raw[:limit].decode("utf-8", "backslashreplace"))[:limit]
 
 
-def _cut_around_attack(text: str) -> str:
-    """Uzun değerin iz taşıyan bölümü. Baştan kesmek, önüne dolgu konan saldırıyı saklardı."""
-    if len(text) <= _MAX_SUSPECT_VALUE or (match := _ATTACK_HINT_TEXT.search(text)) is None:
-        return text[:_MAX_SUSPECT_VALUE]
-    # Sorgudan çıkış izi (`1' union`) kalsın; daha öncesi oturum anahtarı olabilir.
-    start = _BREAKOUT_BEFORE.search(text, max(0, match.start() - 12), match.start()).start()
-    return text[start:start + _MAX_SUSPECT_VALUE]
+def _cut_around_attacks(text: str) -> Iterator[str]:
+    """Uzun değerin iz taşıyan bölümleri. Yalnız başı ya da ilk izi almak, dolgunun ardındaki saldırıyı saklardı."""
+    if len(text) <= _MAX_SUSPECT_VALUE:
+        yield text
+        return
+    end = 0
+    while (match := _ATTACK_HINT_TEXT.search(text, end)) is not None:
+        # Sorgudan çıkış izi (`1' union`) kalsın; daha öncesi oturum anahtarı olabilir.
+        start = _BREAKOUT_BEFORE.search(text, max(end, match.start() - 12), match.start()).start()
+        end = start + _MAX_SUSPECT_VALUE
+        yield text[start:end]
+    if not end:
+        yield text[:_MAX_SUSPECT_VALUE]
 
 
 def _read_suspect_headers(head: bytes, masker: Masker) -> tuple[tuple[str, str], ...]:
     """Saldırı izi taşıyan başlıklar. Çerezin yalnız izi taşıyan parçası alınır."""
     found = []
+    seen = set()
     for line in head.split(b"\n")[1:]:
         name, _, value = line.partition(b":")
         name = name.strip().lower()
         if name in _CREDENTIAL_HEADERS:
             masker.note_attacks(value.decode("utf-8", "backslashreplace"))
             continue
-        if name in _READ_LENGTHS:
-            value = value.strip()
-            # Sınıra denk gelen iz ikiye bölünmesin.
-            if len(value) <= (read := _READ_LENGTHS[name]):
-                continue
-            value = value[read - 64:]
+        # Yalnız ilk User-Agent saklanır; ikincisi sıradan bir başlık gibi aranır.
+        read = _READ_LENGTHS.get(name, 0) if name not in seen else 0
+        seen.add(name)
+        if read and len(value.strip()) <= read:
+            continue
         # Sorguyu bölen `;` çerez ayracıdır; değer ancak ardından yeni bir `ad=` geliyorsa biter.
         parts = re.split(rb";\s*(?=[\w.-]{1,64}=)", value) if name == b"cookie" else [value]
         for part in parts:
@@ -157,9 +164,12 @@ def _read_suspect_headers(head: bytes, masker: Masker) -> tuple[tuple[str, str],
                 part = unquote_to_bytes(part)
             header = decode_text(name, 64)
             text = masker.mask(hide_session_key(header, part.strip().decode("utf-8", "backslashreplace")))
-            found.append((header, escape_text(_cut_around_attack(text))[:_MAX_SUSPECT_VALUE]))
-            if len(found) >= _MAX_SUSPECT_HEADERS:
-                return tuple(found)
+            # Maske bütün metne uygulandıktan SONRA kesilir: yarım kalan `password:` sözcüğü tanınmazdı.
+            # Pay, sınıra denk gelen iz ikiye bölünmesin diyedir.
+            for piece in _cut_around_attacks(text[max(0, read - 64):]):
+                found.append((header, escape_text(piece)[:_MAX_SUSPECT_VALUE]))
+                if len(found) >= _MAX_SUSPECT_HEADERS:
+                    return tuple(found)
     return tuple(found)
 
 

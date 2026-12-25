@@ -29,7 +29,8 @@ _MULTIPART = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 # Metin sınırında kesilen adreste `@` görünmez; sondaki sayı ise port numarasıdır.
-_USERINFO = re.compile(r"://(?!\[)([^/?#\s&@]*:(?!\d{0,5}\Z)[^/?#\s&]*)(?:@|\Z)")
+_AUTHORITY = re.compile(r"://(?!\[)([^/?#\s&]*+)")
+_PORT = re.compile(r"\d{0,5}")
 
 # Değerin nerede bittiği biçime bağlı. Erken bitirmek parolanın kuyruğunu sızdırır.
 _FORM_VALUE = re.compile(r"[^&\r\n]*")
@@ -107,7 +108,9 @@ _MASKED_ATTACKS = (
         r"""|\bwaitfor\s+delay\b|['")]\s*+;\s*+(?:drop|insert|delete|update|exec(?:ute)?|declare)\s""", re.IGNORECASE)),
     (JNDI_ATTACK, re.compile(r"\$\{\s*+jndi\s*+:|\$\{[^{}]{0,64}\$\{[^{}]{0,64}:", re.IGNORECASE)),
 )
-_SQL_COMMENT = re.compile(r"/\*!\d{0,6}|/\*[^*]{0,64}\*/|\*/")
+# `UN/**/ION` ve `/*!50000SELECT*/` boşluk yerine yorum koyar. Sürümlü yorumun içi çalışan koddur;
+# yalnız işaretleri silinir. Kapanmayan yorum da sona dek eşleşir, yoksa arama karesel sürer.
+_SQL_COMMENT = re.compile(r"/\*!\d{0,6}|/\*(?:[^*]|\*(?!/))*+(?:\*/|\Z)|\*/")
 _JSON_UNICODE = re.compile(r"\\u([0-9a-f]{4})", re.IGNORECASE)
 
 
@@ -126,11 +129,18 @@ def _value_span(text: str, start: int, separator: str) -> tuple[int, int]:
     return _FORM_VALUE.match(text, start).span()
 
 
+def strip_sql_comments(text: str) -> str:
+    """SQL yorumlarını boşlukla değiştirir; kapanmamış yorumun metni aranabilir kalır."""
+    return _SQL_COMMENT.sub(
+        lambda match: " " if match.group().endswith("*/") or match.group().startswith("/*!") else match.group(), text
+    )
+
+
 def _name_attacks(value: str) -> set[str]:
     """Gizlenecek değerin taşıdığı saldırı türleri."""
     plain = unquote(unquote(value.replace("+", " ")))
     plain = _JSON_UNICODE.sub(lambda match: chr(int(match.group(1), 16)), plain)
-    plain = _SQL_COMMENT.sub(" ", plain)
+    plain = strip_sql_comments(plain)
     return {name for name, pattern in _MASKED_ATTACKS if pattern.search(plain)}
 
 
@@ -145,8 +155,11 @@ class Masker:
         self.suspicious = False
 
     def note_attacks(self, value: str) -> None:
-        """Hiç saklanmayan bir değerin (Authorization) taşıdığı saldırı türlerini kaydeder."""
-        self.attacks |= _name_attacks(value)
+        """Hiç saklanmayan bir değerdeki (Authorization) Log4Shell ifadesini kaydeder.
+
+        SQL aranmaz: Digest başlığı sıradan bir adresi (`uri="/a?f=Ad eq 'A' and ..."`) tırnak içinde yineler.
+        """
+        self.attacks |= _name_attacks(value) & {JNDI_ATTACK}
 
     def _hide(self, value: str) -> str:
         if not value.strip():
@@ -166,9 +179,22 @@ class Masker:
         whole = match.group()
         return whole[:start] + self._hide(match.group(group)) + whole[end:]
 
+    def _hide_userinfo(self, match: re.Match[str]) -> str:
+        """`://ad:parola@` bölümü. Tek düzenli ifadeyle aramak 16 KB'lık `:a:a:a…` başlığında karesel sürüyordu."""
+        authority = match.group(1)
+        name, colon, rest = authority.partition(":")
+        if not colon or "@" in name:
+            return match.group()
+        if match.end() == len(match.string):
+            hidden, shown = ("", authority) if _PORT.fullmatch(rest) else (authority, "")
+        else:
+            hidden, at, host = authority.rpartition("@")
+            shown = at + host
+        return "://" + (self._hide(hidden) if hidden else "") + shown
+
     def mask(self, text: str) -> str:
         if "://" in text:
-            text = _USERINFO.sub(self._hide_group, text)
+            text = _AUTHORITY.sub(self._hide_userinfo, text)
         lowered = text.lower()
         if any(hint in lowered for hint in _SECRET_HINTS):
             for pattern in _SECRETS:

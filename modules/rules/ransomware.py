@@ -1,6 +1,7 @@
 # modules/rules/ransomware.py
 """Dosya paylaşımında fidye yazılımı kuralı: SEC-RANSOMWARE-SMB-001."""
 import logging
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Final
@@ -28,6 +29,7 @@ _HARMLESS_EXTENSIONS: Final[frozenset[str]] = _DOCUMENT_EXTENSIONS | {
     "tmp", "temp", "old", "orig", "new", "gz", "bz2", "xz", "zst", "part", "partial", "crdownload", "download",
     "lnk", "lock", "log", "md5", "sha1", "sha256", "sig", "asc", "p7s", "p7m", "gpg", "swp", "filepart",
 }
+_VERSION: Final = re.compile(r"v?\d[\d_-]*")
 _NOTE_EXTENSIONS: Final[frozenset[str]] = frozenset({"txt", "html", "htm", "hta", "rtf"})
 
 
@@ -42,6 +44,7 @@ class _FileEvent:
     is_new: bool
     overwrites: bool
     failed: bool = False
+    is_rename: bool = False
     replaced: str = ""  # yeniden adlandırmada belge uzantısı kalmamış adın tanınmayan uzantısı
 
     @property
@@ -79,7 +82,7 @@ def _read_event(command: SmbCommand, packet: PacketInfo) -> _FileEvent | None:
     return _FileEvent(
         packet.epoch_time, packet.dst_ip, command.path,
         extension="" if overwrites else _added_extension(command.path), is_new=not overwrites, overwrites=overwrites,
-        replaced=_replaced_extension(command.path) if is_rename else "",
+        is_rename=is_rename, replaced=_replaced_extension(command.path) if is_rename else "",
     )
 
 
@@ -116,18 +119,18 @@ def _in_windows(events: list[_FileEvent], threshold: int) -> list[_FileEvent]:
 def _find_disguised(events: list[_FileEvent]) -> list[_FileEvent]:
     """Ortak bir EK uzantı bırakmayan şifreleme: her dosyaya başka uzantı ya da belge uzantısının yerine yenisi.
 
-    İkisi de tek başına daha zayıf izdir. Sürüm numarası (`yedek.sql.12`) sayılmaz; yerine
+    İkisi de tek başına daha zayıf izdir. Sürüm ya da tarih (`yedek.sql.12`, `.v3`) sayılmaz; yerine
     konan uzantı ise ancak aynı istemci o sırada belgeleri yazma izniyle açtıysa sayılır.
     """
     threshold = config.RANSOMWARE_RENAME_THRESHOLD
     scattered = [
         event for event in events
-        # rsync geçici dosyayı `.rapor.docx.aB3xZ9` diye adlandırır.
-        if event.extension and not event.extension.isdigit() and not event.path.rpartition("/")[2].startswith(".")
+        # rsync geçici dosyayı `.rapor.docx.aB3xZ9` diye adlandırır; başka araçlar da rastgele ekle
+        # YENİ dosya açar. Şifreleyen yazılım ise var olan dosyayı yeniden adlandırır.
+        if event.is_rename and event.extension and _VERSION.fullmatch(event.extension) is None
+        and not event.path.rpartition("/")[2].startswith(".")
     ]
-    if (matched := _in_windows(scattered, threshold)) and (
-        len({event.extension for event in matched}) * 2 > len({event.file for event in matched})
-    ):
+    if matched := _in_windows(scattered, threshold):
         return matched
     by_extension: dict[str, list[_FileEvent]] = defaultdict(list)
     for event in events:

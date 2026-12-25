@@ -40,9 +40,9 @@ _COMMANDS: Final[str] = "|".join((
     rf"cd{_GAP}/(?:tmp|var|dev|mnt|root)\b",
     rf"uname{_GAP}-a",
     rf"net{_GAP}user\b",
-    rf"(?:nslookup|dig){_GAP}(?:[\w-]{{1,63}}\.){{1,8}}[a-z]{{2,}}\b",
+    rf"nslookup{_GAP}(?:[\w-]{{1,63}}\.){{1,8}}[a-z]{{2,}}\b",
     # `{cat,/etc/passwd}` kabukta boşluksuz komuttur.
-    r"\{(?:cat|ls|head|tail|wget|curl|nc|bash|sh|ping|chmod),[^{}\s]{1,64}\}",
+    r"\{(?:cat|ls|head|tail|wget|curl|nc|bash|sh|ping|chmod),[^{}\s,]{0,64}[/.][^{}\s]{0,64}\}",
 ))
 _FLAGS: Final = re.IGNORECASE
 _HINT: Final = re.compile(
@@ -55,8 +55,8 @@ _PATTERNS: Final = (
     # `id`, `ls` sıradan sözcük ve alan adıdır (`fields=name;id`). Yalnız sayı/IP
     # alanına eklendiyse ya da komut yerleştirme içindeyse sayılır.
     ("Ayraçla eklenmiş kısa komut", re.compile(
-        rf"(?:\A[\d.: \t]*+[;|&`\n]{{1,2}}|\$\(|`|&&|\|\|){_BIN}(?:id|ls|dir|pwd|uname|hostname|netstat|env|ps)"
-        rf"(?:{_GAP}-\w{{1,10}})?\s*+(?:\Z|[;|&`)#>\n])", _FLAGS)),
+        rf"(?:\A[\d.: \t]*+(?:\r\n|[;|&`\n]{{1,2}})|\$\(|`|&&|\|\|){_BIN}"
+        rf"(?:id|ls|dir|pwd|uname|hostname|netstat|env|ps)(?:{_GAP}-\w{{1,10}})?\s*+(?:\Z|[;|&`)#>\n])", _FLAGS)),
     ("PHP ayarı ekleme", re.compile(r"\b(?:allow_url_include|auto_prepend_file)\s*+=", _FLAGS)),
     ("Çatı açığıyla kod çalıştırma", re.compile(
         r"\bjava\.lang\.(?:runtime|processbuilder)\b|#_memberaccess\b|\bcall_user_func_array\b", _FLAGS)),

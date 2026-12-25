@@ -296,7 +296,7 @@ def main() -> int:
         )
         if args.verbose:
             # `| head` ekranı kapatabilir; raporlar yazıldı, çıkış kodu aşağıda belirlenir.
-            with suppress(BrokenPipeError):
+            with suppress(OSError):
                 _print_verbose_details(result)
 
         # Kısmi başarı sessizce "başarılı" sayılmaz: analistin ya da bir
@@ -343,8 +343,9 @@ def run() -> int:
     except BrokenPipeError:
         pass  # ekran analizden önce kapandı; kod 1 kalır
     try:
-        sys.stdout.flush()
-    except BrokenPipeError:
+        if sys.stdout is not None:  # `>&-` ile kapatılmış olabilir
+            sys.stdout.flush()
+    except OSError:
         # Yorumlayıcı kapanırken aynı hatayı bir kez daha verip kodu 120 yapardı.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     return code

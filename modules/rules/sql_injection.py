@@ -6,7 +6,7 @@ from collections import Counter
 from typing import Final
 
 import config
-from modules.app_layer.secret_masking import SQL_ATTACK
+from modules.app_layer.secret_masking import SQL_ATTACK, strip_sql_comments
 from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.web_requests import (
@@ -30,19 +30,17 @@ _HINT: Final = re.compile(
     r"""|\(\s*select\b|\binto\s+(?:out|dump)file\b""",
     re.IGNORECASE,
 )
-# `UN/**/ION` ve `/*!50000SELECT*/` boşluk yerine yorum koyar. Sürümlü yorumun
-# içi çalışan koddur; yalnız işaretleri silinir.
-_COMMENT: Final = re.compile(r"/\*!\d{0,6}|/\*[^*]{0,64}\*/|\*/")
 # Değerin tamamı bir sorguysa bu enjeksiyon değil, veritabanı yönetim arayüzüdür.
 _WHOLE_QUERY: Final = re.compile(
-    r"\s*+(?:select\s.{1,500}?\sfrom\s|insert\s+into\s|update\s+\S{1,64}\s+set\s|delete\s+from\s"
-    r"|explain\s|create\s+table\s|alter\s+table\s)",
+    r"(?:\s++|--[^\n]*+\n|#[^\n]*+\n)*+(?:select\s.{1,500}?\sfrom\s|(?:insert|replace)\s+into\s|update\s+\S{1,64}\s+set\s"
+    r"|delete\s+from\s|explain\s+(?:analyze\s+|extended\s+)?(?:select|insert|update|delete|with)\s"
+    r"|create\s+(?:or\s+replace\s+)?(?:table|view)\s|alter\s+table\s)",
     re.IGNORECASE | re.DOTALL,
 )
 # Sorgu gibi başlayan ama tırnağı fazla olan değer (`select a from b' UNION ...`) enjeksiyondur.
-_QUOTE: Final = re.compile(r"""['"`]|--(?=[^\n]*\n)""")
+_QUOTE: Final = re.compile(r"""['"`]|--|#""")
 _LITERAL: Final = re.compile(
-    r"""'(?:[^'\\]|\\.|'')*+'|"(?:[^"\\]|\\.|"")*+"|`[^`]*+`|--[^\n]*+\n""", re.DOTALL)
+    r"""'(?:[^'\\]|\\.|'')*+'|"(?:[^"\\]|\\.|"")*+"|`[^`]*+`|(?:--|#)[^\n]*+""", re.DOTALL)
 # `N'metin'`, `E'metin'` gibi önekler dışında metin bir sözcüğe bitişik başlamaz.
 _WORD_BEFORE: Final = re.compile(r"\w[nexb]\Z|[^\Wnexb]\Z", re.IGNORECASE)
 _QUERY_INSIDE: Final = re.compile(r"\bunion\b.{0,40}\bselect\b", re.IGNORECASE | re.DOTALL)
@@ -55,7 +53,7 @@ _PATTERNS: Final = (
     ("UNION SELECT", re.compile(
         r"""\bunion(?:\s++(?:all|distinct)\b)?+(?:[\s(]++select\b\s*+"""
         r"""(?:null\b|0x|[-@('"]|\d|[\w.]{1,64}\s*+[,(]|\*|[\w.]{1,64}\s+from\b)"""
-        r"""|\s++values\s*+\(|\s++table\s+\w{1,64}\s*+(?:--|\#|\Z))""", _FLAGS), True),
+        r"""|\s++values\s*+\(|\s++table\s+\w{1,64}\s*+(?:--|\#\s*\Z))""", _FLAGS), True),
     ("Dosyaya yazma", re.compile(r"\binto\s+(?:out|dump)file\s*+['\"]", _FLAGS), True),
     ("Zaman gecikmesi", re.compile(
         r"""(?:\b(?:and|or|xor|select|if|case|then|else)\b|[;,|+*'(-])[\s(]{0,16}+(?:(?:pg_)?sleep|benchmark)"""
@@ -68,21 +66,25 @@ _PATTERNS: Final = (
     ("Mantıksal koşul", re.compile(
         r"""['"\d][\s)]*+(?:or|and|xor|\|\||&&)(?=[\s('"\d])[\s(]*+"""
         r"""(?:not\s++)?+"""
-        r"""(?:\d{1,10}\s*+(?:[=<>]|like\b|in\s*+\()\s*+\d{1,10}\b"""
-        r"""|(['"])([^'"]{0,32})\1\s*+(?:=|like\b)\s*+\1\2(?:['"]|\Z|\s*+--)"""
-        r"""|(['"])[^'"]{0,32}\3\s*+(?:<>|!=)\s*+\3)"""
-        r"""|['"][\s)]*+(?:or|\|\|)[\s(]*+(?:not\s++)?+(?:true|\d{1,10})[\s)]*+(?:--|\#|/\*)""",
+        r"""(?:\d{1,10}\s*+[=<>]\s*+\d{1,10}\b"""
+        # Sayılar aynı olmalı: `40 or 43 in (109 cm)` televizyon aramasıdır.
+        r"""|(?P<n>\d{1,10})\s*+(?:like\s*+(?P=n)\b|in\s*+\(\s*+(?P=n)\s*+\))"""
+        r"""|(?P<q>['"])(?P<t>[^'"]{0,32})(?P=q)\s*+(?:=|like\b)\s*+(?P=q)(?P=t)(?:['"]|\Z|\s*+--)"""
+        # Son tırnak uygulamanınkidir: sıradan süzgeç (`'Epic Link' != ''`) tırnağını kendi kapatır.
+        r"""|(?P<e>['"])[^'"]{0,32}(?P=e)\s*+(?:<>|!=)\s*+(?P=e)[^'"]{0,32}\Z)"""
+        r"""|['"][\s)]*+(?:or|\|\|)[\s(]*+(?:not\s++)?+"""
+        r"""(?:true|\d{1,10})[\s)]*+(?:--[\s+-]*+|\#)\Z""",
         _FLAGS), False),
     ("Sorguyu yorumla kesme", re.compile(
-        r"['\"][\s);]*+--[\s+-]*+\Z|\A[\w.@-]{1,32}['\"][\s);]*+\#\Z"), False),
+        r"['\"][\s);]*+--[\s+-]*+\Z|\A[\w.@-]{3,32}'[\s);]*+\#\Z"), False),
     ("Sütun sayma", re.compile(r"['\"][\s)]*+order\s+by\s+\d{1,3}\b", _FLAGS), False),
     ("Ardışık sorgu", re.compile(
         r"""['")\d]\s*+;\s*+(?:drop\s+(?:table|database)\b|insert\s+into\b|delete\s+from\b"""
         r"""|update\s+\w{1,64}\s+set\b|declare\s+@|exec(?:ute)?\s+(?:master|xp_|sp_))""", _FLAGS), False),
     ("Alt sorgu", re.compile(
         r"""['"\d][\s)]*+(?:or|and|xor|\|\||&&)\s*+(?:not\s++)?+(?:exists\s*+)?+\(\s*+select\s+"""
-        r"""(?:\d|@@|[\w.*]{1,64}(?:\(|,|\s+from\b))"""
-        r"""|\b(?:ascii|ord|substr|substring|mid|convert|cast|length|char_length)\s*+\((?:[\w\s]{1,32},)?\s*+"""
+        r"""(?:\d|@@|[\w.*]{1,64}\s+from\b)"""
+        r"""|\b(?:(?:ascii|ord|substr|substring|mid|length|char_length)\s*+\((?:[\w\s]{1,32},)?|convert\s*+\([\w\s]{1,32},)\s*+"""
         r"""\(\s*+select\b""", _FLAGS), True),
 )
 
@@ -99,9 +101,8 @@ def _is_whole_query(text: str, is_cut: bool) -> bool:
         # `b' UNION ... WHERE 'a` da bir çift tırnaktır; sözcüğe bitişik oluşu onu ele verir.
         before = text[max(0, quote.start() - 2):quote.start()]
         after = text[literal.end():literal.end() + 1]
-        if quote.group() == "'" and (_WORD_BEFORE.search(before) or after.isalnum()):
-            return False
-        if quote.group() == "'" and _QUERY_INSIDE.search(literal.group()) is not None:
+        # Bitişiklik tek başına olağandır (`LIKE'%a%'`, `_utf8mb4'ad'`); içinde sorgu varsa değildir.
+        if (_WORD_BEFORE.search(before) or after.isalnum()) and _QUERY_INSIDE.search(literal.group()) is not None:
             return False
         position = literal.end()
     return True
@@ -117,7 +118,7 @@ def _inspect(request: WebRequest) -> WebHit | None:
         if _HINT.search(text) is None:
             continue
         # Örnek ham değerden kesilir; konum yorum silinince birkaç karakter kayabilir.
-        plain = _COMMENT.sub(" ", text)
+        plain = strip_sql_comments(text)
         if _is_whole_query(plain, value.location == BODY and request.message.body_cut):
             continue
         for technique, pattern, needs_breakout in _PATTERNS:

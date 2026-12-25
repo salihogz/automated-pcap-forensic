@@ -6,6 +6,7 @@ Disk dolduğunda ya da süreç kesildiğinde doğrudan yazmak, önceki sağlam r
 yarım bir dosya bırakıyordu. Çıktı önce yanındaki geçici dosyaya yazılır, bitince yerine geçer.
 """
 import os
+import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -15,6 +16,8 @@ from pathlib import Path
 def replace_when_done(target: Path) -> Iterator[Path]:
     """Yazılacak geçici yolu verir; blok hatasız biterse dosya `target`ın yerine geçer."""
     # Yeniden adlandırma salt okunur dosyanın da üstüne yazardı; kullanıcı onu bilerek korumuş olabilir.
+    if target.is_symlink():
+        target = target.resolve()
     if target.exists() and not os.access(target, os.W_OK):
         raise PermissionError(f"Dosya salt okunur: '{target}'")
     if target.is_dir():
@@ -22,6 +25,8 @@ def replace_when_done(target: Path) -> Iterator[Path]:
     temporary = target.with_name(f".{os.urandom(8).hex()}.tmp")
     try:
         yield temporary
+        if target.exists():
+            shutil.copymode(target, temporary)  # yalnız sahibine açık rapor öyle kalsın
         temporary.replace(target)
     finally:
         temporary.unlink(missing_ok=True)

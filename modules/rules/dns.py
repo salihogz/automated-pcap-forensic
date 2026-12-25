@@ -14,6 +14,7 @@ from modules.rules.dns_names import (
     earliest_packet,
     first_valid_time,
     has_public_suffix_shape,
+    is_address_lookup,
     is_digest_lookup,
     is_fake_reverse_name,
     is_infrastructure_name,
@@ -94,7 +95,11 @@ def _find_tunnel_windows(dns_pkts: list[PacketInfo], base_domain: str) -> list[t
     """Veri taşıyan farklı adların, yoksa şüpheli tipteki sorguların eşiği aştığı pencereler."""
     threshold = config.DNS_TUNNEL_QUERY_COUNT_THRESHOLD
     suspicious_qtypes = set(config.DNS_TUNNEL_SUSPICIOUS_QTYPES)
-    suspicious = [p for p in dns_pkts if p.dns_query_type in suspicious_qtypes]
+    # Kara liste sorgusu da TXT'dir ama yanıtı komut değil, tek satırlık bir gerekçedir.
+    suspicious = [
+        p for p in dns_pkts
+        if p.dns_query_type in suspicious_qtypes and not is_address_lookup(_subdomain(p, base_domain))
+    ]
     carriers = [
         p for p in dns_pkts
         if p.dns_query_type in suspicious_qtypes or (
@@ -118,10 +123,10 @@ def _find_tunnel_windows(dns_pkts: list[PacketInfo], base_domain: str) -> list[t
         if is_fake_reverse_name(p.dns_query_name or "")
         or not is_weak_carrier(_subdomain(p, base_domain), p.dns_query_type in suspicious_qtypes)
     ]
-    return windows(strong, ThreatSeverity.CRITICAL) or windows(carriers, ThreatSeverity.LOW) or [
+    return windows(strong, ThreatSeverity.CRITICAL) or [
         (suspicious[left:right], ThreatSeverity.HIGH)
         for left, right in slide_count_windows(suspicious, config.DNS_TUNNEL_TIME_WINDOW_SECONDS, threshold)
-    ]
+    ] or windows(carriers, ThreatSeverity.LOW)
 
 
 def detect_dns_tunneling(ctx: DetectionContext) -> list[ThreatFinding]:

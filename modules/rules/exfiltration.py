@@ -158,7 +158,8 @@ def _collect_inbound(ctx: DetectionContext, pairs: set[tuple[str, str]]) -> dict
 
 def _is_call(window: list[PacketInfo], total_bytes: int, inbound: RunningTotal | None) -> bool:
     """Görüntülü görüşme gibi iki yönlü, orta hızda bir UDP akışı mı?"""
-    if inbound is None or any(p.transport_protocol != "UDP" for p in window):
+    # Aynı sunucuyla görüşmenin yanında birkaç TCP paketi de geçer.
+    if inbound is None or sum(p.length for p in window if p.transport_protocol != "UDP") > total_bytes * 0.02:
         return False
     start, end = window[0].epoch_time, window[-1].epoch_time
     return (

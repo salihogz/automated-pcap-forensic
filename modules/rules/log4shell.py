@@ -29,8 +29,9 @@ logger = logging.getLogger(__name__)
 # İç içe gizleme her turda bir kat açılır; sınır, düşmanca bir metnin işi uzatmasını önler.
 _MAX_ROUNDS: Final[int] = 64
 _MAX_EVENTS: Final[int] = 50
-_INNERMOST: Final = re.compile(r"\$\{([^${}]{0,256})\}")
-_DEEP: Final = re.compile(r"(?:\$\{[^${}]{0,16}){9}")
+_INNERMOST: Final = re.compile(r"\$\{([^${}]*+)\}")
+_MAX_DEPTH: Final[int] = 8
+_BRACES: Final = re.compile(r"\$\{|\}")
 _JNDI: Final = re.compile(r"\$\{\s*+jndi\s*+:", re.IGNORECASE)
 _CALLBACK: Final = re.compile(
     r"\$\{\s*+jndi\s*+:\s*+([a-z]{2,10})\s*+:/{1,3}(\[[0-9a-f:.]{2,64}\]|[^/:}\s]{1,253})(?::(\d{1,5}))?",
@@ -67,7 +68,13 @@ def _deobfuscate(text: str) -> str:
             break
         text = resolved
     # Bu kadar iç içe ifadeyi yalnız gizlenmek isteyen yazar; yarım kaldı diye susulmaz.
-    return "${jndi:" + text if _DEEP.search(text) is not None else text
+    else:
+        return "${jndi:" + text
+    depth = deepest = 0
+    for brace in _BRACES.finditer(text):
+        depth = depth + 1 if brace.group() != "}" else max(0, depth - 1)
+        deepest = max(deepest, depth)
+    return "${jndi:" + text if deepest > _MAX_DEPTH else text
 
 
 def _texts(request: WebRequest) -> Iterator[RequestValue]:
@@ -167,17 +174,21 @@ class _CallbackWatch:
         connections: dict[Pair, list[tuple[float, int | None, str]]] = defaultdict(list)
         queries: dict[Pair, list[tuple[float, int | None, str]]] = defaultdict(list)
         servers = {server for server, _ in self._attempts}
+        # Tek adrese çözülen binlerce adı her akışta yeniden gezmek karesel sürüyordu.
+        matching: dict[Pair, list[str]] = {}
         for flow in ctx.flows:
             # SYN'i görülmeyen akışta başlatan taraf tahmindir; hedef suçlanmaz.
             if flow.src_ip not in servers or not flow.saw_start:
                 continue
-            hosts = {flow.dst_ip}
-            for name in ctx.resolved_names.get(flow.dst_ip, ()):
-                hosts.update(_parent_names(name))
-            for host in hosts:
-                if (flow.src_ip, host) in self._attempts:
-                    event = (flow.first_seen, flow.dst_port, f"{flow.dst_ip}:{flow.dst_port}")
-                    connections[flow.src_ip, host].append(event)
+            pair = (flow.src_ip, flow.dst_ip)
+            if pair not in matching:
+                hosts = {flow.dst_ip}
+                for name in ctx.resolved_names.get(flow.dst_ip, ()):
+                    hosts.update(_parent_names(name))
+                matching[pair] = [host for host in hosts if (flow.src_ip, host) in self._attempts]
+            for host in matching[pair]:
+                event = (flow.first_seen, flow.dst_port, f"{flow.dst_ip}:{flow.dst_port}")
+                connections[flow.src_ip, host].append(event)
         for packet in ctx.dns_packets:
             if packet.dns_query_name is None or packet.dns_is_response or packet.src_ip not in servers:
                 continue

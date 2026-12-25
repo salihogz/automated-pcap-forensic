@@ -149,6 +149,27 @@ def test_invalid_character_is_escaped_not_fatal(tmp_path):
     assert (tmp_path / "a.txt").read_bytes() == "ı\\ud800".encode()
 
 
+def test_rewriting_keeps_the_permissions_and_the_link(tmp_path):
+    target = tmp_path / "rapor.html"
+    target.write_text("eski")
+    target.chmod(0o600)
+    link = tmp_path / "bag.html"
+    link.symlink_to(target)
+    write_text(link, "yeni")
+    assert link.is_symlink()
+    assert target.read_text() == "yeni"
+    assert target.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="kabuk yönlendirmesi")
+def test_closed_and_full_screen(project):
+    for redirect in (">&-", ">/dev/full"):
+        command = ["sh", "-c", f'exec "$@" {redirect}', "sh", *_command()]
+        result = subprocess.run(command, cwd=project, stderr=subprocess.PIPE, timeout=120, check=False)
+        assert b"Traceback" not in result.stderr, redirect
+        assert _outputs(project) == {".html"}
+
+
 # --- içerik ---
 
 def _payload(**fields):

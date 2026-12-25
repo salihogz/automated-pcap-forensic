@@ -26,6 +26,7 @@ _RARE_PAIRS = frozenset(
 # Rakamlarla karışık etikette sözcük sayılacak en kısa harf dizisi.
 _MIN_WORD_LENGTH = 6
 _MIN_SCATTERED_LENGTH = 30
+_MAX_ZONE_LENGTH = 16
 # Yinelenen birkaç harf (`abababab…`) sözcük değildir.
 _MIN_WORD_ENTROPY = 2.5
 
@@ -102,22 +103,24 @@ def _is_readable(subdomain: str) -> bool:
     )
 
 
-def _is_address_lookup(subdomain: str) -> bool:
+def is_address_lookup(subdomain: str) -> bool:
     """Ters yazılmış bir IP adresiyle mi başlıyor (`4.3.2.1.zen`)? Kara liste ve ASN sorguları böyledir."""
     labels = subdomain.split(".")
     if len(labels) >= 32 and all(re.fullmatch(r"[0-9a-f]", label) for label in labels[:32]):
-        return all(label.isalpha() for label in labels[32:])
-    return (
-        4 <= len(labels) <= 7 and all(label.isdigit() and int(label) <= 255 for label in labels[:4])
-        and all(label.isalpha() for label in labels[4:])
-    )
+        zone = labels[32:]
+    elif len(labels) >= 4 and all(label.isdecimal() and int(label) <= 255 for label in labels[:4]):
+        zone = labels[4:]
+    else:
+        return False
+    # Listenin adı kısadır (`origin.asn`); uzun etiket, IP'nin arkasına saklanan veridir.
+    return all(label.isalpha() for label in zone) and sum(map(len, zone)) <= _MAX_ZONE_LENGTH
 
 
 def is_scattered_data(subdomain: str) -> bool:
     """Veri, uzunluk ölçüsünün altında kalan kısa etiketlere mi bölünmüş (`k3xq7za.p0wm2jd.…`)?"""
     joined = re.sub(r"[.-]", "", subdomain)
     return (
-        len(joined) >= _MIN_SCATTERED_LENGTH and looks_generated(joined) and not _is_address_lookup(subdomain)
+        len(joined) >= _MIN_SCATTERED_LENGTH and looks_generated(joined) and not is_address_lookup(subdomain)
         and _rare_pair_ratio(joined) >= config.DGA_MIN_RARE_PAIR_RATIO
     )
 
@@ -128,7 +131,7 @@ def is_weak_carrier(subdomain: str, is_suspicious_type: bool) -> bool:
     Kiracı başına alt alan veren servisler (zendesk, sharepoint) ve posta sunucusunun kara liste
     sorguları dakikada 30 farklı adı aşıyor, her ofis ağında CRITICAL tünel çıkıyordu.
     """
-    if _is_address_lookup(subdomain):
+    if is_address_lookup(subdomain):
         return True
     if is_suspicious_type:
         return False

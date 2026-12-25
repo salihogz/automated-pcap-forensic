@@ -35,15 +35,20 @@ class CaptureStream:
         self._read_bytes = 0
 
     def read(self, size: int = -1) -> bytes:
-        if self._limit is not None and self._read_bytes > self._limit:
-            self.expanded_too_much = True
-            return b""
+        wanted = size
+        if self._limit is not None:
+            # Sınır okumadan ÖNCE uygulanır: boyu 3 GB yazan tek kayıt, 3 MB'lık dosyayla belleği dolduruyordu.
+            left = max(0, self._limit - self._read_bytes)
+            wanted = left + 1 if size < 0 else min(size, left + 1)
         try:
-            data = self._stream.read(size)
+            data = self._stream.read(wanted)
         except (EOFError, zlib.error, gzip.BadGzipFile):  # yarıda kesilmiş ya da bozuk gzip
             self.truncated = True
             return b""
         self._read_bytes += len(data)
+        if self._limit is not None and self._read_bytes > self._limit:
+            self.expanded_too_much = True
+            return b""
         if 0 < len(data) < size:
             self.truncated = True
         return data

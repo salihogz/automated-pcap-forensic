@@ -5,6 +5,7 @@ import re
 from collections import defaultdict
 from collections.abc import Iterator
 from typing import Final
+from urllib.parse import unquote
 
 import config
 from modules.app_layer.http import HttpMessage
@@ -22,17 +23,22 @@ _MEDIA_PREFIXES: Final[tuple[str, ...]] = ("image/", "video/", "audio/", "multip
 _REJECTED: Final[int] = 401
 # WordPress'te parola denemenin yaygın yolu; parola adsız bir <value> içindedir. Uygulamalar bu
 # yöntemi oturum başına bir kez çağırır.
-_XMLRPC_LOGIN: Final[str] = "<methodName>wp.getUsersBlogs<"
-_NUMBERED: Final = re.compile(r"(?:/\d+)?/*\Z")
+_XMLRPC_LOGIN: Final = re.compile(r"<methodName>\s*wp\.get(?:UsersBlogs|Profile)\b")
+_LOGIN_PAGE: Final = re.compile(r".*?/[^/]*(?:login|logon|signin|sign-in|giris)[^/]*")
 
 
 def _page_key(path: str) -> str:
-    """`/Login`, `/lOgin` ve `/login/17` aynı sayfadır; yolu her istekte değiştirmek denemeyi gizlemesin."""
-    return _NUMBERED.sub("", path.lower(), count=1) or "/"
+    """`/Login`, `//l%6fgin` ve `/login/17` aynı sayfadır; yolu her istekte değiştirmek denemeyi gizlemesin.
+
+    Yalnız adı giriş olan sayfada kısaltılır: `PUT /users/17` her seferinde başka bir kullanıcıdır.
+    """
+    path = re.sub(r"/{2,}", "/", unquote(path)).lower()
+    match = _LOGIN_PAGE.match(path)
+    return match.group() if match else path
 
 
 def _has_password_field(request: HttpMessage) -> bool:
-    if _XMLRPC_LOGIN in request.body_start:
+    if _XMLRPC_LOGIN.search(request.body_start):
         return True
     return request.has_credentials and any(
         has_password_field(text) for text in (request.body_start, request.target or "")
@@ -51,7 +57,7 @@ def _collect_attempts(ctx: DetectionContext) -> dict[tuple[str, str, int, str], 
 
     for exchange in ctx.http_exchanges:
         request, response = exchange.request, exchange.response
-        if request is None or not (request.has_credentials or _XMLRPC_LOGIN in request.body_start):
+        if request is None or not (request.has_credentials or _XMLRPC_LOGIN.search(request.body_start)):
             continue
         if _has_password_field(request):
             # Form girişinde ret de 200 ya da 302 döner; koda bakılarak elenemez.
