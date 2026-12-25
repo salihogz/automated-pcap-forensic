@@ -168,24 +168,8 @@ def detect_syn_flood(ctx: DetectionContext) -> list[ThreatFinding]:
     return findings
 
 
-def detect_icmp_flood(ctx: DetectionContext) -> list[ThreatFinding]:
-    """ICMP ve ICMPv6 Flood DoS/DDoS saldırılarını tespit eder.
-
-    Kurbanın echo YANITLARI sayılmaz: 100 ping'e 100 yanıt dönen hedef de
-    saldırgan olarak raporlanıyordu. Karşılığında istek bulunmayan yanıtlar
-    (yansıtmalı/smurf saldırısı) sayılmaya devam eder.
-
-    Hata mesajlarında (ulaşılamadı, süre doldu) aynı ölçü geçerlidir: ağ geçidi,
-    durmadan ölü adres arayan bir makineye yüzlerce "ulaşılamadı" döner ve saldırgan
-    sanılırdı. Hedef onları doğuracak kadar paket göndermediyse sayılırlar; hata
-    mesajıyla yapılan flood (BlackNurse) böyle görünür.
-    """
-    logger.info("ICMP Flood kuralı çalıştırılıyor...")
-    findings: list[ThreatFinding] = []
-
-    time_window = config.ICMP_FLOOD_TIME_WINDOW_SECONDS
-    threshold = config.ICMP_FLOOD_PACKET_THRESHOLD
-
+def _collect_icmp_candidates(ctx: DetectionContext, threshold: int) -> list[tuple[str, str, list[PacketInfo]]]:
+    """(kaynak, hedef, sayılacak ICMP paketleri); eşiği ancak birlikte aşan kaynaklar "VARIOUS" olur."""
     pair_buckets: dict[tuple[str, str], list[PacketInfo]] = defaultdict(list)
     # Yalnız gerekirse bir kez hesaplanır.
     sent_counts: Counter[str | None] | None = None
@@ -234,8 +218,28 @@ def detect_icmp_flood(ctx: DetectionContext) -> list[ThreatFinding]:
         else:
             spread[dst_ip] += icmp_pkts
 
-    candidates += [("VARIOUS", dst_ip, pkts) for dst_ip, pkts in spread.items() if len(pkts) >= threshold]
-    for src_ip, dst_ip, icmp_pkts in candidates:
+    return candidates + [("VARIOUS", dst_ip, pkts) for dst_ip, pkts in spread.items() if len(pkts) >= threshold]
+
+
+def detect_icmp_flood(ctx: DetectionContext) -> list[ThreatFinding]:
+    """ICMP ve ICMPv6 Flood DoS/DDoS saldırılarını tespit eder.
+
+    Kurbanın echo YANITLARI sayılmaz: 100 ping'e 100 yanıt dönen hedef de
+    saldırgan olarak raporlanıyordu. Karşılığında istek bulunmayan yanıtlar
+    (yansıtmalı/smurf saldırısı) sayılmaya devam eder.
+
+    Hata mesajlarında (ulaşılamadı, süre doldu) aynı ölçü geçerlidir: ağ geçidi,
+    durmadan ölü adres arayan bir makineye yüzlerce "ulaşılamadı" döner ve saldırgan
+    sanılırdı. Hedef onları doğuracak kadar paket göndermediyse sayılırlar; hata
+    mesajıyla yapılan flood (BlackNurse) böyle görünür.
+    """
+    logger.info("ICMP Flood kuralı çalıştırılıyor...")
+    findings: list[ThreatFinding] = []
+
+    time_window = config.ICMP_FLOOD_TIME_WINDOW_SECONDS
+    threshold = config.ICMP_FLOOD_PACKET_THRESHOLD
+
+    for src_ip, dst_ip, icmp_pkts in _collect_icmp_candidates(ctx, threshold):
         sorted_pkts = sorted(icmp_pkts, key=lambda p: p.epoch_time)
 
         for left, right in slide_count_windows(sorted_pkts, time_window, threshold):

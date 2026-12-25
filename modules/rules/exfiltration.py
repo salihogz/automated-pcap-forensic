@@ -104,28 +104,10 @@ def _describe_service(
     return _ASSUMED_SERVER if key not in started and is_service and packet.dst_port >= 1024 else ""
 
 
-def detect_exfiltration(ctx: DetectionContext) -> list[ThreatFinding]:
-    """Zaman penceresi içinde aşırı dışa veri aktarımı (Data Exfiltration) durumlarını tespit eder.
-
-    NOT: Önceki sürüm zaman penceresi kullanmıyordu; tüm capture boyunca
-    biriken toplam byte doğrudan eşikle karşılaştırılıyordu. Bu, saatlerce
-    süren bir capture'da tamamen sıradan bir indirme/video akışının bile
-    (örn. birkaç saatte 60 MB'lık bir işletim sistemi güncellemesi) 10
-    saniyede aynı hacmi bir C2'ye sızdıran bir saldırıyla AYNI CRITICAL
-    skoru üretmesine yol açıyordu — hacim hiçbir zaman hıza/zamana göre
-    değerlendirilmiyordu. Diğer kayan-pencere kurallarıyla (ICMP flood,
-    failed-TCP, DNS tunneling) aynı `slide_count_windows` mekanizması
-    `weight_fn=lambda p: p.length` ile yeniden kullanılarak artık hacim,
-    sabit bir `config.EXFILTRATION_TIME_WINDOW_SECONDS` penceresi
-    İÇİNDE ölçülür; bu "kısa sürede yüksek hacim" olan gerçek sızdırma
-    davranışını "yavaş ve sürekli" sıradan trafikten ayırır.
-    """
-    logger.info("Exfiltration kuralı çalıştırılıyor...")
-    findings: list[ThreatFinding] = []
-
-    time_window = config.EXFILTRATION_TIME_WINDOW_SECONDS
-    threshold = config.EXFILTRATION_THRESHOLD
-
+def _collect_egress(
+    ctx: DetectionContext, threshold: int
+) -> tuple[dict[tuple[str, str, str], list[PacketInfo]], set[tuple[str, str]]]:
+    """(dışarı giden paketler, yönü akışı başlatan taraftan çıkarılan IPv6 çiftleri)."""
     initiators = ctx.initiators
     started: set[ConnectionKey] | None = None
 
@@ -157,7 +139,32 @@ def detect_exfiltration(ctx: DetectionContext) -> list[ThreatFinding]:
             started = _collect_started(ctx)
         for pkt in packets:
             pair_buckets[(*pair, _describe_service(pkt, initiators, started))].append(pkt)
+    return pair_buckets, inferred_pairs
 
+
+def detect_exfiltration(ctx: DetectionContext) -> list[ThreatFinding]:
+    """Zaman penceresi içinde aşırı dışa veri aktarımı (Data Exfiltration) durumlarını tespit eder.
+
+    NOT: Önceki sürüm zaman penceresi kullanmıyordu; tüm capture boyunca
+    biriken toplam byte doğrudan eşikle karşılaştırılıyordu. Bu, saatlerce
+    süren bir capture'da tamamen sıradan bir indirme/video akışının bile
+    (örn. birkaç saatte 60 MB'lık bir işletim sistemi güncellemesi) 10
+    saniyede aynı hacmi bir C2'ye sızdıran bir saldırıyla AYNI CRITICAL
+    skoru üretmesine yol açıyordu — hacim hiçbir zaman hıza/zamana göre
+    değerlendirilmiyordu. Diğer kayan-pencere kurallarıyla (ICMP flood,
+    failed-TCP, DNS tunneling) aynı `slide_count_windows` mekanizması
+    `weight_fn=lambda p: p.length` ile yeniden kullanılarak artık hacim,
+    sabit bir `config.EXFILTRATION_TIME_WINDOW_SECONDS` penceresi
+    İÇİNDE ölçülür; bu "kısa sürede yüksek hacim" olan gerçek sızdırma
+    davranışını "yavaş ve sürekli" sıradan trafikten ayırır.
+    """
+    logger.info("Exfiltration kuralı çalıştırılıyor...")
+    findings: list[ThreatFinding] = []
+
+    time_window = config.EXFILTRATION_TIME_WINDOW_SECONDS
+    threshold = config.EXFILTRATION_THRESHOLD
+
+    pair_buckets, inferred_pairs = _collect_egress(ctx, threshold)
     for (src_ip, dst_ip, served), pair_packets in pair_buckets.items():
         # Hızlı ön-eleme: bir pencerenin byte toplamı, tüm çiftin
         # toplamını asla aşamaz; çiftin toplamı eşiğin altındaysa hiçbir

@@ -63,6 +63,50 @@ def _subdomain(packet: PacketInfo, base_domain: str) -> str:
     return name if base_domain == _NO_DOMAIN else name.removesuffix(base_domain).rstrip(".")
 
 
+def _collect_tunnel_queries(ctx: DetectionContext) -> dict[tuple[str, str], tuple[list[PacketInfo], list[PacketInfo]]]:
+    """(istemci, kök alan adı) -> (sorgular, yanıtlar)."""
+    buckets: dict[tuple[str, str], tuple[list[PacketInfo], list[PacketInfo]]] = defaultdict(
+        lambda: ([], [])
+    )
+    for pkt in ctx.packets:
+        client = dns_client(pkt)
+        if (
+            pkt.application_protocol == "DNS"
+            and pkt.dns_query_name
+            and client
+            and pkt.epoch_time > 0
+            and not _is_exempt(pkt)
+        ):
+            base_domain = _tunnel_base_domain(pkt.dns_query_name.lower().rstrip("."))
+            if base_domain in config.DNS_TUNNEL_PROVIDER_DOMAINS:
+                continue
+            buckets[(client, base_domain)][pkt.dns_is_response].append(pkt)
+    return buckets
+
+
+def _find_tunnel_windows(dns_pkts: list[PacketInfo], base_domain: str) -> list[tuple[list[PacketInfo], ThreatSeverity]]:
+    """Veri taşıyan farklı adların, yoksa şüpheli tipteki sorguların eşiği aştığı pencereler."""
+    threshold = config.DNS_TUNNEL_QUERY_COUNT_THRESHOLD
+    suspicious_qtypes = set(config.DNS_TUNNEL_SUSPICIOUS_QTYPES)
+    suspicious = [p for p in dns_pkts if p.dns_query_type in suspicious_qtypes]
+    carriers = [
+        p for p in dns_pkts
+        if p.dns_query_type in suspicious_qtypes or (
+            len(sub := _subdomain(p, base_domain)) >= config.DNS_TUNNEL_MIN_SUBDOMAIN_LENGTH
+            and (carries_encoded_data(sub) or is_fake_reverse_name(p.dns_query_name or ""))
+        )
+    ]
+    return [
+        (carriers[left:right], ThreatSeverity.CRITICAL)
+        for left, right, _names in slide_distinct_windows(
+            carriers, config.DNS_TUNNEL_TIME_WINDOW_SECONDS, threshold, lambda p: (p.dns_query_name or "").lower()
+        )
+    ] or [
+        (suspicious[left:right], ThreatSeverity.HIGH)
+        for left, right in slide_count_windows(suspicious, config.DNS_TUNNEL_TIME_WINDOW_SECONDS, threshold)
+    ]
+
+
 def detect_dns_tunneling(ctx: DetectionContext) -> list[ThreatFinding]:
     """DNS Tünelleme (DNS Tunneling) şüphesini tespit eder.
 
@@ -86,50 +130,14 @@ def detect_dns_tunneling(ctx: DetectionContext) -> list[ThreatFinding]:
     query_threshold = config.DNS_TUNNEL_QUERY_COUNT_THRESHOLD
     suspicious_qtypes = set(config.DNS_TUNNEL_SUSPICIOUS_QTYPES)
 
-    # (istemci, base_domain) -> (sorgular, yanıtlar)
-    buckets: dict[tuple[str, str], tuple[list[PacketInfo], list[PacketInfo]]] = defaultdict(
-        lambda: ([], [])
-    )
-    for pkt in ctx.packets:
-        client = dns_client(pkt)
-        if (
-            pkt.application_protocol == "DNS"
-            and pkt.dns_query_name
-            and client
-            and pkt.epoch_time > 0
-            and not _is_exempt(pkt)
-        ):
-            base_domain = _tunnel_base_domain(pkt.dns_query_name.lower().rstrip("."))
-            if base_domain in config.DNS_TUNNEL_PROVIDER_DOMAINS:
-                continue
-            buckets[(client, base_domain)][pkt.dns_is_response].append(pkt)
-
-    for (client, base_domain), (queries, responses) in buckets.items():
+    for (client, base_domain), (queries, responses) in _collect_tunnel_queries(ctx).items():
         # Yanıt, sorgunun adını tekrarlar; ikisini saymak trafiği iki kat
         # gösterir. Yanıtlar yalnızca sorgular yakalanmamışsa kullanılır.
         dns_pkts = sorted(queries or responses, key=lambda p: p.epoch_time)
         if len(dns_pkts) < query_threshold:
             continue
 
-        suspicious = [p for p in dns_pkts if p.dns_query_type in suspicious_qtypes]
-        carriers = [
-            p for p in dns_pkts
-            if p.dns_query_type in suspicious_qtypes or (
-                len(sub := _subdomain(p, base_domain)) >= config.DNS_TUNNEL_MIN_SUBDOMAIN_LENGTH
-                and (carries_encoded_data(sub) or is_fake_reverse_name(p.dns_query_name or ""))
-            )
-        ]
-        windows = [
-            (carriers[left:right], ThreatSeverity.CRITICAL)
-            for left, right, _names in slide_distinct_windows(
-                carriers, time_window, query_threshold, lambda p: (p.dns_query_name or "").lower()
-            )
-        ] or [
-            (suspicious[left:right], ThreatSeverity.HIGH)
-            for left, right in slide_count_windows(suspicious, time_window, query_threshold)
-        ]
-
-        for window_pkts, severity in windows:
+        for window_pkts, severity in _find_tunnel_windows(dns_pkts, base_domain):
             count = len(window_pkts)
             names = list({(p.dns_query_name or "").lower(): p.dns_query_name for p in window_pkts}.values())
             suspicious_count = sum(p.dns_query_type in suspicious_qtypes for p in window_pkts)
