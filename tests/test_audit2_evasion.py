@@ -13,7 +13,8 @@ import pytest
 
 import config
 import main
-from modules.app_layer.http import mask_secrets, read_http
+from modules.app_layer.http import read_http
+from modules.app_layer.secret_masking import mask_secrets
 from modules.models import PacketInfo, ThreatSeverity
 from modules.output_paths import display_name, resolve_output_stem
 from modules.rules.dns_names import is_infrastructure_name, looks_generated

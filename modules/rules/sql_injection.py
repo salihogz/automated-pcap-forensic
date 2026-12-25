@@ -6,7 +6,7 @@ from collections import Counter
 from typing import Final
 
 import config
-from modules.app_layer.http import SQL_ATTACK
+from modules.app_layer.secret_masking import SQL_ATTACK
 from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.web_requests import (

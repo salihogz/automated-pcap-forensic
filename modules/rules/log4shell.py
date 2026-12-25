@@ -8,7 +8,8 @@ from collections.abc import Iterator
 from typing import Final
 
 import config
-from modules.app_layer.http import JNDI_ATTACK, escape_text
+from modules.app_layer.http import escape_text
+from modules.app_layer.secret_masking import JNDI_ATTACK
 from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.web_requests import (

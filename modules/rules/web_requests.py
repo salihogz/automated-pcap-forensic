@@ -14,7 +14,8 @@ from typing import Any, Final
 from urllib.parse import unquote
 
 import config
-from modules.app_layer.http import HttpMessage, escape_text, mask_secrets
+from modules.app_layer.http import HttpMessage, escape_text
+from modules.app_layer.secret_masking import mask_secrets
 from modules.rules.http_common import HttpExchange
 
 PATH: Final[str] = "yol"
