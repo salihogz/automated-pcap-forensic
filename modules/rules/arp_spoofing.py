@@ -3,7 +3,7 @@
 import logging
 from collections import defaultdict
 from dataclasses import dataclass
-from itertools import combinations
+from itertools import combinations, pairwise
 from typing import Final
 
 import config
@@ -32,6 +32,8 @@ class _Takeover:
     ip: str
     old_mac: str
     new_mac: str
+    # Yeni sahip adresi bütün ağa kendisi mi duyurdu (gratuitous ARP)?
+    is_announced: bool
 
 
 def _is_virtual(mac: str) -> bool:
@@ -42,7 +44,7 @@ def _collect_takeovers(ctx: DetectionContext) -> tuple[list[_Takeover], dict[str
     """(zamana göre sıralı el değiştirmeler, MAC -> üstlendiği IP'ler)."""
     claims = sorted(
         (
-            (packet.epoch_time, packet.app.sender_ip, packet.app.sender_mac)
+            (packet.epoch_time, packet.app.sender_ip, packet.app.sender_mac, packet.app.is_gratuitous)
             for packet in ctx.packets
             if isinstance(packet.app, ArpMessage) and packet.epoch_time > 0
         ),
@@ -51,13 +53,13 @@ def _collect_takeovers(ctx: DetectionContext) -> tuple[list[_Takeover], dict[str
     owner: dict[str, str] = {}
     claimed: dict[str, set[str]] = defaultdict(set)
     takeovers: list[_Takeover] = []
-    for epoch_time, ip, mac in claims:
+    for epoch_time, ip, mac, is_announced in claims:
         if ip == _NO_IP or mac in _EMPTY_MACS:
             continue
         claimed[mac].add(ip)
         previous = owner.get(ip)
         if previous is not None and previous != mac:
-            takeovers.append(_Takeover(epoch_time, ip, previous, mac))
+            takeovers.append(_Takeover(epoch_time, ip, previous, mac, is_announced))
         owner[ip] = mac
     return takeovers, claimed
 
@@ -242,18 +244,33 @@ def _interception_finding(mac: str, episode: list[_Takeover], claimed: set[str])
     )
 
 
+def _is_failover(episode: list[_Takeover]) -> bool:
+    """keepalived gibi bir yedek çiftin devri mi: her devir duyurulmuş ve adres bir süre elde tutulmuş.
+
+    Zehirleme de duyuruyla yapılabilir; bu yüzden bulgu susmaz, önemi düşer. Gerçek
+    sahibin sıradan bir ARP'ı araya girince (saldırıda hep girer) koşul bozulur.
+    """
+    return all(event.is_announced for event in episode) and all(
+        later.epoch_time - earlier.epoch_time >= config.ARP_FAILOVER_MIN_HOLD_SECONDS
+        for earlier, later in pairwise(episode)
+    )
+
+
 def _contested_finding(ip: str, episode: list[_Takeover]) -> ThreatFinding:
     macs = {mac for event in episode for mac in (event.old_mac, event.new_mac)}
     is_redundant = any(map(_is_virtual, macs))
+    is_failover = _is_failover(episode)
     return ThreatFinding(
         rule_id="SEC-ARP-SPOOF-001",
         title="Bir IP Adresi İçin Çekişen Donanım Adresleri",
-        severity=ThreatSeverity.LOW if is_redundant else ThreatSeverity.MEDIUM,
+        severity=ThreatSeverity.LOW if is_redundant or is_failover else ThreatSeverity.MEDIUM,
         description=(
             f"{ip} adresinin donanım adresi {len(macs)} farklı değer arasında {len(episode)} kez değişti. "
             "Biri adresi taklit ediyor olabilir; aynı sabit IP'nin iki makineye verilmesi ve yükü birden çok "
             "ağ kartına dağıtan sunucu da bu izi bırakır."
-            + (" MAC'lerden biri yedekli yönlendirici (VRRP, HSRP) önekli; olağan da olabilir." if is_redundant else "")
+            + (" MAC'lerden biri yedekli yönlendirici (VRRP, HSRP) önekli; olağan da olabilir." if is_redundant
+               else " Her değişim ağa duyuruldu ve adres bir süre elde tutuldu; yedek sunucu (keepalived) devri "
+                    "büyük olasılıkla budur." if is_failover else "")
         ),
         evidence={
             "contested_ip": ip,
@@ -291,6 +308,7 @@ def detect_arp_spoofing(ctx: DetectionContext) -> list[ThreatFinding]:
     for event in takeovers:
         by_mac[event.new_mac].append(event)
     explained: set[_Takeover] = set()
+    contested_macs: set[str] = set()
     for mac, events in by_mac.items():
         for episode in _split_episodes(events):
             if len({event.ip for event in episode}) >= 2 and len({event.old_mac for event in episode}) >= 2:
@@ -308,10 +326,11 @@ def detect_arp_spoofing(ctx: DetectionContext) -> list[ThreatFinding]:
                 continue
             if len(episode) >= config.ARP_SPOOF_MIN_CHANGES and explained.isdisjoint(episode):
                 findings.append(_contested_finding(ip, episode))
+                # Devir görünümü, aynı MAC'in başka adresteki sahte yanıtlarını örtmesin.
+                if not _is_failover(episode):
+                    contested_macs.update(findings[-1].evidence["sampled_macs"])
 
-    reported = {event.new_mac for event in explained} | {
-        mac for finding in findings for mac in finding.evidence.get("sampled_macs", ())
-    }
+    reported = {event.new_mac for event in explained} | contested_macs
     findings += _find_forgeries(ctx, claimed, takeovers, reported)
 
     logger.info("ARP sahteciliği kuralı tamamlandı. %d bulgu üretildi.", len(findings))

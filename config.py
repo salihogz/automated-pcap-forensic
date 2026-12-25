@@ -371,6 +371,9 @@ ARP_SPOOF_MIN_CHANGES: int = 3
 # yineler; meşru cihaz kendini duyuracaksa genel duyuru (gratuitous) yapar.
 ARP_SPOOF_MIN_UNSOLICITED: int = 10
 ARP_REQUEST_ANSWER_SECONDS: int = 5
+# Yedek sunucu ortak adresi devralınca en az bu kadar elinde tutar; zehirleyen araç
+# (arpspoof 2 sn, ettercap 10 sn) gerçek sahiple çok daha sık yer değiştirir.
+ARP_FAILOVER_MIN_HOLD_SECONDS: int = 30
 
 # --------------------------------------------------------------------
 # Threat Detection: Sahte IPv6 yönlendirici duyurusu
@@ -946,6 +949,7 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "ARP_SPOOF_IDLE_SECONDS": "ARP sahteciliği: olayları ayıran sessizlik (sn)",
     "ARP_SPOOF_MIN_UNSOLICITED": "ARP sahteciliği: en az sorulmadan gönderilen yanıt",
     "ARP_REQUEST_ANSWER_SECONDS": "ARP sahteciliği: sorunun yanıtı bekleme süresi (sn)",
+    "ARP_FAILOVER_MIN_HOLD_SECONDS": "ARP sahteciliği: yedek sunucunun adresi elinde tuttuğu en kısa süre (sn)",
     "ARP_SPOOF_MIN_CHANGES": "ARP sahteciliği: en az MAC değişimi",
     "RA_OVERLAP_SECONDS": "Yönlendirici duyurusu: birlikte etkin sayılma süresi (sn)",
     "RA_FLOOD_THRESHOLD": "Yönlendirici duyurusu seli: farklı kimlik sayısı",

@@ -3,6 +3,7 @@
 import pytest
 
 import config
+from modules.app_layer.http import read_http
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.tcp_dos import detect_slowloris, detect_tcp_flood
@@ -301,3 +302,50 @@ def test_slow_connections_without_time_are_ignored():
 def test_ipv6_slowloris_is_reported():
     [finding] = _slows(_slow(src="2606:2800::1", dst="2001:db8::80"))
     assert finding.source == "2606:2800::1"
+
+
+def _pool(count=CONNECTIONS, *, answer=b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", later=(), port=8080):
+    """Yanıtını almış ve boşta bekleyen bağlantılar; `later` sonradan giden istemci paketleri (bayrak, boy)."""
+    packets = []
+    for i in range(count):
+        there, back = (ATTACKER, 30000 + i, SERVER, port), (SERVER, port, ATTACKER, 30000 + i)
+        packets += [
+            _tcp(0, *there, "S", 66), _tcp(0, *back, "SA", 66),
+            _tcp(1, *there, "PA", 120, app=read_http(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n")),
+            _tcp(2, *back, "PA", 110, app=read_http(answer)),
+            *(_tcp(5 + n, *there, flags, length) for n, (flags, length) in enumerate(later)),
+            _tcp(HOLD + 1, *there, "A", 67), _tcp(HOLD + 1, *back, "A", 66),
+        ]
+    return packets
+
+
+def test_idle_keep_alive_pool_is_only_low():
+    """Ters vekilin 60 boşta bağlantısı MEDIUM oluyordu (2. denetim T8)."""
+    [finding] = _slows(_pool())
+
+    assert finding.severity is ThreatSeverity.LOW
+    assert "havuz" in finding.description
+
+
+@pytest.mark.parametrize("later", [[("PA", 62)], [("A", 90)]])
+def test_unfinished_second_request_is_not_an_idle_pool(later):
+    """Saldırgan önce tam bir istek gönderip ardından başlıkları damlatabilir."""
+    assert [f.severity for f in _slows(_pool(later=later))] == [ThreatSeverity.MEDIUM]
+
+
+@pytest.mark.parametrize("answer", [
+    b"HTTP/1.1 200 OK\r\nContent-Length: 9999999\r\n\r\nx", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+])
+def test_slow_read_is_not_an_idle_pool(answer):
+    assert [f.severity for f in _slows(_pool(answer=answer))] == [ThreatSeverity.MEDIUM]
+
+
+def test_empty_answers_complete_a_request():
+    assert _slows(_pool(answer=b"HTTP/1.1 304 Not Modified\r\n\r\n"))[0].severity is ThreatSeverity.LOW
+
+
+def test_idle_connections_do_not_dilute_an_attack():
+    packets = _pool(CONNECTIONS * 3) + _slow(port=8080)
+    assert [f.severity for f in _slows(packets)] == [ThreatSeverity.MEDIUM]
+    # Eşik altındaki yarım bağlantılar ise havuzu saldırıya çevirmez.
+    assert [f.severity for f in _slows(_pool() + _slow(CONNECTIONS - 1, port=8080))] == [ThreatSeverity.LOW]

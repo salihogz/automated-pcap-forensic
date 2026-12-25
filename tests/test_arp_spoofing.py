@@ -189,3 +189,42 @@ def test_packets_without_time_are_ignored():
     packets = [*_network(), _arp(10, GATEWAY, ATTACKER_MAC), _arp(0, VICTIM, ATTACKER_MAC, epoch_time=0.0)]
 
     assert _findings(packets) == []
+
+
+HOLD = config.ARP_FAILOVER_MIN_HOLD_SECONDS
+SHARED = "192.168.1.100"
+
+
+def _failover(count=MIN_CHANGES, *, step=HOLD, repeat=3) -> list[PacketInfo]:
+    """Ortak adresi sırayla devralan ve her devri birkaç kez duyuran iki sunucu."""
+    return [
+        _arp(i * step + n, SHARED, (GATEWAY_MAC, ATTACKER_MAC)[i % 2], is_reply=False, target=SHARED)
+        for i in range(count + 1) for n in range(repeat)
+    ]
+
+
+def test_announced_failover_with_real_macs_is_only_low():
+    """keepalived sanal MAC kullanmadan da çalışır; üç devir MEDIUM oluyordu (2. denetim T8)."""
+    [finding] = _findings(_failover())
+
+    assert finding.severity is ThreatSeverity.LOW
+    assert "keepalived" in finding.description
+
+
+def test_quick_announcements_are_a_fight_not_a_failover():
+    assert [f.severity for f in _findings(_failover(step=HOLD - 1, repeat=1))] == [ThreatSeverity.MEDIUM]
+
+
+def test_real_owner_answering_in_between_is_not_a_failover():
+    packets = [*_failover(), _arp(HOLD * 1.5, SHARED, GATEWAY_MAC)]
+    assert [f.severity for f in _findings(packets)] == [ThreatSeverity.MEDIUM]
+
+
+def test_failover_look_does_not_hide_forged_answers_of_the_same_machine():
+    packets = _failover()
+    packets.append(_arp(0, VICTIM, VICTIM_MAC, is_reply=False, target="192.168.1.5"))
+    for i in range(config.ARP_SPOOF_MIN_UNSOLICITED):
+        packets.append(_arp(200 + i, GATEWAY, ATTACKER_MAC, target=VICTIM))
+        packets.append(_arp(200 + i, VICTIM, ATTACKER_MAC, target=GATEWAY))
+
+    assert ThreatSeverity.HIGH in {f.severity for f in _findings(packets)}

@@ -6,6 +6,7 @@ from math import inf
 from statistics import median
 
 import config
+from modules.app_layer.http import HttpMessage
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
 from modules.rules.connections import ConnectionKey, connection_key, is_initial_syn
 from modules.rules.context import DetectionContext
@@ -223,6 +224,34 @@ def _peak_concurrency(flows: list[Flow]) -> tuple[int, float]:
     return peak, peak_time
 
 
+def _find_idle(packets: list[PacketInfo], flows: list[Flow]) -> set[ConnectionKey]:
+    """İsteği tamamen yanıtlanmış ve ardından susmuş bağlantılar: vekil sunucunun boşta havuzu.
+
+    Slowloris'te istek hiç bitmez. Yanıttan sonra yine veri gönderen (yeni bir yarım istek)
+    ya da yanıtın tamamını almayan (yavaş okuma) bağlantı boşta sayılmaz.
+    """
+    keys = {flow.key for flow in flows}
+    clients = {(flow.key, flow.src_ip, flow.src_port) for flow in flows}
+    idle: set[ConnectionKey] = set()
+    for packet in packets:
+        if packet.transport_protocol != "TCP" or (key := connection_key(packet)) not in keys:
+            continue
+        if (key, packet.src_ip, packet.src_port) not in clients:
+            if isinstance(packet.app, HttpMessage) and packet.app.is_response and _is_complete(packet.app):
+                idle.add(key)
+        # Keep-alive yoklaması en çok bir bayt taşır ve PSH içermez; kısa bir başlık satırı içerir.
+        elif packet.length > _HEADER_BYTES + 1 or "P" in (packet.tcp_flags or ""):
+            idle.discard(key)
+    return idle
+
+
+def _is_complete(response: HttpMessage) -> bool:
+    """Yanıtın gövdesi bu bağlantıda görülen azıcık veriye sığıyor mu?"""
+    if response.content_length is None:
+        return response.status in (204, 304)
+    return response.content_length <= config.SLOWLORIS_MAX_REPLY_BYTES
+
+
 def detect_slowloris(ctx: DetectionContext) -> list[ThreatFinding]:
     """Bir web sunucusunun bağlantılarını çok az veriyle uzun süre meşgul eden kaynağı tespit eder.
 
@@ -231,7 +260,8 @@ def detect_slowloris(ctx: DetectionContext) -> list[ThreatFinding]:
     göndermiştir; NAT arkasındaki kalabalık bir ofis de bu yüzden elenir.
 
     MEDIUM önem bilinçlidir: yanıtı bekleten (long polling) bir uygulamaya aynı
-    adresten bağlanan çok sayıda istemci de aynı izi bırakır.
+    adresten bağlanan çok sayıda istemci de aynı izi bırakır. Bağlantıların çoğu yanıtını
+    almış ve boşta bekliyorsa önem LOW'dur; saldırgan da önce bir istek tamamlayabilir.
     """
     logger.info("Slowloris kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []
@@ -246,15 +276,20 @@ def detect_slowloris(ctx: DetectionContext) -> list[ThreatFinding]:
         peak, peak_time = _peak_concurrency(flows)
         if peak < config.SLOWLORIS_CONNECTION_THRESHOLD:
             continue
+        idle = _find_idle(ctx.packets, flows)
+        unfinished = [flow for flow in flows if flow.key not in idle]
+        is_pool = not unfinished or _peak_concurrency(unfinished)[0] < config.SLOWLORIS_CONNECTION_THRESHOLD
         findings.append(
             ThreatFinding(
                 rule_id="SEC-SLOWLORIS-001",
                 title="Yavaş HTTP (Slowloris) Saldırısı Tespiti",
-                severity=ThreatSeverity.MEDIUM,
+                severity=ThreatSeverity.LOW if is_pool else ThreatSeverity.MEDIUM,
                 description=(
                     f"{src_ip}, {dst_ip} adresindeki web sunucusunda (port {dst_port}) aynı anda {peak} "
                     "bağlantıyı neredeyse hiç veri taşımadan açık tuttu. Sunucunun bağlantı sınırını "
                     "doldurma girişimi olabilir."
+                    + (" Bağlantıların çoğu isteğinin yanıtını almış ve boşta bekliyor; vekil sunucunun ya da "
+                       "uygulamanın bağlantı havuzu da böyle görünür." if is_pool else "")
                 ),
                 evidence={
                     "concurrent_connection_count": peak,

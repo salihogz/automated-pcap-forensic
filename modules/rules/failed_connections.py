@@ -2,13 +2,17 @@
 """Yanıtsız bağlantı kuralları: SEC-FAILED-TCP-001 ve SEC-HOST-SWEEP-001."""
 import logging
 from collections import defaultdict
+from typing import Final
 
 import config
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
+from modules.rules.connections import is_external_host
 from modules.rules.context import DetectionContext
 from modules.rules.windows import slide_count_windows, slide_distinct_windows
 
 logger = logging.getLogger(__name__)
+
+_WEB_PORTS: Final[frozenset[int]] = frozenset({80, 443})
 
 
 def detect_failed_tcp_connections(ctx: DetectionContext) -> list[ThreatFinding]:
@@ -85,6 +89,25 @@ def detect_failed_tcp_connections(ctx: DetectionContext) -> list[ThreatFinding]:
     return findings
 
 
+def _named_web_servers(ctx: DetectionContext, port: int, hosts: set[str]) -> set[str]:
+    """Adı DNS'te sorulmuş genel web sunucuları: tarayıcının açtığı site, taranan adres değil.
+
+    Yalnız web portunda ve genel adreste: iç ağı tarayan araç da makine adlarını çözebilir.
+    """
+    if port not in _WEB_PORTS:
+        return set()
+    return {host for host in hosts if host in ctx.resolved_names and is_external_host(host)}
+
+
+def _was_offline(ctx: DetectionContext, client: str, start: float, end: float) -> bool:
+    """Bu aralıkta istemciye internetten hiç paket gelmedi mi?"""
+    return not any(
+        packet.dst_ip == client and start <= packet.epoch_time <= end and packet.src_ip is not None
+        and is_external_host(packet.src_ip)
+        for packet in ctx.packets
+    )
+
+
 def detect_host_sweep(ctx: DetectionContext) -> list[ThreatFinding]:
     """Yatay tarama: tek kaynağın AYNI portu çok sayıda farklı hostta denemesi.
 
@@ -97,6 +120,10 @@ def detect_host_sweep(ctx: DetectionContext) -> list[ThreatFinding]:
     Aynı istemciye kaydın başka bir anında yanıt vermiş host da sayılmaz:
     interneti 15 sn kesilen bir tarayıcının 34 yanıtsız sunucusu (CTU-Normal-28)
     tarama görünüyordu; tarayıcının denediği adreslerin çoğu ise hiç yanıt vermez.
+
+    Hiç yanıt vermemiş sunucularda kesinti, adların DNS'te sorulmuş olmasından ve o sırada
+    internetin tamamen susmasından anlaşılır. Bulgu susmaz, LOW olur: saldırgan da
+    hedeflerinin adını önceden çözebilir.
     """
     logger.info("Host Sweep kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []
@@ -113,26 +140,34 @@ def detect_host_sweep(ctx: DetectionContext) -> list[ThreatFinding]:
         for left, right, hosts in slide_distinct_windows(
             sorted_pkts, time_window, threshold, lambda p: p.dst_ip
         ):
+            first_seen, last_seen = sorted_pkts[left].epoch_time, sorted_pkts[right - 1].epoch_time
+            # Adı bilinmeyenler tek başına eşiği aşıyorsa adlı siteler taramayı örtemez.
+            is_outage = (
+                len(hosts - _named_web_servers(ctx, dst_port, hosts)) < threshold
+                and _was_offline(ctx, src_ip, first_seen, last_seen)
+            )
             findings.append(
                 ThreatFinding(
                     rule_id="SEC-HOST-SWEEP-001",
                     title="Yatay Tarama Tespiti (Host Sweep)",
-                    severity=ThreatSeverity.HIGH,
+                    severity=ThreatSeverity.LOW if is_outage else ThreatSeverity.HIGH,
                     description=(
                         f"{src_ip} adresi {time_window} saniye içinde {len(hosts)} farklı "
                         f"hostun {dst_port} portuna yanıtsız bağlantı denemesi yaptı."
+                        + (" Hedefler adı DNS'te sorulmuş web siteleri ve o sırada internetten hiç yanıt gelmedi; "
+                           "bağlantı kesintisi olabilir." if is_outage else "")
                     ),
                     evidence={
                         "distinct_host_count": len(hosts),
                         "target_port": dst_port,
                         "time_window_seconds": time_window,
-                        "first_seen_epoch": sorted_pkts[left].epoch_time,
-                        "last_seen_epoch": sorted_pkts[right - 1].epoch_time,
+                        "first_seen_epoch": first_seen,
+                        "last_seen_epoch": last_seen,
                         "sampled_hosts": sorted(str(h) for h in hosts)[:10],
                     },
                     source=src_ip,
                     destination=None,
-                    timestamp=sorted_pkts[left].epoch_time,
+                    timestamp=first_seen,
                 )
             )
 
