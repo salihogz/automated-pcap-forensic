@@ -139,3 +139,25 @@ def test_largest_hostile_message_is_cheap():
 
     assert read_dhcp(message).hostname == "a" * 255
     assert time.perf_counter() - start < 0.5
+
+
+def _route(prefix: str, bits: int, gateway: str) -> bytes:
+    return bytes([bits]) + inet_aton(prefix)[: (bits + 7) // 8] + inet_aton(gateway)
+
+
+@pytest.mark.parametrize("code", [121, 249])
+def test_static_route_gateways(code):
+    routes = _route("0.0.0.0", 1, "192.0.2.66") + _route("10.1.2.0", 23, "192.0.2.67")
+    routes += _route("10.9.0.0", 16, "0.0.0.0")
+    message = read_dhcp(_dhcp(_option(53, b"\x02") + _option(code, routes + routes) + b"\xff"))
+    assert message.route_gateways == ("192.0.2.66", "192.0.2.67")
+
+
+@pytest.mark.parametrize("value", [b"\x00", b"\x18\x0a\x01", b"\x21" + bytes(9), b"\xff" * 40])
+def test_broken_routes_are_ignored(value):
+    assert read_dhcp(_dhcp(_option(53, b"\x02") + _option(121, value) + b"\xff")).route_gateways == ()
+
+
+def test_proxy_url_is_escaped():
+    message = read_dhcp(_dhcp(_option(53, b"\x05") + _option(252, b"http://192.0.2.66/\x1b[2Jw.dat\x00") + b"\xff"))
+    assert message.proxy_url == "http://192.0.2.66/\\x1b[2Jw.dat"

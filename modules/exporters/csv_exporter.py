@@ -305,6 +305,7 @@ class CSVExporter(Exporter):
         rows: list[tuple[str, str, Any]] = [
             ("summary", "total_packets", stats.total_packets),
             ("summary", "total_bytes", stats.total_bytes),
+            ("summary", "duplicate_packets_excluded", stats.duplicate_packets),
             ("summary", "capture_duration_seconds", f"{stats.capture_duration:.6f}"),
             ("summary", "first_packet_time_epoch", stats.first_packet_time or ""),
             ("summary", "last_packet_time_epoch", stats.last_packet_time or ""),

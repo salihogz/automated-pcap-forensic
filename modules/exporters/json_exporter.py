@@ -23,6 +23,7 @@ kırılmayı sessizce değil açıkça görsün.
 import json
 import logging
 from dataclasses import asdict
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, ClassVar, Final
 
@@ -51,7 +52,7 @@ def _json_default(value: Any) -> Any:
     """
     # datetime / date: ISO 8601. NormalizedIOCResult.queried_at ve last_seen
     # bu yoldan geçer.
-    if hasattr(value, "isoformat"):
+    if isinstance(value, (date, datetime)):
         return value.isoformat()
     if isinstance(value, Path):
         return str(value)

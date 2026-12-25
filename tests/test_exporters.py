@@ -16,6 +16,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import matplotlib
 import pytest
@@ -383,6 +384,12 @@ def test_json_default_rejects_unknown_types():
 
     with pytest.raises(TypeError):
         _json_default(Foo())
+
+
+def test_json_default_does_not_trust_a_lookalike_date():
+    """`isoformat` özelliği olan sahte nesne her çağrıda yenisini üretip belleği sınırsız doldurdu."""
+    with pytest.raises(TypeError):
+        _json_default(MagicMock())
 
 
 def test_json_default_serializes_sets_deterministically():

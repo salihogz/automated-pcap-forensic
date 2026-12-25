@@ -133,6 +133,8 @@ _EVIDENCE_LABELS: Final[dict[str, str]] = {
     "known_dns_servers": "Öncekinin DNS Sunucuları",
     "rogue_server_count": "Çelişen Sunucu Sayısı",
     "offered_router": "Dağıttığı Ağ Geçidi",
+    "route_gateways": "Statik Rotaların Ağ Geçidi",
+    "proxy_urls": "Vekil Sunucu Ayarı (WPAD)",
     "offered_dns_servers": "Dağıttığı DNS Sunucuları",
     "known_dhcp_server": "Önceki DHCP Sunucusu",
     "known_dhcp_router": "Öncekinin Ağ Geçidi",

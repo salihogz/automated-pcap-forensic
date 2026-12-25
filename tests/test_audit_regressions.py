@@ -581,7 +581,8 @@ def test_secret_in_xml_attribute_and_user_agent():
 # --- Oturum denemeleri ---
 
 
-@pytest.mark.parametrize("port", [110, 143, 445, 2222])
+# 143 ve 445 burada yoktur: orada bağlantı değil ret yanıtı sayılır (tests/test_audit2_rules.py).
+@pytest.mark.parametrize("port", [110, 2222])
 def test_logins_on_more_services(port):
     count = config.LOGIN_BURST_CONNECTION_THRESHOLD
     attempts = [p for i in range(count) for p in _session(i, OUTSIDE, 40000 + i, SERVER, port)]

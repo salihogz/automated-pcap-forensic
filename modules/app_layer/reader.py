@@ -14,6 +14,7 @@ from modules.app_layer.ftp import LOGIN_PORTS, LoginCommand, read_login_command
 from modules.app_layer.http import HttpMessage
 from modules.app_layer.http_streams import HTTP
 from modules.app_layer.kerberos import KerberosMessage, measure_kerberos, read_kerberos, starts_kerberos
+from modules.app_layer.mail_login import IMAP_PORT, ImapLogin, ImapRefusal, read_imap
 from modules.app_layer.message_streams import Check, MessageAssembler, Protocol
 from modules.app_layer.nbns import NbnsMessage, read_nbns
 from modules.app_layer.router_advert import RouterAdvert, read_router_advert
@@ -47,6 +48,8 @@ _TCP_PROTOCOLS = (
     HTTP,
     Protocol(read_stratum, starts_stratum, measure_stratum),
 )
+# Kerberos çerçevesi ve posta/dosya komutları her baytla başlayabilir ("pass x" küçük harfle de geçerli).
+_ANY_BYTE_PORTS = LOGIN_PORTS | {IMAP_PORT, _KERBEROS_PORT}
 # İlk baytı bunlardan olan yük her bağlantıda okunur: HTTP yöntemi ya da "HTTP/", TLS el
 # sıkışması, Stratum'un "{" ile başlayan satırı.
 _FIRST_BYTES = frozenset({*range(65, 91), HANDSHAKE_RECORD, 0x7B})
@@ -63,7 +66,7 @@ class TlsHandshake:
 
 type AppMessage = (
     HttpMessage | TlsHandshake | DnsHeader | NbnsMessage | DhcpMessage | ArpMessage | RouterAdvert
-    | StratumMessage | SmbMessage | SnmpMessage | KerberosMessage | LoginCommand
+    | StratumMessage | SmbMessage | SnmpMessage | KerberosMessage | LoginCommand | ImapLogin | ImapRefusal
 )
 
 
@@ -88,7 +91,7 @@ class AppReader:
             return (
                 first_byte in _FIRST_BYTES
                 or (first_byte == 0 and (src_port in _SMB_PORTS or dst_port in _SMB_PORTS))
-                or src_port == _KERBEROS_PORT or dst_port == _KERBEROS_PORT
+                or src_port in _ANY_BYTE_PORTS or dst_port in _ANY_BYTE_PORTS
                 or (key := (src_ip, src_port, dst_ip, dst_port)) not in self._finished
                 or key in self._tracked
             )
@@ -110,6 +113,8 @@ class AppReader:
             return None
         if dst_port in LOGIN_PORTS and (login := read_login_command(payload)) is not None:
             return login
+        if IMAP_PORT in (src_port, dst_port) and (mail := read_imap(payload, src_port == IMAP_PORT)) is not None:
+            return mail
         key = (src_ip, src_port, dst_ip, dst_port)
         is_message, message = self.messages.feed(key, sequence, payload, check)
         if is_message:

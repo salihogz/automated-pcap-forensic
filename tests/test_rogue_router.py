@@ -73,12 +73,28 @@ def test_single_field_conflicts(overrides, fields):
 
 @pytest.mark.parametrize("overrides", [
     {"prefixes": (PREFIX,), "dns": (DNS,)},  # yedekli yönlendirici
-    {"prefixes": (PREFIX, OTHER_PREFIX), "dns": (OTHER_DNS, DNS)},  # kısmen ortak
+    {"prefixes": (PREFIX, OTHER_PREFIX), "dns": (DNS,)},  # önek kısmen ortak
     {"prefixes": (), "dns": ()},  # bilgiyi DHCPv6 veriyor
     {"dns": (), "lifetime": 0},  # ağ geçidi olmayan ev otomasyonu merkezi
 ])
 def test_compatible_second_router_is_silent(overrides):
     assert _findings(_advert(), _rogue(**overrides)) == []
+
+
+@pytest.mark.parametrize(("known", "offered", "field", "severity"), [
+    ((DNS,), (OTHER_DNS, DNS), "DNS sunucusu", "MEDIUM"),
+    ((DNS,), (DNS, OTHER_DNS), "ek DNS sunucusu", "LOW"),
+    ((OTHER_DNS, DNS), (DNS,), "ek DNS sunucusu", "LOW"),
+])
+def test_foreign_dns_next_to_the_real_one_is_found(known, offered, field, severity):
+    """Eskiden bir ortak DNS yetiyordu; istemci ise ilk sıradakini kullanır (2. denetim H7)."""
+    [finding] = _findings(_advert(dns=known), _rogue(prefixes=(PREFIX,), dns=offered))
+
+    assert (finding.evidence["conflicting_fields"], finding.severity.value) == ([field], severity)
+
+
+def test_same_dns_in_another_order_is_silent():
+    assert _findings(_advert(dns=(DNS, OTHER_DNS)), _rogue(prefixes=(PREFIX,), dns=(OTHER_DNS, DNS))) == []
 
 
 def test_single_router_is_silent():

@@ -220,6 +220,10 @@ class GeneralStatistics:
     # yalnızca log'da kalan bir uyarı, raporu okuyan kişiye ulaşmaz.
     capture_notes: list[str] = field(default_factory=list)
 
+    # Ayna portunun ikinci kez yazdığı ve hiçbir sayıma katılmayan paketler. Not değildir:
+    # delil eksik işlenmemiştir, ama dosyadaki paket sayısı rapordakinden bu kadar fazladır.
+    duplicate_packets: int = 0
+
     def __post_init__(self) -> None:
         if self.ip_hostname_map is None:
             self.ip_hostname_map = {}

@@ -368,8 +368,10 @@ class PDFExporter(Exporter):
     ) -> list[Any]:
         """Trafik özeti kartlarının PDF karşılığı (HTML raporla aynı değerler)."""
         stats = prepare_statistics_for_template(payload.statistics)
+        duplicates = payload.statistics.duplicate_packets
         rows = [
             ("Toplam Paket", f"{stats['total_packets']:,}"),
+            *([("Sayılmayan İkinci Kopya", f"{duplicates:,} paket")] if duplicates else []),
             ("Toplam Boyut", stats["total_bytes_formatted"]),
             ("Capture Süresi", stats["duration_formatted"]),
             ("İlk Paket", stats["start_time_formatted"]),

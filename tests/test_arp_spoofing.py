@@ -125,8 +125,42 @@ def test_two_episodes_are_two_findings():
 
 
 @pytest.mark.parametrize("virtual_mac", ["00:00:5e:00:01:0a", "00:00:0c:07:ac:01", "00:00:0c:9f:f0:01"])
-def test_redundant_router_mac_is_silent(virtual_mac):
+def test_redundant_router_mac_is_only_low(virtual_mac):
+    """Eskiden SESSİZDİ: saldırgan MAC'ini bu önekle değiştirip bütün kuraldan kaçabiliyordu (2. denetim H6)."""
     packets = [_arp(i, GATEWAY, (GATEWAY_MAC, virtual_mac)[i % 2]) for i in range(MIN_CHANGES * 4)]
+
+    [finding] = _findings(packets)
+    assert finding.severity is ThreatSeverity.LOW
+    assert "yedekli yönlendirici" in finding.description
+
+
+@pytest.mark.parametrize("virtual_mac", ["00:00:5e:00:01:07", "00:00:0c:07:ac:01"])
+def test_attacker_with_a_router_like_mac_is_not_excused(virtual_mac):
+    packets = [*_network(), _arp(10, GATEWAY, virtual_mac), _arp(11, VICTIM, virtual_mac)]
+
+    [finding] = _findings(packets)
+    assert (finding.severity, finding.evidence["attacker_mac"]) == (ThreatSeverity.HIGH, virtual_mac)
+
+
+def test_taking_the_gateway_from_a_virtual_router_is_found():
+    """Meşru ağ geçidi sanal MAC'liyken ondan adres almak eskiden hiç kaydedilmiyordu."""
+    packets = [_arp(0, GATEWAY, "00:00:5e:00:01:01"), _arp(1, VICTIM, VICTIM_MAC)]
+    packets += [_arp(10, GATEWAY, ATTACKER_MAC), _arp(11, VICTIM, ATTACKER_MAC)]
+
+    assert [f.severity for f in _findings(packets)] == [ThreatSeverity.HIGH]
+
+
+def test_virtual_router_taking_over_several_networks_is_only_low():
+    """Aynı HSRP grubu her alt ağda aynı sanal MAC'i kullanır; hiçbiri kurban ile ağ geçidi değildir."""
+    packets = [_arp(i, f"10.0.{i}.1", f"aa:00:00:00:02:{i:02x}") for i in range(4)]
+    packets += [_arp(10 + i, f"10.0.{i}.1", "00:00:0c:07:ac:01") for i in range(4)]
+
+    assert [f.severity for f in _findings(packets)] == [ThreatSeverity.LOW]
+
+
+def test_load_sharing_between_virtual_macs_is_silent():
+    """GLBP aynı ağ geçidi için sırayla ayrı sanal MAC'ler verir."""
+    packets = [_arp(i, GATEWAY, f"00:07:b4:00:01:{1 + i % 3:02x}") for i in range(MIN_CHANGES * 4)]
 
     assert _findings(packets) == []
 

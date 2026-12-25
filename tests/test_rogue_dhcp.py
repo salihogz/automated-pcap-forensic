@@ -17,11 +17,11 @@ WINDOW = config.ROGUE_DHCP_TIME_WINDOW_SECONDS
 
 
 def _lease(offset=0.0, server=SERVER, router=SERVER, dns=(SERVER,), *, kind="OFFER", mac=CLIENT_MAC, xid=7,
-           ip="192.168.1.100", src=None, server_id="", **overrides) -> PacketInfo:
+           ip="192.168.1.100", src=None, server_id="", route_gateways=(), proxy_url="", **overrides) -> PacketInfo:
     message = DhcpMessage(
         message_type=kind, transaction_id=xid, client_mac=mac, your_ip=ip,
         server_id=server if server_id == "" else server_id, requested_ip=None, router=router,
-        dns_servers=tuple(dns), hostname="",
+        dns_servers=tuple(dns), hostname="", route_gateways=route_gateways, proxy_url=proxy_url,
     )
     fields = {
         "id": 1, "epoch_time": T0 + offset, "src_ip": src or server, "dst_ip": "255.255.255.255", "is_ipv6": False,
@@ -66,13 +66,56 @@ def test_only_dns_differs_is_medium():
 
 @pytest.mark.parametrize("overrides", [
     {"router": SERVER, "dns": (SERVER,)},  # yedekli sunucu
-    {"router": SERVER, "dns": ("9.9.9.9", SERVER)},  # aynı liste, başka sıra ve ek adres
     {"router": None, "dns": ()},  # ayar vermeyen sunucu
     {"ip": None},  # ağdan kurulum sunucusu adres vermez
     {"kind": "NAK"},
 ])
 def test_compatible_second_server_is_silent(overrides):
     assert _findings(_lease(), _rogue(**overrides)) == []
+
+
+def test_same_list_in_another_order_is_silent():
+    pair = (SERVER, "192.168.1.2")
+    assert _findings(_lease(dns=pair), _rogue(router=SERVER, dns=pair[::-1])) == []
+
+
+@pytest.mark.parametrize(("known", "offered", "field", "severity"), [
+    ((SERVER,), (ROGUE, SERVER), "DNS sunucusu", "MEDIUM"),
+    ((SERVER,), (SERVER, ROGUE), "ek DNS sunucusu", "LOW"),
+    ((ROGUE, SERVER), (SERVER,), "ek DNS sunucusu", "LOW"),  # yarışı sahte sunucu kazandı
+])
+def test_foreign_dns_next_to_the_real_one_is_found(known, offered, field, severity):
+    """Eskiden bir ortak adres yetiyordu; istemci ise listenin başındakini kullanır (2. denetim H7)."""
+    [finding] = _findings(_lease(dns=known), _rogue(router=SERVER, dns=offered))
+
+    assert (finding.evidence["conflicting_fields"], finding.severity.value) == ([field], severity)
+
+
+@pytest.mark.parametrize(("setting", "field", "key"), [
+    ({"route_gateways": (ROGUE,)}, "statik rota", "route_gateways"),
+    ({"proxy_url": f"http://{ROGUE}/wpad.dat"}, "vekil sunucu ayarı (WPAD)", "proxy_urls"),
+])
+def test_added_route_or_proxy_is_found(setting, field, key):
+    """TunnelVision ve WPAD: ağ geçidi ve DNS aynı kalır, trafik yine saldırgana gider."""
+    same = {"router": SERVER, "dns": (SERVER,)}
+    [finding] = _findings(_lease(), _rogue(**same, **setting))
+    assert (finding.evidence["conflicting_fields"], finding.severity) == ([field], ThreatSeverity.MEDIUM)
+    assert ROGUE in finding.evidence[key][0]
+    # Sunucular bu ayarı yalnız isteyen istemciye verir: başka istemcide yokluğu zayıf kanıttır.
+    [finding] = _findings(_lease(), _rogue(mac="aa:00:00:00:00:11", xid=8, **same, **setting))
+    assert finding.severity is ThreatSeverity.LOW
+    [finding] = _findings(_lease(**setting), _rogue(**same))
+    assert finding.severity is ThreatSeverity.LOW and ROGUE in finding.evidence[key][0]
+
+
+def test_shared_route_and_proxy_are_silent():
+    setting = {"route_gateways": ("192.168.1.9",), "proxy_url": "http://wpad.sirket/wpad.dat"}
+    same = {"router": SERVER, "dns": (SERVER,)}
+    assert _findings(_lease(**setting), _rogue(**same, **setting)) == []
+    # Rotanın durağı zaten ağ geçidinin kendisi.
+    assert _findings(_lease(), _rogue(**same, route_gateways=(SERVER,))) == []
+    # İsteyen istemciye verilen ayar, istemeyen istemciye verilen eski yanıtla çelişmez.
+    assert _findings(_lease(**setting), _rogue(mac="aa:00:00:00:00:11", xid=8, **same)) == []
 
 
 def test_other_network_behind_relay_is_silent():

@@ -14,6 +14,9 @@ logger = logging.getLogger(__name__)
 
 _ROUTER: Final[str] = "ağ geçidi"
 _DNS: Final[str] = "DNS sunucusu"
+_EXTRA_DNS: Final[str] = "ek DNS sunucusu"
+_ROUTES: Final[str] = "statik rota"
+_PROXY: Final[str] = "vekil sunucu ayarı (WPAD)"
 # Karşılaştırılan sunucu sayısı sınırlıdır; her yanıta başka sunucu adresi yazan
 # bir araç maliyeti ikinci dereceden büyütemesin.
 _MAX_SERVERS_PER_SCOPE: Final[int] = 16
@@ -32,6 +35,8 @@ class _Lease:
     router: str | None
     dns_servers: tuple[str, ...]
     source: str | None  # paketin kaynağı; röle varsa sunucunun kendisi değildir
+    route_gateways: tuple[str, ...] = ()
+    proxy_url: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +45,7 @@ class _Conflict:
 
     lease: _Lease
     trusted: _Lease
-    fields: tuple[str, ...]
+    fields: dict[str, ThreatSeverity]  # çelişen ayar -> önemi
 
 
 def _collect_leases(ctx: DetectionContext) -> list[_Lease]:
@@ -60,20 +65,44 @@ def _collect_leases(ctx: DetectionContext) -> list[_Lease]:
             leases.append(_Lease(
                 packet.epoch_time, server, message.client_mac, message.transaction_id,
                 message.your_ip, message.router, message.dns_servers, packet.src_ip,
+                message.route_gateways, message.proxy_url,
             ))
     leases.sort(key=lambda lease: lease.epoch_time)
     return leases
 
 
-def _conflicting_fields(first: _Lease, second: _Lease) -> tuple[str, ...]:
-    """Bağdaşmayan ayarlar; yalnız bir tarafta bulunan ayar çelişki değildir."""
-    fields = []
-    if first.router and second.router and first.router != second.router:
-        fields.append(_ROUTER)
-    # Yedekli sunucular aynı listeyi farklı sırayla verebilir: ortak bir adres yeter.
-    if first.dns_servers and second.dns_servers and set(first.dns_servers).isdisjoint(second.dns_servers):
-        fields.append(_DNS)
-    return tuple(fields)
+def _conflicting_fields(trusted: _Lease, suspect: _Lease) -> dict[str, ThreatSeverity]:
+    """Bağdaşmayan ayarlar ve önemleri.
+
+    Yalnız bir tarafta bulunan ağ geçidi ya da DNS çelişki değildir. Statik rota ve vekil
+    ayarı öyledir: sahte sunucu onları meşru ayarın YANINA ekler. Sunucular bu iki ayarı
+    yalnız isteyen istemciye verdiği için, farklı istemcilere verilen yanıtlarda LOW kalır.
+    """
+    fields: dict[str, ThreatSeverity] = {}
+    if trusted.router and suspect.router and trusted.router != suspect.router:
+        fields[_ROUTER] = ThreatSeverity.HIGH
+    known, offered = trusted.dns_servers, suspect.dns_servers
+    if known and offered:
+        # Yedekli sunucular aynı listeyi farklı sırayla verebilir. İstemci ilk adresi kullanır:
+        # saldırganınki başa konmuşsa ardından gelen meşru adres bir şeyi değiştirmez.
+        if offered[0] not in known:
+            fields[_DNS] = ThreatSeverity.MEDIUM
+        elif known[0] not in offered or not set(offered) <= set(known):
+            fields[_EXTRA_DNS] = ThreatSeverity.LOW
+
+    same_request = (trusted.client_mac, trusted.transaction_id) == (suspect.client_mac, suspect.transaction_id)
+    usual = {trusted.router, suspect.router}
+    settings = (
+        (_ROUTES, {*trusted.route_gateways} - usual, {*suspect.route_gateways} - usual),
+        (_PROXY, {trusted.proxy_url} - {""}, {suspect.proxy_url} - {""}),
+    )
+    for name, known_values, offered_values in settings:
+        if offered_values - known_values and (same_request or known_values):
+            fields[name] = ThreatSeverity.MEDIUM
+        # Yarışı kazanan sahte sunucu önce görülür; o zaman ek ayar "bilinen" taraftadır.
+        elif offered_values - known_values or (same_request and known_values - offered_values):
+            fields[name] = ThreatSeverity.LOW
+    return fields
 
 
 def _find_impersonation(leases: list[_Lease]) -> list[_Conflict]:
@@ -117,12 +146,12 @@ def _find_conflicts(leases: list[_Lease]) -> dict[str, list[_Conflict]]:
                     continue
                 if lease.epoch_time - other.epoch_time >= time_window:
                     continue
-                fields = _conflicting_fields(other, lease)
+                is_later = first_seen[lease.server] >= first_seen[other.server]
+                suspect, trusted = (lease, other) if is_later else (other, lease)
+                fields = _conflicting_fields(trusted, suspect)
                 if not fields:
                     continue
                 reported.add(other.server)
-                is_later = first_seen[lease.server] >= first_seen[other.server]
-                suspect, trusted = (lease, other) if is_later else (other, lease)
                 # Yedekli iki sunucuyla birden çelişen tek sahte sunucu tek olaydır.
                 owner = trusted_by_suspect.setdefault(suspect.server, trusted.server)
                 if owner == trusted.server:
@@ -132,12 +161,22 @@ def _find_conflicts(leases: list[_Lease]) -> dict[str, list[_Conflict]]:
     return conflicts
 
 
+def _values(events: list[_Conflict], name: str) -> list[str]:
+    """Çelişen yanıtların ikisinde de geçen ek ayarlar; sahte olan önce görülmüş olabilir."""
+    found: set[str] = set()
+    for event in events:
+        for lease in (event.lease, event.trusted):
+            value = getattr(lease, name)
+            found.update((value,) if isinstance(value, str) else value)
+    return sorted(found - {""})[:10]
+
+
 def detect_rogue_dhcp(ctx: DetectionContext) -> list[ThreatFinding]:
     """Aynı ağda bilinen sunucudan farklı ağ geçidi ya da DNS dağıtan DHCP sunucusunu bulur.
 
     İkinci sunucunun varlığı bulgu değildir: yedekli çiftler olağandır ve aynı
-    ayarları dağıtır. Trafiği üstüne çekmek isteyen sunucu ise ağ geçidini ya da
-    DNS'i DEĞİŞTİRMEK zorundadır.
+    ayarları dağıtır. Trafiği üstüne çekmek isteyen sunucu ise ağ geçidini, DNS'i, statik
+    rotayı ya da vekil ayarını DEĞİŞTİRMEK zorundadır.
     """
     logger.info("Sahte DHCP sunucusu kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []
@@ -150,12 +189,13 @@ def detect_rogue_dhcp(ctx: DetectionContext) -> list[ThreatFinding]:
         first = events[0]
         suspects = {event.lease.server for event in events}
         fields = sorted({name for event in events for name in event.fields})
+        severities = {severity for event in events for severity in event.fields.values()}
         seen = [event.lease.epoch_time for event in events]
         findings.append(
             ThreatFinding(
                 rule_id="SEC-ROGUE-DHCP-001",
                 title="Sahte DHCP Sunucusu Şüphesi",
-                severity=ThreatSeverity.HIGH if _ROUTER in fields else ThreatSeverity.MEDIUM,
+                severity=next(level for level in ThreatSeverity if level in severities),
                 description=(
                     (
                         f"{trusted_server} DHCP sunucusunun kimliğiyle aynı isteğe çelişen yanıtlar verildi; "
@@ -172,6 +212,8 @@ def detect_rogue_dhcp(ctx: DetectionContext) -> list[ThreatFinding]:
                     "conflicting_fields": fields,
                     "offered_router": first.lease.router,
                     "offered_dns_servers": list(first.lease.dns_servers[:10]),
+                    **({"route_gateways": _values(events, "route_gateways")} if _ROUTES in fields else {}),
+                    **({"proxy_urls": _values(events, "proxy_url")} if _PROXY in fields else {}),
                     "known_dhcp_server": trusted_server,
                     "known_dhcp_router": first.trusted.router,
                     "known_dns_servers": list(first.trusted.dns_servers[:10]),

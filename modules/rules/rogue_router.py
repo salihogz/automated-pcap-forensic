@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 # Her yeni yönlendirici en çok bu kadar öncekiyle karşılaştırılır; yavaş bir seller
 # araç binlerce kimlik üretse de maliyet ikinci dereceden büyümez.
 _MAX_COMPARED: Final[int] = 32
+_EXTRA_DNS: Final[str] = "ek DNS sunucusu"
 
 type _RouterKey = tuple[str, str | None]  # adres, duyurudaki MAC
 
@@ -30,6 +31,7 @@ class _Router:
     advert_count: int = 0
     prefixes: set[str] = field(default_factory=set)
     dns_servers: set[str] = field(default_factory=set)
+    first_dns: set[str] = field(default_factory=set)  # duyurularda ilk sırada olan; istemci önce onu kullanır
 
 
 def _collect_adverts(ctx: DetectionContext) -> list[PacketInfo]:
@@ -105,20 +107,25 @@ def _collect_routers(adverts: list[PacketInfo], excluded: set[_RouterKey]) -> li
         router.advert_count += 1
         router.prefixes.update(packet.app.prefixes)
         router.dns_servers.update(packet.app.dns_servers)
+        router.first_dns.update(packet.app.dns_servers[:1])
     return list(routers.values())
 
 
 def _conflict_reasons(known: _Router, other: _Router) -> list[str]:
     """İki yönlendirici aynı anda etkin ve bağdaşmayan bilgi mi veriyor?
 
-    Yedekli yönlendiriciler aynı öneki ve DNS'i duyurur; bir ortak değer yeter.
-    Boş liste çelişki değildir: önek ya da DNS'i DHCPv6 dağıtıyor olabilir.
+    Yedekli yönlendiriciler aynı öneki ve DNS'i duyurur; önekte bir ortak değer yeter.
+    DNS'te yetmez: saldırgan kendi sunucusunu başa, meşru olanı arkasına yazabilir. Boş liste
+    çelişki değildir: önek ya da DNS'i DHCPv6 dağıtıyor olabilir.
     """
     if other.first_seen - known.last_seen >= config.RA_OVERLAP_SECONDS:
         return []  # yönlendirici değiştirilmiş ya da makine başka ağa geçmiş
     reasons = []
-    if known.dns_servers and other.dns_servers and known.dns_servers.isdisjoint(other.dns_servers):
-        reasons.append("DNS sunucusu")
+    if known.dns_servers and other.dns_servers:
+        if not other.first_dns <= known.dns_servers:
+            reasons.append("DNS sunucusu")
+        elif not known.first_dns <= other.dns_servers or not other.dns_servers <= known.dns_servers:
+            reasons.append(_EXTRA_DNS)
     if known.prefixes and other.prefixes and known.prefixes.isdisjoint(other.prefixes):
         reasons.append("ağ öneki")
     return reasons
@@ -152,7 +159,7 @@ def detect_rogue_router(ctx: DetectionContext) -> list[ThreatFinding]:
             ThreatFinding(
                 rule_id="SEC-ROGUE-RA-001",
                 title="Çelişen IPv6 Yönlendirici Duyuruları",
-                severity=ThreatSeverity.MEDIUM,
+                severity=ThreatSeverity.LOW if reasons == [_EXTRA_DNS] else ThreatSeverity.MEDIUM,
                 description=(
                     f"{rogue.address} adresi kendini IPv6 yönlendiricisi olarak duyurdu ama daha önce görülen "
                     f"{trusted.address} yönlendiricisinden farklı bilgi verdi (çelişen: {', '.join(reasons)}). "

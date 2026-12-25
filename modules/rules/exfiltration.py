@@ -61,22 +61,47 @@ def _is_inferred_ipv6_egress(
     return initiators.get(key) == (packet.src_ip, packet.src_port or 0)
 
 
-def _serves_outside_client(
+_OPENED_OUTSIDE = " Bağlantıyı dış adres açtı; sunucu indirmesi olabilir."
+_ASSUMED_SERVER = (
+    " Kayıt bağlantının ortasında başladığı için kimin açtığı bilinmiyor; servis portundan gönderildi, "
+    "sunucu indirmesi olabilir."
+)
+# UDP'de bağlantı kurma paketi yoktur. Yoğun akan bir akış saniyede çok kez görünür: kaydın ilk
+# saniyesinde hiç görünmeyen akış, kayıt sırasında başlamıştır.
+_UNDERWAY_SECONDS = 1.0
+# 1024 altındaki UDP servislerinden yüklü veri sunan yalnız QUIC'tir; DNS, NTP ya da SNMP sunucusu
+# tek bir istemciye saniyeler içinde onlarca MB göndermez.
+_QUIC_PORT = 443
+
+
+def _collect_started(ctx: DetectionContext) -> set[ConnectionKey]:
+    """Başlangıcı kayıtta görülen bağlantılar."""
+    capture_start = min((flow.first_seen for flow in ctx.flows), default=0.0)
+    return {
+        flow.key for flow in ctx.flows
+        if flow.saw_start or (flow.protocol == "UDP" and flow.first_seen - capture_start > _UNDERWAY_SECONDS)
+    }
+
+
+def _describe_service(
     packet: PacketInfo, initiators: dict[ConnectionKey, Endpoint], started: set[ConnectionKey]
-) -> bool:
+) -> str:
     """İçerideki sunucu, bağlantıyı DIŞARIDAN açan bir istemciye mi veri gönderiyor?
 
     Kayıt bağlantının ortasında başladıysa kimin açtığı bilinmez; servis
     portundan geçici porta giden trafik yanıt sayılır. FTP'nin etkin kipi
     istisnadır: veri bağlantısını 20. porttan karşı taraf açar ama dosyayı
     içerideki istemci yükler.
+
+    Öyleyse gerekçesi (rapora yazılır), değilse boş metin.
     """
     if packet.src_port is None or packet.dst_port is None or packet.dst_port == 20:
-        return False
+        return ""
     key = connection_key(packet)
-    if key not in started and packet.src_port < 1024 <= packet.dst_port:
-        return True
-    return initiators.get(key) == (packet.dst_ip, packet.dst_port)
+    if initiators.get(key) == (packet.dst_ip, packet.dst_port):
+        return _OPENED_OUTSIDE
+    is_service = packet.src_port == _QUIC_PORT if packet.transport_protocol == "UDP" else packet.src_port < 1024
+    return _ASSUMED_SERVER if key not in started and is_service and packet.dst_port >= 1024 else ""
 
 
 def detect_exfiltration(ctx: DetectionContext) -> list[ThreatFinding]:
@@ -110,8 +135,8 @@ def detect_exfiltration(ctx: DetectionContext) -> list[ThreatFinding]:
     inferred_pairs: set[tuple[str, str]] = set()
 
     egress: dict[tuple[str, str], list[PacketInfo]] = defaultdict(list)
-    # (src_ip, dst_ip, dışarıdan açılan bağlantı mı) -> yalnızca egress trafiği
-    pair_buckets: dict[tuple[str, str, bool], list[PacketInfo]] = defaultdict(list)
+    # (src_ip, dst_ip, sunucu indirmesi sayılma gerekçesi) -> yalnızca egress trafiği
+    pair_buckets: dict[tuple[str, str, str], list[PacketInfo]] = defaultdict(list)
 
     for pkt in ctx.packets:
         if not (pkt.src_ip and pkt.dst_ip and pkt.epoch_time > 0):
@@ -123,15 +148,15 @@ def detect_exfiltration(ctx: DetectionContext) -> list[ThreatFinding]:
             egress[pair].append(pkt)
         elif pkt.is_ipv6 and _is_inferred_ipv6_egress(pkt, initiators):
             inferred_pairs.add(pair)
-            pair_buckets[(*pair, False)].append(pkt)
+            pair_buckets[(*pair, "")].append(pkt)
 
     for pair, packets in egress.items():
         if sum(p.length for p in packets) < threshold:
             continue
         if started is None:
-            started = {flow.key for flow in ctx.flows if flow.saw_start}
+            started = _collect_started(ctx)
         for pkt in packets:
-            pair_buckets[(*pair, _serves_outside_client(pkt, initiators, started))].append(pkt)
+            pair_buckets[(*pair, _describe_service(pkt, initiators, started))].append(pkt)
 
     for (src_ip, dst_ip, served), pair_packets in pair_buckets.items():
         # Hızlı ön-eleme: bir pencerenin byte toplamı, tüm çiftin
@@ -146,7 +171,7 @@ def detect_exfiltration(ctx: DetectionContext) -> list[ThreatFinding]:
         severity = ThreatSeverity.HIGH if inferred else ThreatSeverity.CRITICAL
         note = " (IPv6: iç/dış yönü, akışı başlatan taraftan çıkarıldı.)" if inferred else ""
         if served:
-            severity, note = ThreatSeverity.LOW, " Bağlantıyı dış adres açtı; sunucu indirmesi olabilir."
+            severity, note = ThreatSeverity.LOW, served
 
         sorted_pkts = sorted(pair_packets, key=lambda p: p.epoch_time)
 

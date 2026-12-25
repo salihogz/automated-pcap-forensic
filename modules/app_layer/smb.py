@@ -30,6 +30,9 @@ _MAX_PATH_LENGTH = 512
 # Yol taşıyan istekler birkaç yüz bayttır; bundan uzun çerçeve beklenmez.
 _MAX_AWAITED = 8192
 
+# Parolanın ya da hesabın reddi: LOGON_FAILURE, WRONG_PASSWORD, NO_SUCH_USER, ACCOUNT_LOCKED_OUT,
+# ACCOUNT_DISABLED, PASSWORD_EXPIRED; sonuncusu SMB1'in eski DOS biçimi (ERRSRV, ERRbadpw).
+_REFUSED_LOGINS = frozenset({0xC000006D, 0xC000006A, 0xC0000064, 0xC0000234, 0xC0000072, 0xC0000071, 0x00020002})
 _NOT_FINISHED = frozenset({0xC0000016})  # "devam et": oturum açmanın olağan ilk yanıtı
 _FIRST_ERROR = 0xC0000000
 
@@ -74,6 +77,11 @@ class SmbCommand:
     is_directory: bool = False
     dialects: tuple[str, ...] = ()  # NEGOTIATE isteğinde teklif edilenler
     dialect: str = ""  # NEGOTIATE yanıtında seçilen; hiçbiri seçilmediyse boş
+
+    @property
+    def refuses_login(self) -> bool:
+        """Sunucu oturum açma denemesini parola ya da hesap yüzünden mi reddetti?"""
+        return self.is_response and self.name == "SESSION_SETUP" and self.status in _REFUSED_LOGINS
 
 
 @dataclass(frozen=True, slots=True)

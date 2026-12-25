@@ -3,11 +3,13 @@
 import logging
 from collections import defaultdict
 from dataclasses import dataclass
+from itertools import combinations
 from typing import Final
 
 import config
 from modules.app_layer.arp import ArpMessage
 from modules.models import ThreatFinding, ThreatSeverity
+from modules.rules.connections import share_network
 from modules.rules.context import DetectionContext
 
 logger = logging.getLogger(__name__)
@@ -15,7 +17,8 @@ logger = logging.getLogger(__name__)
 _NO_IP: Final[str] = "0.0.0.0"  # henüz adresi olmayan makinenin yoklaması
 _EMPTY_MACS: Final[frozenset[str]] = frozenset({"00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"})
 # Yedekli yönlendiricilerin ortak sanal MAC'leri (VRRP/CARP, VRRPv6, HSRP 1 ve 2, GLBP).
-# Aynı IP için hem cihazın kendi MAC'i hem bu görünebilir; sahtecilik değildir.
+# Ağ geçidi adresi cihazın kendi MAC'i ile bunun arasında gidip gelebilir; bu yüzden önem
+# düşürülür ama susturulmaz: saldırganın MAC'ini bu önekle değiştirmesi tek komuttur.
 _VIRTUAL_ROUTER_PREFIXES: Final[tuple[str, ...]] = (
     "00:00:5e:00:01:", "00:00:5e:00:02:", "00:00:0c:07:ac:", "00:00:0c:9f:f", "00:07:b4:00:",
 )
@@ -29,6 +32,10 @@ class _Takeover:
     ip: str
     old_mac: str
     new_mac: str
+
+
+def _is_virtual(mac: str) -> bool:
+    return mac.startswith(_VIRTUAL_ROUTER_PREFIXES)
 
 
 def _collect_takeovers(ctx: DetectionContext) -> tuple[list[_Takeover], dict[str, set[str]]]:
@@ -45,7 +52,7 @@ def _collect_takeovers(ctx: DetectionContext) -> tuple[list[_Takeover], dict[str
     claimed: dict[str, set[str]] = defaultdict(set)
     takeovers: list[_Takeover] = []
     for epoch_time, ip, mac in claims:
-        if ip == _NO_IP or mac in _EMPTY_MACS or mac.startswith(_VIRTUAL_ROUTER_PREFIXES):
+        if ip == _NO_IP or mac in _EMPTY_MACS:
             continue
         claimed[mac].add(ip)
         previous = owner.get(ip)
@@ -137,7 +144,6 @@ def _find_forgeries(
             (packet.epoch_time, packet.app) for packet in ctx.packets
             if isinstance(packet.app, ArpMessage) and packet.epoch_time > 0
             and packet.app.sender_mac not in _EMPTY_MACS
-            and not packet.app.sender_mac.startswith(_VIRTUAL_ROUTER_PREFIXES)
         ),
         key=lambda item: item[0],
     )
@@ -167,7 +173,7 @@ def _find_forgeries(
                 "iki tarafa da ötekinin adresini, kimse sormadan bildirdi. Aralarındaki trafik onun üzerinden geçer."
             )
         elif repeated:
-            ips, severity = repeated, ThreatSeverity.MEDIUM
+            ips, severity = repeated, ThreatSeverity.LOW if _is_virtual(mac) else ThreatSeverity.MEDIUM
             reason = (
                 "aynı yanıtı kimse sormadan defalarca gönderdi. arpspoof ve benzeri araçlar kurbanın tablosunu "
                 "böyle zehirli tutar."
@@ -185,7 +191,8 @@ def _find_forgeries(
             continue
         ips = {event.ip for event in events}
         reason = "ardından başka bir adresle aynı IP'yi ağa sordu. Adresin gerçek sahibi kendini aramaz."
-        findings.append(_forgery_finding(mac, ips, claimed[mac] - ips, events, reason, ThreatSeverity.MEDIUM))
+        severity = ThreatSeverity.LOW if _is_virtual(mac) else ThreatSeverity.MEDIUM
+        findings.append(_forgery_finding(mac, ips, claimed[mac] - ips, events, reason, severity))
     return findings
 
 
@@ -209,10 +216,13 @@ def _interception_finding(mac: str, episode: list[_Takeover], claimed: set[str])
     # Başkasından almadığı tek adres kendisinindir; birden çoksa hangisi olduğu bilinmez.
     own = claimed - taken
     source = next(iter(own)) if len(own) == 1 else mac
+    # Yönlendirici aynı sanal MAC'i her alt ağda kullanabilir; araya giren ise kurbanla ağ
+    # geçidinin, yani tek bir ağın adreslerini alır.
+    same_network = any(share_network(first, second) for first, second in combinations(sorted(taken)[:32], 2))
     return ThreatFinding(
         rule_id="SEC-ARP-SPOOF-001",
         title="ARP Sahteciliği: Araya Girme",
-        severity=ThreatSeverity.HIGH,
+        severity=ThreatSeverity.LOW if _is_virtual(mac) and not same_network else ThreatSeverity.HIGH,
         description=(
             f"{mac} donanım adresi, daha önce başka makinelere ait olan {len(taken)} IP adresini kısa sürede "
             "üstlendi. İki tarafın adresini birden üstlenen makine aralarındaki trafiği üzerinden geçirebilir."
@@ -234,14 +244,16 @@ def _interception_finding(mac: str, episode: list[_Takeover], claimed: set[str])
 
 def _contested_finding(ip: str, episode: list[_Takeover]) -> ThreatFinding:
     macs = {mac for event in episode for mac in (event.old_mac, event.new_mac)}
+    is_redundant = any(map(_is_virtual, macs))
     return ThreatFinding(
         rule_id="SEC-ARP-SPOOF-001",
         title="Bir IP Adresi İçin Çekişen Donanım Adresleri",
-        severity=ThreatSeverity.MEDIUM,
+        severity=ThreatSeverity.LOW if is_redundant else ThreatSeverity.MEDIUM,
         description=(
             f"{ip} adresinin donanım adresi {len(macs)} farklı değer arasında {len(episode)} kez değişti. "
             "Biri adresi taklit ediyor olabilir; aynı sabit IP'nin iki makineye verilmesi ve yükü birden çok "
             "ağ kartına dağıtan sunucu da bu izi bırakır."
+            + (" MAC'lerden biri yedekli yönlendirici (VRRP, HSRP) önekli; olağan da olabilir." if is_redundant else "")
         ),
         evidence={
             "contested_ip": ip,
@@ -291,6 +303,9 @@ def detect_arp_spoofing(ctx: DetectionContext) -> list[ThreatFinding]:
     for ip, events in by_ip.items():
         for episode in _split_episodes(events):
             # Saldırganın aldığı IP'yi gerçek sahibi geri alır; aynı olay ikinci kez yazılmaz.
+            # Hepsi sanal MAC ise yükü yönlendiriciler arasında dağıtan GLBP'dir.
+            if all(_is_virtual(event.old_mac) and _is_virtual(event.new_mac) for event in episode):
+                continue
             if len(episode) >= config.ARP_SPOOF_MIN_CHANGES and explained.isdisjoint(episode):
                 findings.append(_contested_finding(ip, episode))
 

@@ -44,6 +44,7 @@ from modules.app_layer.reader import AppMessage, AppReader
 from modules.app_layer.segments import has_valid_checksum
 from modules.fast_headers import HeaderFields, HeaderReader, application_from_ports
 from modules.ip_fragments import FragmentAssembler
+from modules.mirror_copies import CopyDetector
 from modules.models import PacketInfo, build_packet
 
 logger = logging.getLogger(__name__)
@@ -179,6 +180,9 @@ class PCAPParser:
         # Sarmalın adı -> içi incelenmeyen paket sayısı.
         self._tunnels: Counter[str] = Counter()
         self._fragments = FragmentAssembler()
+        # Ayna portunun ikinci kez yazdığı, sonuçtan çıkarılan paketler.
+        self.duplicate_packets = 0
+        self._copies = CopyDetector()
         # Son paketle tamamlanan IP datagramı: (ilk parçanın konumu, birleşik çerçeve).
         self._joined: tuple[int, bytes] | None = None
 
@@ -483,6 +487,7 @@ class PCAPParser:
         if len(raw) < (metadata.wirelen or 0):
             self._snapped += 1
 
+        is_copy = epoch_time is not None and self._copies.feed(raw, linktype, apps.messages.position, epoch_time)
         if linktype == _LINKTYPE_ETHERNET and epoch_time is not None:
             try:
                 fields = headers.read(raw)
@@ -497,8 +502,9 @@ class PCAPParser:
             packet.time = epoch_time
         info = self._parse_single_packet(packet, index, apps)
         if info.network_protocol != config.UNKNOWN_PROTOCOL:
-            is_fragment = self._collect_fragment(packet, apps.messages.position, info.epoch_time)
-            if not is_fragment and info.src_port is None and info.transport_protocol in ("TCP", "UDP"):
+            # Biten datagramın son parçasının kopyası, hiç tamamlanmayacak yeni bir datagram açardı.
+            is_fragment = not is_copy and self._collect_fragment(packet, apps.messages.position, info.epoch_time)
+            if not is_fragment and not is_copy and info.src_port is None and info.transport_protocol in ("TCP", "UDP"):
                 self._opaque += 1
         elif name := self._tunnel_ether_type(packet):
             self._tunnels[name] += 1
@@ -789,6 +795,10 @@ class PCAPParser:
         self._contested = apps.messages.contested
 
         self._collect_capture_notes(parsed_packets, packet_count, incomplete)
+        if copies := self._copies.confirm(parsed_packets):
+            self.duplicate_packets = len(copies)
+            parsed_packets = [packet for at, packet in enumerate(parsed_packets) if at not in copies]
+            logger.info("%d paket başka bir paketin ikinci kopyası; sayımlara katılmadı.", len(copies))
         logger.info(
             "Ayrıştırma tamamlandı. Toplam %d / %d paket işlendi.",
             len(parsed_packets), packet_count,

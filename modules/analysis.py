@@ -103,6 +103,7 @@ def analyze(
     result = analyze_packets(
         packets,
         capture_notes=pcap_parser.capture_notes,
+        duplicate_packets=pcap_parser.duplicate_packets,
         use_intel=use_intel,
         intel_limit=intel_limit,
     )
@@ -113,6 +114,7 @@ def analyze_packets(
     packets: list[PacketInfo],
     *,
     capture_notes: Sequence[str] = (),
+    duplicate_packets: int = 0,
     use_intel: bool = True,
     intel_limit: int | None = None,
 ) -> AnalysisResult:
@@ -120,6 +122,7 @@ def analyze_packets(
 
     Args:
         capture_notes: Delilin eksik okunduğunu bildiren notlar; raporlara taşınır.
+        duplicate_packets: Kayıtta ikinci kez bulunduğu için `packets`e alınmayan paket sayısı.
         use_intel: False ise hiçbir IP dış sağlayıcıya gönderilmez.
         intel_limit: Sorgulanacak azami IP sayısı; verilmezse
             `config.THREAT_INTEL_MAX_IPS`.
@@ -131,6 +134,7 @@ def analyze_packets(
 
     statistics = build_general_statistics(packets)
     statistics.capture_notes = list(capture_notes)
+    statistics.duplicate_packets = duplicate_packets
 
     detector = ThreatDetector(statistics)
     findings = detector.detect(packets)
