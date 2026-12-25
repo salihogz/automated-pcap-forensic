@@ -52,7 +52,7 @@ def _collect_hits(ctx: DetectionContext) -> list[_Hit]:
     http_ports, tls_ports = frozenset(config.ODD_PORT_USUAL_HTTP_PORTS), frozenset(config.ODD_PORT_USUAL_TLS_PORTS)
     # İç ağda her yönetim arayüzü kendi portunu seçer; yalnız dış sunucular anlamlıdır.
     hits = [
-        hit for packet in ctx.packets
+        hit for packet in ctx.app_packets
         if (hit := _read_hit(packet, http_ports, tls_ports)) is not None and is_external_host(hit.server)
     ]
     if not hits:

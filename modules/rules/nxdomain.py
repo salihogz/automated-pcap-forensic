@@ -51,7 +51,7 @@ def detect_nxdomain_burst(ctx: DetectionContext) -> list[ThreatFinding]:
     missing: dict[str, list[PacketInfo]] = defaultdict(list)
     resolved: dict[str, list[PacketInfo]] = defaultdict(list)
     resolvers: set[str] = set()
-    for packet in ctx.packets:
+    for packet in ctx.dns_packets:
         # Yalnız yanıtlar: "ad yok" bilgisi onlardadır ve istemci HEDEF adrestir.
         if not packet.dns_is_response or packet.epoch_time <= 0 or not packet.dst_ip or not packet.dns_query_name:
             continue

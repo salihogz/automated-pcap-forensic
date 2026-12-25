@@ -133,7 +133,7 @@ def detect_kerberoasting(ctx: DetectionContext) -> list[ThreatFinding]:
     hesapların çokluğudur. Yine de kesin değildir ve önem bu yüzden MEDIUM'dur.
     """
     logger.info("Kerberoasting kuralı çalıştırılıyor...")
-    services, users = _collect(ctx.packets)
+    services, users = _collect(ctx.app_packets)
     findings: list[ThreatFinding] = []
     for collected, threshold, is_service in (
         (services, config.KERBEROAST_SERVICE_THRESHOLD, True),

@@ -87,7 +87,7 @@ def _has_random_name(ctx: DetectionContext, link: _Link) -> bool:
 def _collect_links(ctx: DetectionContext) -> list[_Link]:
     links: list[_Link] = []
     waiting: dict[ConnectionKey, _Link] = {}
-    for packet in ctx.packets:
+    for packet in ctx.app_packets:
         app = packet.app
         if not isinstance(app, TlsHandshake) or packet.epoch_time <= 0:
             continue
@@ -139,7 +139,7 @@ def _add_links(links: list[_Link], machines: dict[str, _Activity]) -> None:
 def _add_onion_queries(ctx: DetectionContext, machines: dict[str, _Activity]) -> None:
     """`.onion` adları yalnız Tor içinde çözülür; DNS'e düşmesi bir programın onları açmaya çalıştığını gösterir."""
     # DNS sunucusu istemcinin sorusunu yineler; asıl soran istemcidir.
-    resolvers = {packet.src_ip for packet in ctx.packets if packet.dns_is_response}
+    resolvers = ctx.resolvers
     for raw_name, packets in ctx.query_domains.items():
         name = raw_name.rstrip(".")
         if not name.endswith(".onion"):

@@ -121,12 +121,12 @@ def _find_repeated_passwords(ctx: DetectionContext, reported: set[_Service]) -> 
     dener ve bağlantı sayan ölçü tek bir oturum görür. SMB/IMAP: bkz. dosya başı.
     """
     groups: dict[_Service, list[_Attempt]] = defaultdict(list)
-    for packet in ctx.packets:
+    for packet in ctx.app_packets:
         if isinstance(packet.app, LoginCommand) and packet.app.sends_password and packet.epoch_time > 0:
             groups[packet.src_ip, packet.dst_ip, packet.dst_port].append(
                 _Attempt(packet.epoch_time, packet.src_ip, packet.src_port)
             )
-    refusals = _collect_refusals(ctx.packets)
+    refusals = _collect_refusals(ctx.app_packets)
     findings = []
     window = config.LOGIN_BURST_TIME_WINDOW_SECONDS
     for service, tries in (groups | refusals).items():
@@ -212,7 +212,7 @@ def _find_distributed_refusals(ctx: DetectionContext) -> list[ThreatFinding]:
     """Çok sayıda kaynağın aynı SMB ya da IMAP sunucusunda reddedilen parolaları."""
     window = config.LOGIN_BURST_TIME_WINDOW_SECONDS
     servers: dict[tuple[str, int], list[_Attempt]] = defaultdict(list)
-    for (_, dst_ip, dst_port), attempts in _collect_refusals(ctx.packets).items():
+    for (_, dst_ip, dst_port), attempts in _collect_refusals(ctx.app_packets).items():
         # Tek başına yoğun deneyen kaynak SEC-LOGIN-BURST-001'de zaten yazıyor.
         if not any(slide_count_windows(attempts, window, config.LOGIN_BURST_CONNECTION_THRESHOLD)):
             servers[dst_ip, dst_port] += attempts

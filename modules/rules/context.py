@@ -36,6 +36,24 @@ class DetectionContext:
         self.packets = packets
 
     @cached_property
+    def app_packets(self) -> list[PacketInfo]:
+        """Uygulama bilgisi okunmuş paketler. İçeriğe bakan 20 kadar kural bütün kaydı dolaşmasın."""
+        return [packet for packet in self.packets if packet.app is not None]
+
+    @cached_property
+    def dns_packets(self) -> list[PacketInfo]:
+        """DNS sorusu ya da yanıtı taşıyan paketler."""
+        return [
+            packet for packet in self.packets
+            if packet.dns_query_name is not None or packet.dns_is_response or packet.dns_answers
+        ]
+
+    @cached_property
+    def resolvers(self) -> set[str | None]:
+        """DNS yanıtı veren adresler."""
+        return {packet.src_ip for packet in self.dns_packets if packet.dns_is_response}
+
+    @cached_property
     def initiators(self) -> dict[ConnectionKey, Endpoint]:
         """Bağlantı anahtarı -> akışı başlatan uç nokta."""
         return collect_flow_initiators(self.packets)
@@ -54,7 +72,7 @@ class DetectionContext:
     def resolved_names(self) -> dict[str, set[str]]:
         """IP -> DNS yanıtlarında o IP'ye çözülen bütün adlar (küçük harf)."""
         names: dict[str, set[str]] = defaultdict(set)
-        for packet in self.packets:
+        for packet in self.dns_packets:
             for ip, hostname in packet.dns_answers:
                 names[ip].add(hostname.lower().rstrip("."))
         return dict(names)
@@ -87,4 +105,4 @@ class DetectionContext:
     @cached_property
     def query_domains(self) -> dict[str, list[PacketInfo]]:
         """Sorgulanan alan adı (küçük harf) -> paketler; altyapı adları hariç."""
-        return collect_unique_query_domains(self.packets)
+        return collect_unique_query_domains(self.dns_packets)

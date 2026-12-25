@@ -42,7 +42,7 @@ def _collect_adverts(ctx: DetectionContext) -> list[PacketInfo]:
     """
     return sorted(
         (
-            packet for packet in ctx.packets
+            packet for packet in ctx.app_packets
             if isinstance(packet.app, RouterAdvert) and packet.epoch_time > 0 and packet.src_ip
             and (packet.app.router_lifetime or packet.app.dns_servers)
         ),

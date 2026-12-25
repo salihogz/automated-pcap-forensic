@@ -64,7 +64,7 @@ def _collect_names(ctx: DetectionContext, pools: frozenset[str], machines: dict[
     """Havuz sunucusu adını soran ya da o adla TLS bağlantısı açan makineler."""
     # Kurumun DNS sunucusu istemcilerin sorularını kendi adına yineler. Yanıt
     # veren adres bu yüzden sorgu sahibi sayılmaz; asıl soran istemci sayılır.
-    resolvers = {packet.src_ip for packet in ctx.packets if packet.dns_is_response}
+    resolvers = ctx.resolvers
     for raw_name, packets in ctx.query_domains.items():
         name = raw_name.rstrip(".")
         if not _is_mining_host(name, pools):
@@ -75,7 +75,7 @@ def _collect_names(ctx: DetectionContext, pools: frozenset[str], machines: dict[
                 machines[client].names.add(name)
                 machines[client].seen(packet.epoch_time)
 
-    for packet in ctx.packets:
+    for packet in ctx.app_packets:
         app = packet.app
         if not isinstance(app, TlsHandshake) or app.client_hello is None or not app.client_hello.sni:
             continue
@@ -117,10 +117,10 @@ def _collect_stratum(ctx: DetectionContext, machines: dict[str, _Activity]) -> N
     varsa iç makine gerçekten havuz ya da vekildir ve konuşma bildirilir.
     """
     answering = {
-        (packet.src_ip, packet.src_port, packet.dst_ip) for packet in ctx.packets
+        (packet.src_ip, packet.src_port, packet.dst_ip) for packet in ctx.app_packets
         if isinstance(packet.app, StratumMessage) and not packet.app.from_miner
     }
-    for packet in ctx.packets:
+    for packet in ctx.app_packets:
         app = packet.app
         if not isinstance(app, StratumMessage) or app.method == RESULT or packet.epoch_time <= 0:
             continue

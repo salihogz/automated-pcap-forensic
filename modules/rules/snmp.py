@@ -143,7 +143,7 @@ def detect_default_snmp(ctx: DetectionContext) -> list[ThreatFinding]:
     Topluluk adı rapora yazılmaz, okuyucu onu zaten saklamaz.
     """
     logger.info("Varsayılan SNMP parolası kuralı çalıştırılıyor...")
-    reads, changes, requests = _collect(ctx.packets)
+    reads, changes, requests = _collect(ctx.app_packets)
     findings: list[ThreatFinding] = []
     if changes:
         findings.append(_accepted_finding(changes, is_change=True))

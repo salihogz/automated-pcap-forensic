@@ -150,7 +150,7 @@ def detect_kerberos_bruteforce(ctx: DetectionContext) -> list[ThreatFinding]:
     girdiği yine bilinemez; bu yüzden önem MEDIUM'dur.
     """
     logger.info("Kerberos parola denemesi kuralı çalıştırılıyor...")
-    failures, successes = _collect(ctx.packets)
+    failures, successes = _collect(ctx.app_packets)
     findings: list[ThreatFinding] = []
     for client, attempts in failures.items():
         spray = _find_spray(attempts)

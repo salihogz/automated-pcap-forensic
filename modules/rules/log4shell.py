@@ -163,7 +163,7 @@ class _CallbackWatch:
             for host in hosts:
                 for pair in self._match(flow.src_ip, host, flow.first_seen, flow.dst_port):
                     connected[pair].add(f"{flow.dst_ip}:{flow.dst_port}")
-        for packet in ctx.packets:
+        for packet in ctx.dns_packets:
             if packet.dns_query_name is None or packet.dns_is_response or packet.src_ip not in servers:
                 continue
             for name in _parent_names(packet.dns_query_name):

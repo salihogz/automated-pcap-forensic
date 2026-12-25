@@ -183,7 +183,8 @@ class PCAPParser:
             self._snapped += 1
 
         is_copy = epoch_time is not None and self._copies.feed(raw, linktype, apps.messages.position, epoch_time)
-        if epoch_time is not None and (frame := as_ethernet(raw, linktype)) is not None:
+        frame = raw if linktype == _LINKTYPE_ETHERNET else as_ethernet(raw, linktype)
+        if epoch_time is not None and frame is not None:
             fragment = None
             try:
                 fields = headers.read(frame)

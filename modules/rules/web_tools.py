@@ -64,7 +64,7 @@ def _find_tool(user_agent: str) -> str | None:
 def _collect_activity(ctx: DetectionContext) -> dict[str, _Activity]:
     activities: dict[str, _Activity] = defaultdict(_Activity)
     known: dict[str, str | None] = {}
-    for packet in ctx.packets:
+    for packet in ctx.app_packets:
         message = packet.app
         if (
             not isinstance(message, HttpMessage) or message.is_response or not message.user_agent

@@ -165,7 +165,7 @@ def detect_smb_ransomware(ctx: DetectionContext) -> list[ThreatFinding]:
     """
     logger.info("Paylaşımda fidye yazılımı kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []
-    for client, events in _collect_events(ctx.packets).items():
+    for client, events in _collect_events(ctx.app_packets).items():
         by_extension: dict[str, list[_FileEvent]] = defaultdict(list)
         for event in events:
             if event.extension:

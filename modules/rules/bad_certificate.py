@@ -54,7 +54,7 @@ def _date_problems(certificate: CertificateInfo, seen_at: float) -> list[str]:
 
 def _collect_hits(ctx: DetectionContext) -> list[_Hit]:
     hits: list[_Hit] = []
-    for packet in ctx.packets:
+    for packet in ctx.app_packets:
         app = packet.app
         if not isinstance(app, TlsHandshake) or app.certificate is None:
             continue

@@ -68,7 +68,7 @@ def _collect_tunnel_queries(ctx: DetectionContext) -> dict[tuple[str, str], tupl
     buckets: dict[tuple[str, str], tuple[list[PacketInfo], list[PacketInfo]]] = defaultdict(
         lambda: ([], [])
     )
-    for pkt in ctx.packets:
+    for pkt in ctx.dns_packets:
         client = dns_client(pkt)
         if (
             pkt.application_protocol == "DNS"

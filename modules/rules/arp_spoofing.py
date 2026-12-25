@@ -45,7 +45,7 @@ def _collect_takeovers(ctx: DetectionContext) -> tuple[list[_Takeover], dict[str
     claims = sorted(
         (
             (packet.epoch_time, packet.app.sender_ip, packet.app.sender_mac, packet.app.is_gratuitous)
-            for packet in ctx.packets
+            for packet in ctx.app_packets
             if isinstance(packet.app, ArpMessage) and packet.epoch_time > 0
         ),
         key=lambda claim: claim[0],
@@ -77,7 +77,7 @@ class _Forgery:
 def _collect_messages(ctx: DetectionContext) -> list[tuple[float, ArpMessage]]:
     return sorted(
         (
-            (packet.epoch_time, packet.app) for packet in ctx.packets
+            (packet.epoch_time, packet.app) for packet in ctx.app_packets
             if isinstance(packet.app, ArpMessage) and packet.epoch_time > 0
             and packet.app.sender_mac not in _EMPTY_MACS
         ),

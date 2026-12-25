@@ -70,7 +70,7 @@ def _tool_domain(name: str, domains: frozenset[str]) -> str | None:
 def _collect_names(ctx: DetectionContext, domains: frozenset[str], machines: dict[str, _Activity]) -> None:
     """Program sunucusunun adını soran ya da o adla TLS bağlantısı açan makineler."""
     # Kurumun DNS sunucusu istemcinin sorusunu kendi adına yineler; asıl soran istemcidir.
-    resolvers = {packet.src_ip for packet in ctx.packets if packet.dns_is_response}
+    resolvers = ctx.resolvers
     for raw_name, packets in ctx.query_domains.items():
         name = raw_name.rstrip(".")
         if _tool_domain(name, domains) is None:
@@ -80,7 +80,7 @@ def _collect_names(ctx: DetectionContext, domains: frozenset[str], machines: dic
             if client is not None and client not in resolvers and packet.epoch_time > 0:
                 machines[client].add(name, packet.epoch_time)
 
-    for packet in ctx.packets:
+    for packet in ctx.app_packets:
         app = packet.app
         if not isinstance(app, TlsHandshake) or app.client_hello is None or not app.client_hello.sni:
             continue

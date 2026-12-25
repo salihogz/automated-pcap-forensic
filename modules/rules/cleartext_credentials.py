@@ -153,7 +153,7 @@ def detect_cleartext_credentials(ctx: DetectionContext) -> list[ThreatFinding]:
     logger.info("Şifresiz giriş bilgisi kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []
 
-    found = _collect_sent(ctx.packets)
+    found = _collect_sent(ctx.app_packets)
     servers_by_client: dict[str, set[str]] = defaultdict(set)
     for item in found:
         servers_by_client[item.client].add(item.server)

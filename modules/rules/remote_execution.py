@@ -132,7 +132,7 @@ def detect_remote_execution(ctx: DetectionContext) -> list[ThreatFinding]:
     """
     logger.info("Uzaktan komut çalıştırma kuralı çalıştırılıyor...")
     clients: dict[str, dict[str, list[_Signal]]] = defaultdict(dict)
-    for (client, server), signals in _collect_signals(ctx.packets).items():
+    for (client, server), signals in _collect_signals(ctx.app_packets).items():
         if matched := _match(signals):
             clients[client][server] = matched
 

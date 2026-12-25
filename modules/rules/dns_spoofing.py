@@ -96,7 +96,7 @@ def _scan_transactions(
     conflicts: dict[_Pair, list[_Conflict]] = defaultdict(list)
     unmatched: dict[_Pair, list[PacketInfo]] = defaultdict(list)
 
-    for packet in sorted(filter(_is_usable, ctx.packets), key=lambda packet: packet.epoch_time):
+    for packet in sorted(filter(_is_usable, ctx.dns_packets), key=lambda packet: packet.epoch_time):
         name = packet.dns_query_name.lower().rstrip(".")
         now = packet.epoch_time
         if not packet.dns_is_response:

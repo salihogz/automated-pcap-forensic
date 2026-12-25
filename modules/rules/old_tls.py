@@ -31,7 +31,7 @@ def _collect_hits(ctx: DetectionContext) -> list[_Hit]:
     hits: list[_Hit] = []
     offers: dict[ConnectionKey, str] = {}
     minimum = config.OLD_TLS_MIN_ACCEPTED_VERSION
-    for packet in ctx.packets:
+    for packet in ctx.app_packets:
         app = packet.app
         if not isinstance(app, TlsHandshake):
             continue

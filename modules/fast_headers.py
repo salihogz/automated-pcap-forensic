@@ -129,8 +129,6 @@ _IP_TYPES = {4: b"\x08\x00", 6: b"\x86\xdd"}
 
 def as_ethernet(raw: bytes, linktype: int) -> bytes | None:
     """IP taşıyan kaydı Ethernet çerçevesi biçimine getirir; biçim tanınmıyorsa None."""
-    if linktype == 1:
-        return raw
     if linktype in _COOKED_LAYOUTS:
         at, header = _COOKED_LAYOUTS[linktype]
         ether_type = raw[at : at + 2]
@@ -219,8 +217,8 @@ class HeaderReader:
             return None
         dns: DnsFields | None = None
         application = application_from_ports(src_port, dst_port, name)
-        is_mdns = protocol == _UDP_NUMBER and _MDNS_PORT in (src_port, dst_port)
-        if _DNS_PORT in (src_port, dst_port) or is_mdns:
+        is_mdns = protocol == _UDP_NUMBER and (src_port == _MDNS_PORT or dst_port == _MDNS_PORT)
+        if src_port == _DNS_PORT or dst_port == _DNS_PORT or is_mdns:
             dns_port = _MDNS_PORT if is_mdns else _DNS_PORT
             other = dst_port if src_port == dns_port else src_port
             if other in dissected and other != dns_port:
@@ -240,18 +238,20 @@ class HeaderReader:
                 if dns is None:
                     return None
                 application = "DNS"
-        elif protocol == _UDP_NUMBER:
-            for port in (src_port, dst_port):
-                # İki portun etiketi farklıysa sonucu Scapy'nin seçtiği katman belirler.
-                if port in dissected and (port not in harmless or harmless[port] != application):
+        elif src_port in dissected or dst_port in dissected:
+            if protocol == _UDP_NUMBER:
+                for port in (src_port, dst_port):
+                    # İki portun etiketi farklıysa sonucu Scapy'nin seçtiği katman belirler.
+                    if port in dissected and (port not in harmless or harmless[port] != application):
+                        return None
+            elif src_port in dissected:
+                if src_port not in harmless or dst_port in dissected:
                     return None
-        elif src_port in dissected:
-            if src_port not in harmless or dst_port in dissected:
+            elif dst_port not in harmless:
                 return None
-        elif dst_port in dissected and dst_port not in harmless:
-            return None
 
-        return HeaderFields(
+        # Her pakette çalışır; `HeaderFields(...)` çağrısı iki katı sürer (bkz. models.build_packet).
+        return tuple.__new__(HeaderFields, (
             _address(source),
             _address(destination),
             is_ipv6,
@@ -265,7 +265,7 @@ class HeaderReader:
             transport + (header_length if protocol == _TCP_NUMBER else _UDP_HEADER),
             transport + available,
             transport,
-        )
+        ))
 
     def read_fragment(self, frame: bytes) -> Fragment | None:
         """Seçeneksiz IPv4 başlıklı TCP/UDP/ICMP parçasını okur; başka her şeyde None (Scapy çözmeli)."""
