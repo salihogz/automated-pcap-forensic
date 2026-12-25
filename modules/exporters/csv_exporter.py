@@ -35,6 +35,7 @@ from modules.exporters.base import Exporter, ExportError, ExportPayload
 from modules.exporters.json_exporter import _json_default
 from modules.intel_consensus import summarize_threat_intel
 from modules.models import AnalysisDetails, GeneralStatistics, ThreatFinding
+from modules.output_paths import display_name
 
 logger = logging.getLogger(__name__)
 
@@ -194,7 +195,7 @@ class CSVExporter(Exporter):
                 # Dosya adındaki kısa özet yeniden adlandırınca kaybolur; delilin
                 # tam özeti tablonun içinde de bulunmalı.
                 [
-                    ("source", "file_name", payload.source_file.name),
+                    ("source", "file_name", display_name(payload.source_file)),
                     ("source", "sha256", payload.sha256 or ""),
                     *self._detail_rows(payload.details),
                     *self._statistics_rows(payload.statistics),

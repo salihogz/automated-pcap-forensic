@@ -159,12 +159,25 @@ def detect_port_scan(ctx: DetectionContext) -> list[ThreatFinding]:
     pair_buckets: dict[tuple[str, str], list[PacketInfo]] = defaultdict(list)
 
     refused_pairs = _refused_sequential_pairs(ctx.packets)
+    # Yansıtma saldırısında 8.8.8.8 gibi sunucular kurbanın sahte isteklerdeki rastgele portlarına
+    # yanıt verir. Yalnız AMPLIFICATION bulgusuna giren çiftin BÜYÜK paketleri sayılmaz: saldırıya
+    # karışıp kaynak portunu 53 yapan bir tarayıcının küçük yoklamaları görünür kalır.
+    reflected = {
+        (server, reflection.victim, reflection.service_port)
+        for reflection in ctx.reflections for server in reflection.servers
+    }
 
     for pkt in ctx.packets:
         if (
             is_valid_transport_packet(pkt)
             and not (_is_probable_response_packet(pkt) and (pkt.src_ip, pkt.dst_ip) not in refused_pairs)
             and not _is_traceroute_probe(pkt)
+            and not (
+                reflected and pkt.transport_protocol == "UDP"
+                and pkt.length >= config.AMPLIFICATION_SAME_PORT_MIN_BYTES
+                and (pkt.src_ip, pkt.dst_ip, pkt.src_port) in reflected
+                and (pkt.src_ip, pkt.dst_ip) not in refused_pairs
+            )
             and initiators[connection_key(pkt)] == (pkt.src_ip, pkt.src_port or 0)
         ):
             pair_buckets[(pkt.src_ip, pkt.dst_ip)].append(pkt)  # type: ignore[arg-type]

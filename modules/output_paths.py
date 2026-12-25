@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Final
 
 import config
+from modules.app_layer.http import escape_text
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,25 @@ def resolve_output_dir(source_file: Path) -> Path:
 _DIGEST_PREFIX_LENGTH: Final[int] = 8
 
 
+# Linux dosya adını 255 baytla sınırlar; kalanı özet, biçim adı ve uzantı içindir.
+_MAX_STEM_BYTES: Final[int] = 180
+
+
+def _safe_stem(stem: str) -> str:
+    """Çıktı adında kullanılabilen kök: görünmeyen ve kodlanamayan karakter `_` olur, uzun ad kesilir.
+
+    UTF-8 olmayan ya da 240 karakterlik bir adda analiz sonuna kadar çalışıyor, rapor ise
+    yazılırken başarısız oluyordu. Özet eki kısalan adları ayırt etmeye yeter.
+    """
+    printable = "".join(char if char.isprintable() else "_" for char in stem)
+    return printable.encode("utf-8")[:_MAX_STEM_BYTES].decode("utf-8", "ignore")
+
+
+def display_name(source_file: Path) -> str:
+    """Kaydın raporda gösterilecek adı; uçbirim kodu ve UTF-8 olmayan bayt kaçışlı yazılır."""
+    return escape_text(source_file.name)
+
+
 def resolve_output_stem(source_file: Path, sha256: str | None) -> str:
     """Bir capture'ın bütün çıktılarının paylaştığı ad kökü: `<ad>_<özet>`.
 
@@ -62,4 +82,4 @@ def resolve_output_stem(source_file: Path, sha256: str | None) -> str:
     """
     # Özet hesaplanamadıysa dosyanın yolu ayırt edici olarak yeterlidir.
     digest = sha256 or hashlib.sha256(str(source_file.resolve()).encode("utf-8", "surrogateescape")).hexdigest()
-    return f"{source_file.stem}_{digest[:_DIGEST_PREFIX_LENGTH]}"
+    return f"{_safe_stem(source_file.stem)}_{digest[:_DIGEST_PREFIX_LENGTH]}"

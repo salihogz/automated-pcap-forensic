@@ -117,6 +117,8 @@ UDP_ONE_WAY_PACKET_LIMIT: int = 5000
 # ulaşmaz. Hedef başına toplam sayım en az bu kadar farklı kaynak görürse yapılır; daha az
 # kaynakla çok porta giden SYN zaten port taramasıdır.
 SPOOFED_FLOOD_MIN_SOURCES: int = 50
+# nmap yanıtsız bir portu en çok 10 kez yeniden dener; porta bundan çok SYN düşüyorsa tarama değildir.
+SYN_SCAN_MAX_PROBES_PER_PORT: int = 10
 
 # traceroute her sondada UDP hedef portunu bir artırır; bu aralık port taraması sayılmaz.
 TRACEROUTE_UDP_FIRST_PORT: int = 33434
@@ -594,9 +596,9 @@ DGA_MIN_LABEL_LENGTH: int = 12
 # (gerekçe: rules/dns_names.looks_generated).
 DGA_MIN_DIGIT_SWITCHES: int = 3  # harf<->rakam geçişi: "x3k9q" -> 4
 DGA_MIXED_ENTROPY_THRESHOLD: float = 3.0  # rakam karışık etiketler için
-DGA_MAX_VOWEL_RATIO: float = 0.20
-DGA_MIN_CONSONANT_RUN: int = 6
-DGA_MIN_RARE_PAIRS: int = 3  # "xk", "qz" gibi
+# On dilin sözcüklerinde (ikişer ikişer birleştirilmiş 200.000 ad) seyrek çift oranı en çok
+# %0,55 olasılıkla buna ulaşır; 16 rastgele harfte %92.
+DGA_MIN_RARE_PAIR_RATIO: float = 0.3
 # Bu kadar farklı ad görülmeden bulgu MEDIUM'da kalır.
 DGA_HIGH_SEVERITY_DOMAIN_COUNT: int = 3
 
@@ -846,6 +848,7 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "TRACEROUTE_UDP_LAST_PORT": "Port taraması: traceroute aralığının sonu (UDP)",
     "UDP_ONE_WAY_PORTS": "UDP flood: yanıtsız olması olağan portlar",
     "UDP_ONE_WAY_PACKET_LIMIT": "UDP flood: tek yönlü akışta LOW sınırı (paket)",
+    "SYN_SCAN_MAX_PROBES_PER_PORT": "SYN flood: taramada port başına en çok deneme",
     "SPOOFED_FLOOD_MIN_SOURCES": "Sahte kaynaklı sel: en az kaynak sayısı",
     "ICMP_FLOOD_TIME_WINDOW_SECONDS": "ICMP flood: zaman penceresi (sn)",
     "FLOW_TCP_IDLE_SECONDS": "Akış: TCP sessizlik süresi (sn)",
@@ -917,9 +920,7 @@ _REPORTED_SETTINGS: dict[str, str] = {
     "DGA_ENTROPY_THRESHOLD": "DGA: entropi",
     "DGA_MIXED_ENTROPY_THRESHOLD": "DGA: entropi (rakam karışık etiket)",
     "DGA_MIN_DIGIT_SWITCHES": "DGA: harf-rakam geçişi",
-    "DGA_MAX_VOWEL_RATIO": "DGA: en yüksek ünlü oranı",
-    "DGA_MIN_CONSONANT_RUN": "DGA: art arda ünsüz sayısı",
-    "DGA_MIN_RARE_PAIRS": "DGA: nadir harf çifti sayısı",
+    "DGA_MIN_RARE_PAIR_RATIO": "DGA: seyrek harf çifti oranı",
     "DGA_HIGH_SEVERITY_DOMAIN_COUNT": "DGA: HIGH önem için farklı ad sayısı",
     "EXFILTRATION_THRESHOLD": "Veri sızdırma: aktarılan bayt",
     "EXFILTRATION_TIME_WINDOW_SECONDS": "Veri sızdırma: zaman penceresi (sn)",

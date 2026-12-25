@@ -30,6 +30,7 @@ from typing import Any, ClassVar, Final
 from modules.exporters.base import Exporter, ExportError, ExportPayload
 from modules.intel_consensus import summarize_threat_intel
 from modules.models import IntelCoverage
+from modules.output_paths import display_name
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +143,7 @@ class JSONExporter(Exporter):
                 "version": payload.tool_version,
             },
             "analysis": {
-                "source_file": payload.source_file.name,
+                "source_file": display_name(payload.source_file),
                 # Chain of custody: kaynak delilin bütünlük özeti. Hesaplanamadıysa
                 # null -- alan hiç yazılmamaktansa açıkça "yok" demek daha dürüst.
                 "sha256": payload.sha256,

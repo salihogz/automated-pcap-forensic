@@ -21,6 +21,7 @@ QUERY: Final[str] = "sorgu"
 BODY: Final[str] = "gövde"
 USER_AGENT: Final[str] = "istemci kimliği"
 HEADER: Final[str] = "başlık"
+_MASKED: Final[str] = "gizlenen alan"
 
 # İkiden çok kodlama katmanı meşru trafikte de saldırıda da nadirdir; sınır olmazsa
 # iç içe kodlanmış bir metin çözücüyü boşuna döndürür.
@@ -170,6 +171,14 @@ def make_hit(
     excerpt = escape_text(text[start:start + _EXCERPT_LENGTH])[:_EXCERPT_LENGTH]
     path = (request.message.target or "").partition("?")[0][:_MAX_SAMPLE_PATH]
     return WebHit(request, technique, f"{request.message.method} {path} [{value.location}] {excerpt}", weak)
+
+
+def make_masked_hit(request: WebRequest, attack: str) -> WebHit | None:
+    """Rapora yazılmayan bir değerde (parola alanı) görülen saldırı; değer gösterilmez."""
+    if attack not in request.message.masked_attacks:
+        return None
+    path = (request.message.target or "").partition("?")[0][:_MAX_SAMPLE_PATH]
+    return WebHit(request, "Parola alanında (değer gizlendi)", f"{request.message.method} {path} [{_MASKED}] ***")
 
 
 def group_hits(

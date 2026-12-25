@@ -20,6 +20,7 @@ from modules.rules.connections import (
 from modules.rules.dns_names import collect_unique_query_domains
 from modules.rules.flows import Flow, build_flows
 from modules.rules.http_common import HttpExchange, pair_exchanges
+from modules.rules.reflection import Reflection, find_reflections
 from modules.rules.web_requests import WebRequest, collect_web_requests
 
 
@@ -67,6 +68,11 @@ class DetectionContext:
     def web_requests(self) -> list[WebRequest]:
         """HTTP istekleri, eşlenen yanıt kodları ve çözülmüş alan değerleriyle, zaman sırasında."""
         return collect_web_requests(self.http_exchanges)
+
+    @cached_property
+    def reflections(self) -> list[Reflection]:
+        """Yansıtma saldırısının kurbana yanıt yağdırdığı pencereler."""
+        return find_reflections(self.packets)
 
     @cached_property
     def failed_syns(self) -> list[PacketInfo]:

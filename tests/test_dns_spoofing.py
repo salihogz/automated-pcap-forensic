@@ -205,3 +205,19 @@ def test_ipv6():
     [finding] = _findings(_query(**ends), _reply(0.1, "fe80::66", **ends), _reply(0.2, "2606:4700::1", **ends))
 
     assert finding.destination == ends["client"]
+
+
+# --- Sahte yanıta gerçek adresi de ekleyen saldırgan: ikinci denetim H16 ---
+
+
+def test_fake_answer_that_also_lists_the_real_address():
+    for first, second in (((FAKE, REAL), (REAL,)), ((REAL,), (REAL, FAKE))):
+        [finding] = _findings(_query(), _reply(0.01, *first), _reply(0.02, *second))
+        assert finding.severity is ThreatSeverity.MEDIUM and finding.evidence["inside_answer_count"] == 1
+
+
+def test_overlapping_answers_of_one_kind_are_silent():
+    """CDN'in ve iç çözücünün örtüşen yanıtları; engelleyen adres de yönlendirme değildir."""
+    for first, second in (((REAL, "8.8.4.4"), (REAL,)), (("10.0.0.1", "10.0.0.2"), ("10.0.0.2",)),
+                          ((REAL, "0.0.0.0"), (REAL,))):
+        assert _findings(_query(), _reply(0.01, *first), _reply(0.02, *second)) == []

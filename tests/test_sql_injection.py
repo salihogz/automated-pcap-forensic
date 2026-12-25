@@ -137,10 +137,14 @@ def test_evidence_is_complete():
 
     assert (finding.source, finding.destination, finding.timestamp) == (ATTACKER, SERVER, T0)
     assert finding.evidence == {
-        "request_count": 2, "success_status_count": 1, "response_statuses": ["200 (1 kez)", "500 (1 kez)"],
-        "attack_techniques": ["Mantıksal koşul", "Sütun sayma"], "web_hosts": ["a.test"],
-        "sampled_requests": ["GET /i [sorgu] 1' or 1=1", "GET /i [sorgu] 1' order by 3"],
-        "first_seen_epoch": T0, "last_seen_epoch": T0 + 2, "masked_suspicious_count": 1,
+        # Parola alanındaki deneme de sayılır ama değeri yazılmaz (ikinci denetim H17).
+        "request_count": 3, "success_status_count": 1, "response_statuses": ["200 (1 kez)", "500 (1 kez)"],
+        "attack_techniques": ["Mantıksal koşul", "Parola alanında (değer gizlendi)", "Sütun sayma"],
+        "web_hosts": ["a.test"],
+        "sampled_requests": [
+            "GET /i [sorgu] 1' or 1=1", "GET /i [sorgu] 1' order by 3", "POST /form [gizlenen alan] ***",
+        ],
+        "first_seen_epoch": T0, "last_seen_epoch": T0 + 6, "masked_suspicious_count": 1,
     }
     assert "kanıtlamaz" in finding.description
 

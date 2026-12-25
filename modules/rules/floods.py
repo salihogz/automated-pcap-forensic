@@ -4,6 +4,7 @@ import ipaddress
 import logging
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 
 import config
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
@@ -23,23 +24,25 @@ _MAX_EXTRA_FRAGMENTS = 44
 
 
 def _with_port_spread(
-    buckets: dict[tuple[str, int], list[PacketInfo]], threshold: int
-) -> list[tuple[tuple[str, int | None], list[PacketInfo]]]:
-    """Eşiği aşan (hedef, port) kovaları ile portu değişen selin hedef başına toplamı.
+    buckets: dict[tuple[str, int], list[PacketInfo]], threshold: int, reported: set[str]
+) -> Iterator[tuple[tuple[str, int | None], list[PacketInfo]]]:
+    """Eşiği aşan (hedef, port) kovaları, ardından portu değişen selin hedef başına toplamı.
 
     `hping3 --rand-source -p ++1` her pakette portu artırır ve hiçbir port tek
-    başına eşiğe ulaşmaz. Tek bir portu zaten sel altındaki hedef yinelenmez.
+    başına eşiğe ulaşmaz. `reported`, çağıranın o ana dek bulgu ürettiği hedeflerdir;
+    onlar yinelenmez. Portun kayıt boyunca topladığı sayıya bakmak yetmiyordu: beş porta
+    bölünmüş uzun bir selde her port toplamda eşiği aşıyor ama hiçbir pencerede aşmıyordu.
     """
-    result: list[tuple[tuple[str, int | None], list[PacketInfo]]] = [
-        (key, pkts) for key, pkts in buckets.items() if len(pkts) >= threshold
-    ]
-    covered = {dst_ip for (dst_ip, _port), _pkts in result}
+    for key, pkts in buckets.items():
+        if len(pkts) >= threshold:
+            yield key, pkts
     spread: dict[str, list[PacketInfo]] = defaultdict(list)
     for (dst_ip, _port), pkts in buckets.items():
-        if dst_ip not in covered:
+        if dst_ip not in reported:
             spread[dst_ip] += pkts
-    result += [((dst_ip, None), pkts) for dst_ip, pkts in spread.items() if len(pkts) >= threshold]
-    return result
+    for dst_ip, pkts in spread.items():
+        if len(pkts) >= threshold:
+            yield (dst_ip, None), pkts
 
 
 def _count_unanswered_attempts(packets: list[PacketInfo]) -> Counter[str | None]:
@@ -97,6 +100,7 @@ def detect_syn_flood(ctx: DetectionContext) -> list[ThreatFinding]:
     time_window = config.SYN_FLOOD_TIME_WINDOW_SECONDS
     threshold = config.SYN_FLOOD_PACKET_THRESHOLD
 
+    reported: set[str] = set()
     # (dst_ip, dst_port) -> saf SYN paketleri
     target_buckets: dict[tuple[str, int], list[PacketInfo]] = defaultdict(list)
 
@@ -110,14 +114,20 @@ def detect_syn_flood(ctx: DetectionContext) -> list[ThreatFinding]:
         ):
             target_buckets[(pkt.dst_ip, pkt.dst_port)].append(pkt)
 
-    for (dst_ip, dst_port), syn_pkts in _with_port_spread(target_buckets, threshold):
+    for (dst_ip, dst_port), syn_pkts in _with_port_spread(target_buckets, threshold, reported):
         sorted_pkts = sorted(syn_pkts, key=lambda p: p.epoch_time)
 
         for left, right in slide_count_windows(sorted_pkts, time_window, threshold):
             window_pkts = sorted_pkts[left:right]
             count = len(window_pkts)
             sources = {p.src_ip for p in window_pkts if p.src_ip}
-            if dst_port is None and len(sources) < config.SPOOFED_FLOOD_MIN_SOURCES:
+            ports = {p.dst_port for p in window_pkts}
+            # Az kaynaklı ve porta birkaç SYN düşen yayılım port taramasıdır, onu tarama kuralları
+            # bildirir. Birkaç porta yığılan sel ise tek kaynaktan da gelse seldir.
+            if (
+                dst_port is None and len(sources) < config.SPOOFED_FLOOD_MIN_SOURCES
+                and count <= len(ports) * config.SYN_SCAN_MAX_PROBES_PER_PORT
+            ):
                 continue
             first_seen = window_pkts[0].epoch_time
             last_seen = window_pkts[-1].epoch_time
@@ -128,6 +138,7 @@ def detect_syn_flood(ctx: DetectionContext) -> list[ThreatFinding]:
             # yazmak, uydurma bir tekil kaynak göstermekten dürüsttür.
             source = next(iter(sources)) if len(sources) == 1 else "VARIOUS"
 
+            reported.add(dst_ip)
             findings.append(
                 ThreatFinding(
                     rule_id="SEC-SYN-FLOOD-001",
@@ -141,8 +152,7 @@ def detect_syn_flood(ctx: DetectionContext) -> list[ThreatFinding]:
                     evidence={
                         "packet_count": count,
                         "distinct_source_count": len(sources),
-                        **({"target_port": dst_port} if dst_port else {"distinct_port_count": len(
-                            {p.dst_port for p in window_pkts})}),
+                        **({"target_port": dst_port} if dst_port else {"distinct_port_count": len(ports)}),
                         "time_window_seconds": time_window,
                         "first_seen_epoch": first_seen,
                         "last_seen_epoch": last_seen,

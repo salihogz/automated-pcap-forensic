@@ -5,6 +5,7 @@ from collections import defaultdict
 
 import config
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
+from modules.rules.connections import is_external_host
 from modules.rules.context import DetectionContext
 from modules.rules.dns_names import (
     carries_encoded_data,
@@ -14,6 +15,7 @@ from modules.rules.dns_names import (
     first_valid_time,
     has_public_suffix_shape,
     is_digest_lookup,
+    is_fake_reverse_name,
     is_infrastructure_name,
     is_registrable_name,
     looks_generated,
@@ -41,6 +43,19 @@ def _tunnel_base_domain(name: str) -> str:
     if is_registrable_name(name) and not has_public_suffix_shape(name):
         return _NO_DOMAIN
     return compute_base_domain(name)
+
+
+def _is_exempt(packet: PacketInfo) -> bool:
+    """Altyapı adı mı? Dış sunucuya sorulan `.local` adı değildir.
+
+    `.local` yerel ağda çözülür; `<veri>.local` adlarını kendi sunucusuna gönderen
+    bir tünel bu muafiyetin arkasına saklanıyordu.
+    """
+    if not is_infrastructure_name(packet.dns_query_name or ""):
+        return False
+    server = packet.src_ip if packet.dns_is_response else packet.dst_ip
+    is_local_name = (packet.dns_query_name or "").lower().rstrip(".").endswith(".local")
+    return not (is_local_name and server and is_external_host(server))
 
 
 def _subdomain(packet: PacketInfo, base_domain: str) -> str:
@@ -82,7 +97,7 @@ def detect_dns_tunneling(ctx: DetectionContext) -> list[ThreatFinding]:
             and pkt.dns_query_name
             and client
             and pkt.epoch_time > 0
-            and not is_infrastructure_name(pkt.dns_query_name)
+            and not _is_exempt(pkt)
         ):
             base_domain = _tunnel_base_domain(pkt.dns_query_name.lower().rstrip("."))
             if base_domain in config.DNS_TUNNEL_PROVIDER_DOMAINS:
@@ -101,7 +116,7 @@ def detect_dns_tunneling(ctx: DetectionContext) -> list[ThreatFinding]:
             p for p in dns_pkts
             if p.dns_query_type in suspicious_qtypes or (
                 len(sub := _subdomain(p, base_domain)) >= config.DNS_TUNNEL_MIN_SUBDOMAIN_LENGTH
-                and carries_encoded_data(sub)
+                and (carries_encoded_data(sub) or is_fake_reverse_name(p.dns_query_name or ""))
             )
         ]
         windows = [

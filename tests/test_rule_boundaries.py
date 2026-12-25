@@ -305,38 +305,14 @@ def test_worst_finding_of_an_ip_decides_its_priority():
     assert analysis._prioritize_ips({"9.9.9.9": 900, "8.8.8.8": 1}, [high, low, other]) == ["8.8.8.8", "9.9.9.9"]
 
 
-# --- Rastgele alan adı (DGA) ölçütleri: her biri tek başına ---
+# --- Rastgele alan adı (DGA) ölçütü ---
 
 
-@pytest.fixture
-def only_criterion(monkeypatch):
-    """Üç yapısal ölçütten yalnız istenenini açık bırakır."""
-    def apply(**kept):
-        off = {"DGA_MAX_VOWEL_RATIO": 0.0, "DGA_MIN_CONSONANT_RUN": 99, "DGA_MIN_RARE_PAIRS": 99}
-        for name, value in (off | kept).items():
-            monkeypatch.setattr(config, name, value)
-    return apply
-
-
-def test_dga_low_vowel_ratio_alone_is_enough(only_criterion):
-    only_criterion(DGA_MAX_VOWEL_RATIO=0.20)
-
-    assert dns_names.looks_generated("bcdafghklmnpre")  # 2/14 ünlü
-    assert not dns_names.looks_generated("abecidofughalenimor")  # 9/19 ünlü
-
-
-def test_dga_consonant_run_alone_is_enough(only_criterion):
-    only_criterion(DGA_MIN_CONSONANT_RUN=6)
-
-    assert dns_names.looks_generated("aebcdfghioutamen")  # "bcdfgh": 6
-    assert not dns_names.looks_generated("aebcdfgioutamenh")  # "bcdfg": 5
-
-
-def test_dga_rare_pairs_alone_are_enough(only_criterion):
-    only_criterion(DGA_MIN_RARE_PAIRS=3)
-
-    assert dns_names.looks_generated("axkeqzivjoumentar")  # xk, qz, vj
-    assert not dns_names.looks_generated("axkeqzivoumentard")  # xk, qz
+def test_dga_rare_pair_ratio_is_exact():
+    """Ünlü oranı ve ünsüz dizisi ölçütlerinin yerini aldı; onlar Almanca adları üretilmiş sayıyordu."""
+    assert config.DGA_MIN_RARE_PAIR_RATIO == 0.3
+    assert dns_names.looks_generated("abecidogulxkqz")  # 13 çiftin 4'ü seyrek: 0,308
+    assert not dns_names.looks_generated("abecidogulsxkqz")  # 14 çiftin 4'ü seyrek: 0,286
 
 
 # --- IPv6 sızdırma yönü ---

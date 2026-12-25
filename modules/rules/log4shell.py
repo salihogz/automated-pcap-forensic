@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from typing import Final
 
 import config
-from modules.app_layer.http import escape_text
+from modules.app_layer.http import JNDI_ATTACK, escape_text
 from modules.models import ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.web_requests import (
@@ -20,6 +20,7 @@ from modules.rules.web_requests import (
     group_hits,
     hit_evidence,
     make_hit,
+    make_masked_hit,
 )
 
 logger = logging.getLogger(__name__)
@@ -88,7 +89,7 @@ def _locate(request: WebRequest) -> tuple[RequestValue, int, bool] | None:
 
 def _inspect(request: WebRequest) -> WebHit | None:
     if (located := _locate(request)) is None:
-        return None
+        return make_masked_hit(request, JNDI_ATTACK)
     # Örnek açılmış metinden alınır: analistin aradığı adres orada okunur.
     value, position, hidden = located
     return make_hit(request, value, position, "Gizlenmiş JNDI ifadesi" if hidden else "Düz JNDI ifadesi")

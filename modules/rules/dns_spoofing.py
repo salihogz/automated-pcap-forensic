@@ -71,8 +71,12 @@ def _find_conflict(transaction: _Transaction, reply: PacketInfo) -> _Conflict | 
     content = _answer_content(reply)
     if content is None or content in transaction.answers:
         return None
-    # İki boş küme zaten yukarıda elenir; boş ile dolu küme de kesişmez.
-    earlier = next((packet for known, packet in transaction.answers.items() if not known & content), None)
+    # Örtüşen yanıtlar CDN'de olağandır. Saldırgan sahte yanıta gerçek adresi de ekleyerek bunun
+    # arkasına saklanabilir; o zaman yanıtlardan yalnız birinde iç ağ adresi vardır.
+    earlier = next((
+        packet for known, packet in transaction.answers.items()
+        if not known & content or _points_inside(_Conflict(packet, reply))
+    ), None)
     transaction.answers[content] = reply
     # CDN her soruda başka adres verebilir: iki kez soran iki farklı yanıt alabilir.
     if earlier is None or transaction.is_reported or len(transaction.answers) <= transaction.query_count:
@@ -125,7 +129,7 @@ def _scan_transactions(
 
 
 def _points_inside(conflict: _Conflict) -> bool:
-    """Yanıtlardan biri genel, öteki iç ağ adresi mi veriyor?
+    """Yanıtlardan yalnız biri iç ağ adresi mi veriyor?
 
     0.0.0.0 ve 127.0.0.1 iç ağ sayılmaz: engelleyen sağlayıcı ya da filtre bu adresi verir,
     kurbanı başka bir makineye götürmez.
@@ -134,7 +138,7 @@ def _points_inside(conflict: _Conflict) -> bool:
         [ip for ip, _name in packet.dns_answers if ip not in _BLOCKED_ADDRESSES and not ip.startswith("127.")]
         for packet in (conflict.first, conflict.second)
     ]
-    inside = [not any(map(is_external_host, ips)) for ips in answers if ips]
+    inside = [not all(map(is_external_host, ips)) for ips in answers if ips]
     return len(inside) == 2 and inside[0] != inside[1]
 
 

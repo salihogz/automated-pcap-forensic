@@ -34,6 +34,7 @@ import matplotlib
 from modules.charts import ChartBuilder, build_chart_sections
 from modules.exporters.base import Exporter, ExportError, ExportPayload
 from modules.intel_consensus import CONSENSUS_SEVERITY_ORDER, summarize_threat_intel
+from modules.output_paths import display_name
 from modules.presentation import (
     describe_failed_rules,
     describe_intel_coverage,
@@ -205,7 +206,7 @@ class PDFExporter(Exporter):
             rightMargin=_PAGE_MARGIN * mm,
             topMargin=_PAGE_MARGIN * mm,
             bottomMargin=(_PAGE_MARGIN + 5) * mm,
-            title=f"PCAP Adli Analiz Raporu - {payload.source_file.name}",
+            title=f"PCAP Adli Analiz Raporu - {display_name(payload.source_file)}",
             author="Automated PCAP Forensic Analysis Tool",
             subject="Network forensic analysis report",
         )
@@ -291,7 +292,7 @@ class PDFExporter(Exporter):
     ) -> list[Any]:
         """Başlık + delil (chain of custody) bilgileri."""
         rows = [
-            ("Kaynak Dosya", payload.source_file.name),
+            ("Kaynak Dosya", display_name(payload.source_file)),
             # SHA-256 tek satıra sığmaz; Paragraph içinde sarılması için
             # aşağıda hücre paragrafa çevriliyor.
             ("SHA-256", payload.sha256 or "Hesaplanamadı"),

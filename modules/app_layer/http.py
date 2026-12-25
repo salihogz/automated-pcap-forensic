@@ -111,17 +111,62 @@ _MASK = "***"
 # Adı parola alanına benzemeyen gizli değerler: adres içindeki oturum anahtarı, tek kullanımlık
 # bağlantı, komut satırındaki parola ve ad/değer nitelikleri ayrı yazılmış XML.
 _SPACE = r"(?:\s|\+|%(?:25)*20)"
+# Tırnaklı değer kapanışa, tırnaksız değer boşluk ya da kabuk ayracına kadar sürer; adresin içinde
+# bunların hepsi kodlanmış olabilir. Değerin KENDİ kodlanmış karakteri (`%21`) bitiş sayılmaz.
+_QUOTE_1, _QUOTE_2 = r"(?:'|%(?:25)*27)", r"(?:\"|%(?:25)*22)"
+_QUOTE, _COLON = rf"(?:{_QUOTE_1}|{_QUOTE_2})", r"(?::|%(?:25)*3A)"
+_PIPE = rf"{_QUOTE}?{_SPACE}*(?:\||%(?:25)*7C)(?:[^;&|]{{0,32}}[^\w;&|]|%(?:25)*20)?"
+# Sözcük başı; kodlanmış boşluğun (`%20net`) son rakamı da sözcük karakteridir.
+_START = r"(?:\b|(?<=%[0-9a-fA-F]{2}))"
+_VALUE = (
+    rf"(?:{_QUOTE_1}((?:(?!{_QUOTE_1})[^\r\n&])+)|{_QUOTE_2}((?:(?!{_QUOTE_2})[^\r\n&])+)"
+    r"|((?:(?!%(?:25)*(?:2[0267]|3B|7C|0[AD]))[^\s'\"|;&+])+))"
+)
+
+
+def _shell(pattern: str) -> str:
+    """Komut deseni: boşluk her kodlamasıyla, `VALUE` gizlenecek değerle eşleşir."""
+    return _START + pattern.replace(" ", _SPACE).replace("VALUE", _VALUE)
+
+
 _SECRETS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     r"[;?&]\w{0,16}sess(?:ion)?_?id=([^&?\#;/\s]+)",
     r"/(?:[\w-]{0,24}(?:reset|recover|verify|activat|confirm|invit|magic|unsubscribe)[\w-]{0,24})"
     r"/((?=[A-Za-z_-]*\d)[\w.~-]{8,})",
-    r"\b(?:mysql\w*|mariadb|sshpass)\b[^|;&]{0,120}?" + _SPACE + r"-p([^\s'\"|;&%+]+)",
-    r"\b(?:curl|wget)\b[^|;&]{0,200}?" + _SPACE + r"(?:-u|--user)(?:" + _SPACE + r"|=)*"
-    r"[^\s:|;&%+]{1,64}:([^\s'\"|;&%+]+)",
+    # `mysql -p ad` parola SORAR, `ad` veritabanıdır; ötekilerde boşluktan sonrası paroladır.
+    _shell(r"(?:mysql\w*|mariadb)\b[^|;&]{0,120}? -pVALUE"),
+    _shell(r"(?:sshpass|useradd|usermod)\b[^|;&]{0,120}? -p *VALUE"),
+    _shell(r"redis-cli\b[^|;&]{0,120}? -a *VALUE"),
+    _shell(r"openssl\b[^|;&]{0,120}? -(?:k|pass(?:in|out)? +pass:) *VALUE"),
+    _shell(r"(?:smbclient|rpcclient|smbmap)\b[^|;&]{0,120}? -U *[^\s%|;&+]{1,64}(?:%25|%)VALUE"),
+    _shell(r"(?:curl|wget)\b[^|;&]{0,200}? (?:-u|--user)(?: |=)*" + _QUOTE + r"?[^\s:|;&%+]{1,64}" + _COLON + "VALUE"),
+    _shell(r"net1? +user +[^\s%|;&+/]{1,64} +(?!/)VALUE"),
+    _shell(r"echo +" + _QUOTE + r"?[^\s:%|;&+]{1,64}" + _COLON + "VALUE" + _PIPE + r"chpasswd\b"),
+    _shell(r"echo +VALUE" + _PIPE + r"passwd\b"),
+    _shell(r"identified +(?:with +\S{1,64}? +)?by +VALUE"),
+    # `Bearer` düz yazıda da geçen bir sözcüktür; anahtar ise en az bu kadar uzundur.
+    _shell(r"bearer +([\w.~/%=+-]{8,})"),
+    _shell(r"authorization['\"]?(?: |:|%(?:25)*3A)+(?:basic|token|digest) +([\w.~/%=+-]{4,})"),
     r"""name=["'][^"'<>]{0,64}?""" + _KEY + r"""[^"'<>]{0,64}["'][^<>]{0,64}?value=["']([^"'<>]+)""",
 ))
 _SECRET_HINTS = ("sess", "reset", "recover", "verify", "activat", "confirm", "invit", "magic", "unsubscribe",
-                 " -", "+-", "20-", "value=")
+                 " -", "+-", "20-", "value=", "bearer", "authorization", "identified", "echo", "net")
+# Adı oturum anahtarı söyleyen başlık ya da çerez: baştaki anahtar silinir, ardındaki saldırı izi kalır.
+_SECRET_HEADER = re.compile(r"key|token|auth|secret|sess|sid", re.IGNORECASE)
+_LEADING_SECRET = re.compile(r"\s*([\w.~+/=-]{6,})")
+
+SQL_ATTACK, JNDI_ATTACK = "SQL", "JNDI"
+# Yalnız gizlenecek değerde aranır. Parolada tırnak, `$` ve `;` olağandır; bunlar tek başına iz
+# sayılmaz, insanın parola seçmeyeceği bir sorgu ya da ifade yapısı aranır.
+_MASKED_ATTACKS = (
+    (SQL_ATTACK, re.compile(
+        r"""['"][\s)]*+(?:or|and|xor|\|\||&&)[\s('"]+[^=<>]{0,32}(?:[=<>]|\blike\b)|['"][\s);]*+--[\s+-]*+\Z"""
+        r"""|['")\d]\s*+union\s+(?:all\s+)?select\b|\b(?:sleep|benchmark|extractvalue|updatexml)\s*+\(\s*+[\w'"]"""
+        r"""|\bwaitfor\s+delay\b|['")]\s*+;\s*+(?:drop|insert|delete|update|exec(?:ute)?|declare)\s""", re.IGNORECASE)),
+    (JNDI_ATTACK, re.compile(r"\$\{\s*+jndi\s*+:|\$\{[^{}]{0,64}\$\{[^{}]{0,64}:", re.IGNORECASE)),
+)
+_SQL_COMMENT = re.compile(r"/\*!\d{0,6}|/\*[^*]{0,64}\*/|\*/")
+_JSON_UNICODE = re.compile(r"\\u([0-9a-f]{4})", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +187,8 @@ class HttpMessage:
     disposition_filename: str | None = None
     has_credentials: bool = False
     masked_value_suspicious: bool = False
+    # Gizlenen değerde görülen saldırı türleri; değerin kendisi hiçbir yerde saklanmaz.
+    masked_attacks: tuple[str, ...] = ()
     # Saldırı izi taşıyan diğer başlıklar (ad, değer): Cookie, Referer, X-Forwarded-For...
     suspect_headers: tuple[tuple[str, str], ...] = ()
     # Yanıt beklemeden aynı pakette gönderilen sonraki mesajlar (pipelining).
@@ -181,12 +228,21 @@ def _value_span(text: str, start: int, separator: str) -> tuple[int, int]:
     return _FORM_VALUE.match(text, start).span()
 
 
+def _name_attacks(value: str) -> set[str]:
+    """Gizlenecek değerin taşıdığı saldırı türleri."""
+    plain = unquote(unquote(value.replace("+", " ")))
+    plain = _JSON_UNICODE.sub(lambda match: chr(int(match.group(1), 16)), plain).replace('\\"', '"')
+    plain = _SQL_COMMENT.sub(" ", plain)
+    return {name for name, pattern in _MASKED_ATTACKS if pattern.search(plain)}
+
+
 class _Masker:
     """Gizli değerleri siler ve ne sildiğinin özetini tutar."""
 
-    __slots__ = ("found", "suspicious")
+    __slots__ = ("attacks", "found", "suspicious")
 
     def __init__(self) -> None:
+        self.attacks: set[str] = set()
         self.found = False
         self.suspicious = False
 
@@ -196,13 +252,17 @@ class _Masker:
         self.found = True
         if value[0] in "[{":
             value = value.replace('"', "")  # JSON dizisinin kendi tırnağı iz sayılmasın
-        self.suspicious = self.suspicious or _SUSPICIOUS.search(value) is not None
+        if _SUSPICIOUS.search(value) is not None:
+            self.suspicious = True
+            self.attacks |= _name_attacks(value)
         return _MASK
 
     def _hide_group(self, match: re.Match[str]) -> str:
-        start, end = (position - match.start() for position in match.span(1))
+        # Desenin birden çok seçeneği olabilir; değer, eşleşen tek gruptur.
+        group = match.lastindex or 1
+        start, end = (position - match.start() for position in match.span(group))
         whole = match.group()
-        return whole[:start] + self._hide(match.group(1)) + whole[end:]
+        return whole[:start] + self._hide(match.group(group)) + whole[end:]
 
     def mask(self, text: str) -> str:
         if "://" in text:
@@ -232,7 +292,19 @@ def mask_secrets(text: str) -> str:
     return _Masker().mask(text)
 
 
-def _read_suspect_headers(head: bytes) -> tuple[tuple[str, str], ...]:
+def _hide_session_key(name: str, text: str) -> str:
+    """`X-Api-Key: <anahtar>' UNION ...` değerinde baştaki anahtarı siler, saldırıyı bırakır."""
+    if name == "cookie":
+        name, separator, value = text.partition("=")
+        prefix = name + separator
+    else:
+        prefix, value = "", text
+    if not _SECRET_HEADER.search(name) or (match := _LEADING_SECRET.match(value)) is None:
+        return text
+    return f"{prefix}{_MASK}{value[match.end():]}"
+
+
+def _read_suspect_headers(head: bytes, masker: _Masker) -> tuple[tuple[str, str], ...]:
     """Saldırı izi taşıyan başlıklar. Çerezin yalnız izi taşıyan parçası alınır."""
     found = []
     for line in head.split(b"\n")[1:]:
@@ -249,7 +321,8 @@ def _read_suspect_headers(head: bytes) -> tuple[tuple[str, str], ...]:
             ):
                 continue
             text = part.strip()[:_MAX_SUSPECT_VALUE].decode("utf-8", "backslashreplace")
-            found.append((decode_text(name, 64), escape_text(mask_secrets(text))[:_MAX_SUSPECT_VALUE]))
+            header = decode_text(name, 64)
+            found.append((header, escape_text(masker.mask(_hide_session_key(header, text)))[:_MAX_SUSPECT_VALUE]))
             if len(found) >= _MAX_SUSPECT_HEADERS:
                 return tuple(found)
     return tuple(found)
@@ -405,6 +478,9 @@ def read_http(payload: bytes) -> HttpMessage | None:
 
     length = headers.get(b"content-length", b"")
     masker = _Masker()
+    # Ayrı tutulur: çerezdeki oturum anahtarı "açıkta parola" sayılmaz.
+    header_masker = _Masker()
+    suspect_headers = _read_suspect_headers(head, header_masker) if request else ()
     target = body_start = None
     if request is not None:
         target = escape_text(masker.mask(request[1][:_MAX_TARGET].decode("utf-8", "backslashreplace")))[:_MAX_TARGET]
@@ -423,5 +499,6 @@ def read_http(payload: bytes) -> HttpMessage | None:
         disposition_filename=_read_filename(headers.get(b"content-disposition")),
         has_credentials=has_credentials or masker.found,
         masked_value_suspicious=masker.suspicious,
-        suspect_headers=_read_suspect_headers(head) if request else (),
+        masked_attacks=tuple(sorted(masker.attacks | header_masker.attacks)),
+        suspect_headers=suspect_headers,
     )
