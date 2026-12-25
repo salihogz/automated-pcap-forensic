@@ -258,7 +258,7 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 | `SEC-PING-SWEEP-001` | One host pinging many different hosts within a minute — LOW, because monitoring software does it too |
 | `SEC-P2P-001` | One host calling many outside addresses over UDP on scattered ports, part of them silent, as peer-to-peer botnets do — LOW, because BitTorrent looks the same |
 | `SEC-ICMP-TUNNEL-001` | Data carried inside ping: replies whose size matches no recent request, in several sizes — HIGH |
-| `SEC-DNS-TUNNEL-001` | DNS tunneling: many *distinct* data-carrying names (CRITICAL) or heavy TXT/NULL/CNAME polling (HIGH) per client and base domain; LOW when every name carries just one file hash (antivirus lookups) |
+| `SEC-DNS-TUNNEL-001` | DNS tunneling: many *distinct* data-carrying names (CRITICAL) or heavy TXT/NULL/CNAME polling (HIGH) per client and base domain; LOW when the names are mostly readable words, reversed IP addresses or one file hash each (multi-tenant services, blocklists, antivirus lookups), or when data may be split into short labels |
 | `SEC-LONG-DOMAIN-001` | Abnormally long domain names |
 | `SEC-DGA-001` | Algorithmically generated (DGA) registrable domains — MEDIUM, HIGH from 3 distinct names |
 | `SEC-DGA-002` | Random-looking *sub*domains (INFO, no effect on the risk score; normal for CDNs and cloud services) |
@@ -288,7 +288,7 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 | `SEC-BAD-CERT-001` | Expired or self-signed certificates — LOW or INFO |
 | `SEC-SMBV1-001` | A file server that accepts SMBv1 — LOW, a weakness and not an attack |
 | `SEC-REMOTE-EXEC-001` | Commands run on another machine over SMB (PsExec, atexec) — MEDIUM, administrators do it too |
-| `SEC-RANSOMWARE-SMB-001` | 20 shared documents given the same unknown extra extension within a minute — HIGH; 100 overwritten in place — MEDIUM |
+| `SEC-RANSOMWARE-SMB-001` | 20 shared documents given the same unknown extra extension within a minute — HIGH; a different unknown extension per document, documents renamed to one unknown extension, or 100 overwritten in place — MEDIUM |
 | `SEC-SNMP-DEFAULT-001` | A device accepting the factory SNMP password — LOW, HIGH when a setting was changed with it |
 | `SEC-KERBEROS-BRUTE-001` | Password guessing or spraying against Kerberos — MEDIUM |
 | `SEC-KERBEROAST-001` | Weakly encrypted tickets collected for many accounts (Kerberoasting, AS-REP roasting) — MEDIUM |
@@ -490,7 +490,7 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
   | Real tools in an isolated lab | ARP spoofing (arpspoof), web scan (Nmap), web password guessing (Hydra) |
   | **Generated packets only**, no real attack capture | LLMNR poisoning, rogue router, rogue DHCP, DHCP starvation, DNS spoofing and rebinding, ransomware, Kerberos guessing, Kerberoasting |
 
-  Known misses: Impacket `smbexec` (its service call does not travel over SMB), encrypted SMB3, web attacks over HTTPS, and attack text after the first 1,024 bytes of a request body.
+  Known misses: Impacket `smbexec` (its service call does not travel over SMB), encrypted SMB3, web attacks over HTTPS, and attack text after the first 1,024 bytes of a request body or 8 KB of an address (the report counts such requests).
 - **What those 13 rules confuse or miss.** A busy mail server (60 servers in 4 minutes) triggers the spam rule, and a monitoring host that pings 40 machines triggers the ping rule. Management and backup servers look like lateral movement, and backups look like slow exfiltration; the findings say so. The normal captures contain no inbound connection from the internet to a private address, so the false alarm rate of the two exposed-service rules is unknown. Networks that use public addresses internally are not covered by those two. Slowloris over HTTPS or from many sources, reflection from fewer than 10 servers, P2P botnets on TCP or one fixed port, and ICMP tunnels with constant-size replies are missed.
 - **An independent audit found 35 defects in the 60-rule version**: missed attacks, false alarms and two reporting failures. 33 are fixed and covered by `tests/test_audit_regressions.py`. Not changed: a scan that lasts for an hour still gives one JSON/CSV finding per minute (the HTML and PDF reports merge them, and the risk score counts it once). The audit also lists attacks that remain out of reach: beacons with random timing, over UDP or inside one connection; tunnels split over many domains or kept slow; short or dictionary-based DGA names; a forged virtual-router MAC address.
 - **A second independent audit found 25 more defects**, all fixed and covered by `tests/test_audit2_*.py`: attacks split over TCP segments or IP fragments, sent out of order or hidden behind exemptions, false alarms on office and Windows domain traffic, and passwords leaking into evidence. What it left out of reach:
@@ -500,6 +500,13 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
   - *DNS spoofing* with an outside address looks like a CDN giving two answers and stays silent or LOW. Tunnel data hidden in valid-looking reverse names (`in-addr.arpa`, `ip6.arpa`) is not recognised.
   - *Reflectors* that send only small non-DNS replies can still be reported as port scanners.
   - *Fragments that contradict each other* are never guessed at. They are not analysed, and the report says so.
+- **A third audit of the finished version found 10 serious and 9 medium defects**, covered by `tests/test_audit3_*.py`: a 4 MB gzip file that filled the memory, five rules that took minutes on a crafted 2 MB capture, web attacks hidden behind padding, decoy headers or an odd first character, and CRITICAL findings for video calls and blocklist lookups. What it left out of reach:
+  - *ARP poisoning in one direction through requests* (not replies) looks like an address that moved to another machine.
+  - *DNS over TCP* is not read when the two length bytes travel in their own segment, and nothing in the report says so.
+  - *A tunnel made of dictionary words* only appears as long names (LOW).
+  - *Video-call-like traffic* (UDP, at most 8 Mbit/s, a quarter of the volume coming back) lowers exfiltration to LOW, which an attacker who controls the other end can imitate.
+  - *A few legitimate habits reach MEDIUM:* an application that opens a new MySQL connection per query, SSH automation, a monitor that polls FTP or RDP, a page with 35 missing images, a client that retries a closed port every two seconds, and a fast one-way QUIC download.
+- **Compressed captures** may expand to 100 times their size (at least 100 MB); reading stops there and the report says so.
 - **Cleartext logins are recognised step by step.** An SMTP login sent in one packet with its password, an FTP command typed one byte at a time and a Telnet prompt split over two packets are not reported.
 - **Slowloris can be made to look idle.** An attacker who first completes a request and then holds half of the next one, or who sends one byte at a time without the PSH flag, is reported as LOW instead of MEDIUM.
 - **Web attack signatures are fixed patterns.** Template injection in a header, Smarty templates and some encoded Struts payloads do not match. In the other direction, `java.lang.Runtime` quoted in a harmless JSON body is reported as an attack.
