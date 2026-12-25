@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 _FLAGS: Final = re.IGNORECASE
 _PROBE: Final[str] = "Hassas dosya yoklaması"
+_MAX_SOURCES: Final[int] = 10
 # `....//` süzgeçten sonra `../` kalsın diye, `..;/` Tomcat arkasındaki vekili aşmak için yazılır.
 _CLIMB: Final = re.compile(r"(?:\.{2,4};?[/\\]{1,3})++")
 _DOTS: Final = re.compile(r"\.{2,4}")
@@ -101,6 +102,34 @@ def _select(hits: list[WebHit]) -> list[WebHit]:
     ]
 
 
+def _background_finding(hits: list[WebHit]) -> ThreatFinding:
+    """Eşiğin altında kalan yoklamaların tek bulgusu.
+
+    Üç gerçek web kaydında yalnız bir iki dosya soran 190 kaynak hiç yazılmıyordu. Her
+    biri ayrı satır olsa rapor boğulur; hiç yazılmasa çok adrese bölünmüş tarama görünmez.
+    """
+    hits.sort(key=lambda hit: hit.request.epoch_time)
+    sources = {hit.request.src_ip for hit in hits}
+    targets = {hit.request.dst_ip for hit in hits}
+    return ThreatFinding(
+        rule_id="SEC-TRAVERSAL-001",
+        title="Tek Tük Hassas Dosya Yoklamaları",
+        severity=ThreatSeverity.INFO,
+        description=(
+            f"{len(sources)} kaynak, {len(targets)} web sunucusundan `.env` ya da `.git` gibi unutulmuş dosyaları "
+            f"toplam {len(hits)} kez istedi. Hiçbir isteğe 2xx yanıtı görülmedi ve hiçbir kaynak tek başına "
+            "tarama eşiğini geçmedi. İnternete açık her sunucu bu yoklamaları sürekli alır."
+        ),
+        evidence=hit_evidence(hits) | {
+            "distinct_source_count": len(sources),
+            "sampled_sources": sorted(sources)[:_MAX_SOURCES],
+        },
+        source=next(iter(sources)) if len(sources) == 1 else "VARIOUS",
+        destination=next(iter(targets)) if len(targets) == 1 else None,
+        timestamp=hits[0].request.epoch_time,
+    )
+
+
 def _severity(hits: list[WebHit]) -> ThreatSeverity:
     if any(not hit.weak and hit.request.accepted for hit in hits):
         return ThreatSeverity.HIGH
@@ -118,10 +147,12 @@ def detect_path_traversal(ctx: DetectionContext) -> list[ThreatFinding]:
     """
     logger.info("Dizin atlama kuralı çalıştırılıyor...")
     findings: list[ThreatFinding] = []
+    background: list[WebHit] = []
 
     for (src_ip, dst_ip), hits in group_hits(ctx.web_requests, _inspect).items():
         shown = _select(hits)
         if not shown:
+            background += hits  # yalnız reddedilmiş, eşik altı yoklamalar kalır
             continue
         evidence = hit_evidence(shown)
         findings.append(
@@ -142,5 +173,7 @@ def detect_path_traversal(ctx: DetectionContext) -> list[ThreatFinding]:
             )
         )
 
+    if background:
+        findings.append(_background_finding(background))
     logger.info("Dizin atlama kuralı tamamlandı. %d bulgu üretildi.", len(findings))
     return findings

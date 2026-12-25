@@ -5,6 +5,7 @@ import pytest
 import config
 from modules.app_layer.http import read_http
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
+from modules.risk import compute_risk_summary
 from modules.threat_detector import ThreatDetector
 
 T0 = 1_700_000_000.0
@@ -114,18 +115,45 @@ def _probes(count: int) -> list[PacketInfo]:
 def test_rejected_probe_threshold_is_inclusive():
     threshold = config.SENSITIVE_PROBE_THRESHOLD
 
-    assert _findings(_probes(threshold - 1)) == []
+    assert [f.severity for f in _findings(_probes(threshold - 1))] == [ThreatSeverity.INFO]
     [finding] = _findings(_probes(threshold))
     assert finding.severity is ThreatSeverity.LOW
     assert finding.evidence["request_count"] == threshold
 
 
-def test_repeated_probe_of_one_file_is_silent():
+def test_repeated_probe_of_one_file_is_only_background():
     packets = []
     for i in range(config.SENSITIVE_PROBE_THRESHOLD * 2):
         packets += [_get("/.env", i * 2), _reply(404, i * 2 + 1)]
 
-    assert _findings(packets) == []
+    [finding] = _findings(packets)
+    assert (finding.severity, finding.source, finding.destination) == (ThreatSeverity.INFO, ATTACKER, SERVER)
+
+
+def test_scattered_probes_become_one_info_finding():
+    """190 kaynağın birer `.env` isteği hiç yazılmıyordu (2. denetim T3); her biri ayrı satır da olmamalı."""
+    packets = []
+    for i in range(30):
+        source = f"198.51.100.{i + 1}"
+        packets += [_get("/.env", i * 2, src=source), _reply(404, i * 2 + 1, src=source)]
+    packets += [_get("/.git/config", 100, src="198.51.100.200", dst="192.168.1.81")]  # yanıtı görülmeyen
+
+    [finding] = _findings(packets)
+
+    assert (finding.severity, finding.source, finding.destination) == (ThreatSeverity.INFO, "VARIOUS", None)
+    assert finding.evidence["request_count"] == finding.evidence["distinct_source_count"] == 31
+    assert len(finding.evidence["sampled_sources"]) == 10
+    assert finding.evidence["success_status_count"] == 0
+    assert (finding.timestamp, finding.evidence["last_seen_epoch"]) == (T0, T0 + 100)
+    assert compute_risk_summary([finding]).risk_level == "TEMİZ"
+
+
+def test_background_probes_do_not_absorb_a_real_scan():
+    packets = [*_probes(config.SENSITIVE_PROBE_THRESHOLD), _get("/.env", 50, src="198.51.100.1")]
+
+    assert [(f.severity, f.source) for f in _findings(packets)] == [
+        (ThreatSeverity.LOW, ATTACKER), (ThreatSeverity.INFO, "198.51.100.1"),
+    ]
 
 
 def test_single_answered_probe_is_reported():
