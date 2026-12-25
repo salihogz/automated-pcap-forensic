@@ -174,7 +174,7 @@ def test_pdf_survives_evidence_taller_than_a_page(tmp_path):
 def test_pdf_layout_failure_becomes_export_error(tmp_path, monkeypatch):
     from reportlab.platypus.doctemplate import LayoutError
 
-    import modules.exporters.pdf_exporter as pdf
+    import modules.exporters.pdf_document as pdf
 
     def explode(*_args, **_kwargs):
         raise LayoutError("too large")
@@ -229,7 +229,7 @@ def test_pdf_lists_evidence_line_by_line_under_readable_headers(tmp_path, monkey
     """Liste kanıtları birbirine yapışmamalı; başlık yazısı koyu şerit üstünde açık renk olmalı."""
     from reportlab.lib import colors
 
-    import modules.exporters.pdf_exporter as pdf
+    import modules.exporters.pdf_document as pdf
 
     tables = []
     original = pdf.Table

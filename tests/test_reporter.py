@@ -1472,7 +1472,7 @@ def test_every_consensus_label_has_a_severity_rank():
     adli tablonun en altına -- TEMİZ satırlarının bile altına -- inerdi.
     Bu test, sıralamanın etiketlerin üretildiği yerden türetildiğini kilitler.
     """
-    from modules.exporters import pdf_exporter as pdf_mod
+    from modules.exporters import pdf_document as pdf_mod
 
     produced = {
         intel_consensus.CONSENSUS_MALICIOUS,
