@@ -9,6 +9,10 @@ from typing import IO
 # süreci hiçbir rapor yazmadan öldürüyordu.
 _MAX_EXPANSION = 100
 _FREELY_EXPANDED_BYTES = 100 * 1024 * 1024
+# Bayt sınırı kayıt SAYISINI sınırlamaz: 200 KB'lık dosya 6,5 milyon boş kayda açılıp 6 dakika
+# sürüyordu. Bir kayıt 2-3 okumadır; en tekdüze flood bile sıkışınca kayıt başına birkaç bayt tutar.
+_FREE_READS = 600_000
+_READS_PER_BYTE = 1
 
 
 class CaptureStream:
@@ -27,16 +31,23 @@ class CaptureStream:
         self._raw = path.open("rb")
         self._stream: IO[bytes] = self._raw
         self._limit: int | None = None
+        self._read_limit = self._reads = 0
         # Scapy gzip'i yalnızca kendisine dosya YOLU verildiğinde açar.
         if self._raw.read(2) == b"\x1f\x8b":
             self._stream = gzip.GzipFile(fileobj=self._raw)
-            self._limit = max(_FREELY_EXPANDED_BYTES, path.stat().st_size * _MAX_EXPANSION)
+            size = path.stat().st_size
+            self._limit = max(_FREELY_EXPANDED_BYTES, size * _MAX_EXPANSION)
+            self._read_limit = max(_FREE_READS, size * _READS_PER_BYTE)
         self._raw.seek(0)
         self._read_bytes = 0
 
     def read(self, size: int = -1) -> bytes:
         wanted = size
         if self._limit is not None:
+            self._reads += 1
+            if self._reads > self._read_limit:
+                self.expanded_too_much = True
+                return b""
             # Sınır okumadan ÖNCE uygulanır: boyu 3 GB yazan tek kayıt, 3 MB'lık dosyayla belleği dolduruyordu.
             left = max(0, self._limit - self._read_bytes)
             wanted = left + 1 if size < 0 else min(size, left + 1)

@@ -105,6 +105,30 @@ def _check_data(message: bytes, record_type: int, start: int, end: int) -> None:
         raise _UnusualError
 
 
+def read_record(message: bytes, offset: int, *, is_question: bool) -> tuple[int, str | None, int] | None:
+    """Tek kaydın (tipi, A/AAAA adresi, bittiği yer); kayıt sıradan değilse None (Scapy çözmeli).
+
+    Mesajın ilk sorusu da None'dur: rapor onun adını Scapy'nin çözdüğü nesneden okur.
+    """
+    if is_question and offset == _HEADER_LENGTH:
+        return None
+    try:
+        _name, offset = _read_name(message, offset)
+        if is_question:
+            end = offset + 4
+            return (message[offset] << 8 | message[offset + 1], None, end) if end <= len(message) else None
+        record_type, _class, _ttl, length = _RECORD.unpack_from(message, offset)
+        start = offset + _RECORD.size
+        end = start + length
+        if end > len(message):
+            return None
+        _check_data(message, record_type, start, end)
+        family = _ADDRESS_FAMILIES.get(record_type)
+        return record_type, inet_ntop(family[0], message[start:end]) if family else None, end
+    except (_UnusualError, IndexError, struct.error, ValueError):
+        return None
+
+
 def read_dns(message: bytes) -> DnsFields | None:
     """DNS mesajını okur (TCP'deki uzunluk öneki çıkarılmış olmalı); sıradan değilse None (Scapy çözmeli)."""
     try:

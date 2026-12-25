@@ -80,6 +80,7 @@ def _plausible_wire_length(captured: int, wire_length: int | None) -> int:
 
 # Saniyenin trilyonda biri: hiçbir yakalama aracı daha incesini yazmaz.
 _FINEST_RESOLUTION = 10**12
+_MAX_TINY = 1024
 
 
 class PCAPParser:
@@ -101,6 +102,8 @@ class PCAPParser:
         self._copies = CopyDetector()
         # Son paketle tamamlanan IP datagramı: (ilk parçanın konumu, birleşik çerçeve).
         self._joined: tuple[int, bytes] | None = None
+        # Çerçeve başlığından kısa kayıtlar: (içerik, bağlantı türü) -> sonuç.
+        self._tiny: dict[tuple[bytes, int], PacketInfo] = {}
 
     def validate_file(self) -> None:
         """Dosya geçerliliğini denetler; hata durumunda Exception fırlatır (Fail-Fast)."""
@@ -199,6 +202,9 @@ class PCAPParser:
                     )
                 return info
 
+        is_tiny = len(raw) < _ETHERNET_HEADER and epoch_time is not None
+        if is_tiny and (known := self._tiny.get((raw, linktype))) is not None:
+            return replace(known, id=index, epoch_time=epoch_time)
         packet = dissect(raw, metadata, linktype)
         if epoch_time is not None:
             packet.time = epoch_time
@@ -212,6 +218,8 @@ class PCAPParser:
             self._tunnels[name] += 1
         elif is_unread(packet):
             self._unread += 1
+        elif is_tiny and not metadata.wirelen > len(raw) and len(self._tiny) < _MAX_TINY:
+            self._tiny[raw, linktype] = info
         return info
 
     def _collect_fragment(self, packet: Packet, position: int, epoch_time: float) -> bool:
@@ -491,8 +499,9 @@ class PCAPParser:
 
         if stream.expanded_too_much:
             self.capture_notes.append(
-                f"Sıkıştırılmış dosya boyutunun 100 katından fazlasına açılıyor; bellek dolmasın diye okuma paket "
-                f"#{packet_count} sonrasında durduruldu. Bu rapor yalnızca o noktaya kadarki trafiği kapsar."
+                f"Sıkıştırılmış dosya boyutunun 100 katından fazlasına ya da boyuna göre aşırı çok kayda açılıyor; "
+                f"bellek ve süre tükenmesin diye okuma paket #{packet_count} sonrasında durduruldu. "
+                "Bu rapor yalnızca o noktaya kadarki trafiği kapsar."
             )
         self._collect_capture_notes(parsed_packets, packet_count, incomplete)
         if copies := self._copies.confirm(parsed_packets):

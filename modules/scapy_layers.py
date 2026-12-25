@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 from scapy.all import ARP, DHCP, DNS, ICMP, IP, NTP, SNMP, TCP, UDP, IPv6, conf
+from scapy.fields import PacketListField
 from scapy.layers.inet6 import _ICMPv6
 from scapy.layers.l2 import CookedLinux, CookedLinuxV2, Dot1AD, Dot1Q, Dot3, Ether, Loopback
 from scapy.packet import NoPayload, Packet, Raw, bind_layers
@@ -29,6 +30,7 @@ except (ImportError, ModuleNotFoundError):
     HTTPResponse = None
 
 import config
+from modules.fast_dns import read_record
 from modules.fast_headers import application_from_ports
 
 # BSD ve macOS loopback'inde IPv6'nın aile numarası işletim sistemine göre değişir; Scapy
@@ -51,6 +53,47 @@ _TUNNEL_ETHER_TYPES = {
     0x8847: "MPLS", 0x8848: "MPLS", 0x88E5: "MACsec", 0x88E7: "PBB", 0x894F: "NSH", 0x880B: "PPP",
 }
 _TUNNEL_PROTOCOLS = frozenset({"IP-in-IP", "IPv6", "GRE", "ESP", "AH", "EtherIP", "L2TPv3", "MPLS-in-IP"})
+
+
+
+class _PlainRecord(Packet):
+    """Sağlam bir DNS kaydının yalnız kullanılan iki alanı."""
+
+    name = "DNS kaydı"
+    __slots__ = ["rdata", "record_type"]
+
+    @property
+    def type(self) -> int:
+        return self.record_type
+
+
+def _speed_up_records(field: PacketListField) -> None:
+    """Sağlam kayıtlar için Scapy'nin kayıt başına 0,1 ms süren çözümlemesini atlar.
+
+    Son kaydı bozuk tek bir mesaj hızlı yoldan düşer ve önündeki yüzlerce sağlam kaydı da
+    Scapy'ye çözdürürdü: 1 MB'lık kayıt 8 saniye. Bozuk kaydın kendisi yine Scapy'nindir.
+    """
+    dissect_record = field.cls
+
+    def read(data: bytes, **kwargs: Any) -> Packet | None:
+        parent = kwargs.get("_parent")
+        # İlk kayıt sorunun kendisidir; adı ve tipi Scapy'nin sınıfından okunur.
+        if isinstance(parent, DNS) and (message := parent.get_full()) and message.endswith(data):
+            found = read_record(message, len(message) - len(data), is_question=field.name == "qd")
+            if found is not None:
+                record = _PlainRecord()
+                record.record_type, record.rdata, end = found
+                record.add_payload(conf.padding_layer(message[end:]))
+                return record
+        return dissect_record(data, **kwargs)
+
+    read.__wrapped__ = dissect_record
+    field.cls = read
+
+
+for _record_list in DNS.fields_desc:
+    if isinstance(_record_list, PacketListField):
+        _speed_up_records(_record_list)
 
 
 def _is_vxlan(data: bytes) -> bool:

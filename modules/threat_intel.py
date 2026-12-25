@@ -13,13 +13,16 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
+from time import monotonic
 from typing import Any
 
 import requests
+import urllib3
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -27,6 +30,8 @@ import config
 from modules.app_layer.http import escape_text
 
 logger = logging.getLogger(__name__)
+
+_CHUNK_BYTES = 16 * 1024
 
 type IPAddressType = ipaddress.IPv4Address | ipaddress.IPv6Address
 
@@ -572,6 +577,55 @@ class ThreatIntelService:
 # ======================================================================
 
 
+class BoundedAdapter(HTTPAdapter):
+    """Yanıtın toplam süresini ve boyunu sınırlayan taşıyıcı."""
+
+    def send(self, request: requests.PreparedRequest, *args: Any, **kwargs: Any) -> requests.Response:
+        """İsteği ayrı iş parçacığında yapar: başlıkları damlatan sunucu ancak böyle bırakılabilir."""
+        outcome: list[requests.Response | BaseException] = []
+
+        def run() -> None:
+            try:
+                response = super(BoundedAdapter, self).send(request, *args, **kwargs | {"stream": True})
+                self._read_body(response)
+                outcome.append(response)
+            except BaseException as exc:  # çağıran iş parçacığında yeniden fırlatılır
+                outcome.append(exc)
+
+        worker = threading.Thread(target=run, name="tehdit-istihbarati", daemon=True)
+        worker.start()
+        worker.join(config.THREAT_INTEL_TOTAL_TIMEOUT_SECONDS)
+        if not outcome:
+            raise requests.exceptions.ReadTimeout("Yanıt toplam süre sınırında tamamlanmadı", request=request)
+        if isinstance(outcome[0], BaseException):
+            raise outcome[0]
+        return outcome[0]
+
+    @staticmethod
+    def _read_body(response: requests.Response) -> None:
+        """Gövdeyi sınırlar içinde okuyup `response.content` yapar."""
+        body = bytearray()
+        started = monotonic()
+        try:
+            while chunk := response.raw.read1(_CHUNK_BYTES, decode_content=True):
+                body += chunk
+                if len(body) > config.THREAT_INTEL_MAX_RESPONSE_BYTES:
+                    raise requests.exceptions.RequestException("Yanıt boyut sınırını aştı")
+                elapsed = monotonic() - started
+                if (
+                    elapsed > config.THREAT_INTEL_REQUEST_TIMEOUT_SECONDS
+                    and len(body) < elapsed * config.THREAT_INTEL_MIN_BYTES_PER_SECOND
+                ):
+                    raise requests.exceptions.ReadTimeout("Yanıt çok yavaş geliyor")
+        except urllib3.exceptions.ReadTimeoutError as exc:
+            raise requests.exceptions.ReadTimeout(exc) from exc
+        except urllib3.exceptions.HTTPError as exc:
+            raise requests.exceptions.ConnectionError(exc) from exc
+        finally:
+            response.close()
+        response._content, response._content_consumed = bytes(body), True
+
+
 def build_default_session(
     pool_connections: int | None = None,
     pool_maxsize: int | None = None,
@@ -596,7 +650,7 @@ def build_default_session(
         respect_retry_after_header=True,
         retry_after_max=config.THREAT_INTEL_RETRY_AFTER_MAX_SECONDS,
     )
-    adapter = HTTPAdapter(
+    adapter = BoundedAdapter(
         max_retries=retry_strategy,
         pool_connections=actual_connections,
         pool_maxsize=actual_maxsize,

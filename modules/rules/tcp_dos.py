@@ -277,13 +277,14 @@ def detect_slowloris(ctx: DetectionContext) -> list[ThreatFinding]:
         if _is_starved(flow):
             services[flow.src_ip, flow.dst_ip, flow.dst_port].append(flow)
 
-    for (src_ip, dst_ip, dst_port), flows in services.items():
-        if len(flows) < config.SLOWLORIS_CONNECTION_THRESHOLD:
-            continue
-        peak, peak_time = _peak_concurrency(flows)
-        if peak < config.SLOWLORIS_CONNECTION_THRESHOLD:
-            continue
-        idle = _find_idle(ctx.packets, flows)
+    crowded = [
+        (service, flows, *_peak_concurrency(flows)) for service, flows in services.items()
+        if len(flows) >= config.SLOWLORIS_CONNECTION_THRESHOLD
+    ]
+    crowded = [item for item in crowded if item[2] >= config.SLOWLORIS_CONNECTION_THRESHOLD]
+    # Paketler bütün hizmetler için BİR kez gezilir; hizmet başına gezmek karesel büyüyordu.
+    idle = _find_idle(ctx.packets, [flow for item in crowded for flow in item[1]]) if crowded else set()
+    for (src_ip, dst_ip, dst_port), flows, peak, peak_time in crowded:
         unfinished = [flow for flow in flows if flow.key not in idle]
         is_pool = not unfinished or _peak_concurrency(unfinished)[0] < config.SLOWLORIS_CONNECTION_THRESHOLD
         findings.append(

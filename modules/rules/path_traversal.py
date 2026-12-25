@@ -56,9 +56,15 @@ _PROBED_PATH: Final = re.compile(
 
 def _inspect_value(request: WebRequest, value: RequestValue) -> WebHit | None:
     text = value.text
+    # Hassas ad bir kez aranır: her tırmanış için sona kadar yeniden aramak 8 KB'lık tek adreste
+    # 0,35 sn sürüyordu, uzunluğun karesiyle büyüyordu.
+    last_sensitive = -1
+    if _CLIMB.search(text) is not None:
+        for match in _SENSITIVE.finditer(text):
+            last_sensitive = match.start()
     for climb in _CLIMB.finditer(text):
         position = climb.start()
-        if _SENSITIVE.search(text, position) is not None:
+        if position <= last_sensitive:
             return make_hit(
                 request, value, position, "Dizin atlamayla hassas dosya", weak=is_prose(text, position)
             )

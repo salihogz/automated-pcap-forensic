@@ -6,6 +6,13 @@
 # 1. Threat Intelligence Timeout
 THREAT_INTEL_REQUEST_TIMEOUT_SECONDS = 3
 
+# `requests` süreyi her okuma için ayrı sayar: saniyede bir bayt yollayan sunucu analizi dakikalarca
+# bekletiyor, 300 MB'lık yanıt belleği dolduruyordu. Yavaş ama işleyen bir ağ kesilmesin diye
+# gövde, ilk süre dolduktan sonra yalnız bu hızın altına düşerse bırakılır.
+THREAT_INTEL_TOTAL_TIMEOUT_SECONDS = 20  # yeniden deneme ve beklemeler dahil
+THREAT_INTEL_MIN_BYTES_PER_SECOND = 1024
+THREAT_INTEL_MAX_RESPONSE_BYTES = 10 * 1024 * 1024
+
 # 2. Retry Ayarları
 THREAT_INTEL_MAX_RETRIES = 1
 THREAT_INTEL_BACKOFF_FACTOR_SECONDS = 1
