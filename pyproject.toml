@@ -56,6 +56,9 @@ ignore = [
 # edildiği anda ortam değişkenlerinin okunmuş olması gerekiyor.
 "main.py" = ["E402"]
 
+# Ayarlar her yerde `config.AD` diye okunur; paket alt modüllerin bütün adlarını dışa verir.
+"config/__init__.py" = ["F403"]
+
 # ----------------------------------------------------------------------
 # Pytest
 # ----------------------------------------------------------------------

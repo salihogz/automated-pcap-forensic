@@ -106,7 +106,7 @@ def summarize_threat_intel(
             # sinyal döndürdü (ör. VirusTotal'de 2 motor, AbuseIPDB'de 24).
             # Bunu "TEMİZ" yazmak, "3 sağlayıcının tamamı temiz dedi" gibi
             # veriyi AŞAN bir iddia olurdu: hiçbiri temiz demedi, hepsi zayıf
-            # bir olumlu sinyal verdi. Eşikler (config.py) yanlış pozitifleri
+            # bir olumlu sinyal verdi. Eşikler (config/) yanlış pozitifleri
             # elemek için var, kanıtı yok saymak için değil.
             label, css = CONSENSUS_SUSPICIOUS, "MEDIUM"
             signals = ", ".join(

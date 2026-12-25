@@ -153,7 +153,7 @@ class JSONExporter(Exporter):
                 "failed_rules": [asdict(failure) for failure in payload.details.failed_rules],
                 "threat_intel_coverage": _serialize_coverage(payload.details.intel),
             },
-            # Sonucu belirleyen eşikler (config.py adlarıyla).
+            # Sonucu belirleyen eşikler (config adlarıyla).
             "settings": payload.details.settings,
             "changed_settings": payload.details.changed_settings,
             "risk_summary": {

@@ -2,7 +2,7 @@
 """
 Tespit kuralları.
 
-Yeni kural eklemek için: eşik ve pencereyi `config.py`'ye yaz, ilgili dosyaya
+Yeni kural eklemek için: eşik ve pencereyi `config/` altında ilgili dosyaya yaz, ilgili dosyaya
 `detect_x(ctx) -> list[ThreatFinding]` fonksiyonunu ekle ve aşağıdaki listeye
 koy. Birden çok kuralın ihtiyaç duyduğu bir harita gerekiyorsa kuralda değil
 `DetectionContext`'te hesaplanmalıdır.

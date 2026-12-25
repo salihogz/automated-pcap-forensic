@@ -118,7 +118,7 @@ def test_burst_on_one_service_does_not_hide_another():
 def test_connection_counted_ports_match_their_comment():
     """Yorum "IMAP ve SMB listede YOKTUR" derken liste ikisini de içeriyordu."""
     assert not {139, 143, 445, 993} & set(config.LOGIN_BURST_PORTS)
-    source = Path(config.__file__).read_text(encoding="utf-8")
+    source = Path(config.__file__).with_name("traffic.py").read_text(encoding="utf-8")
     comment = re.search(r"# (.*)\nLOGIN_BURST_PORTS", source).group(1)
     assert len(comment.split(",")) == len(config.LOGIN_BURST_PORTS)
 

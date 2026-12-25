@@ -79,7 +79,7 @@ OTX_API_KEY=your_otx_key
 
 A provider with no key configured is **skipped**, not treated as an error — the tool runs fine with no `.env` at all, it just won't enrich IPs. If keys *are* configured, up to 100 public IPs per run (`--intel-limit`) are sent to those providers, IPs that appear in findings first, then the ones that moved the most data. The report states how many were not queried and why. A provider whose quota runs out is not asked again in that run; pass `--no-intel` when the investigation is confidential. Free tiers are enough to try it: VirusTotal gives 500 lookups/day, AbuseIPDB 1000 checks/day.
 
-Each provider has a **threshold** before its verdict counts as malicious (`config.py`: 3 VirusTotal engines, AbuseIPDB confidence 25, 3 OTX pulses). One or two engines flagging a CDN address is routine noise, so without thresholds ordinary infrastructure gets stamped malicious. The raw score is always reported either way — a below-threshold signal stays visible, it just doesn't become a verdict.
+Each provider has a **threshold** before its verdict counts as malicious (`config/intel.py`: 3 VirusTotal engines, AbuseIPDB confidence 25, 3 OTX pulses). One or two engines flagging a CDN address is routine noise, so without thresholds ordinary infrastructure gets stamped malicious. The raw score is always reported either way — a below-threshold signal stays visible, it just doesn't become a verdict.
 
 `.env` is gitignored; `.env.example` is the tracked template and must never contain a real key.
 
@@ -281,7 +281,7 @@ Any other capture you drop under `samples/` is gitignored, so your own traffic n
 | `SEC-REMOTE-TOOL-001` | Remote control software such as AnyDesk or TeamViewer — LOW or INFO |
 | `SEC-INTEL-001` | Traffic with an IP that threat-intel providers call malicious |
 
-All thresholds and time windows are defined in `config.py`, which is the single source of truth for tunable values. Every report lists the values it was produced with.
+All thresholds and time windows are defined in the `config/` package, which is the single source of truth for tunable values. Every report lists the values it was produced with.
 
 ---
 
@@ -313,7 +313,7 @@ Automated-PCAP-Forensic/
 ├── Dockerfile               # multi-stage build, non-root runtime
 ├── .dockerignore            # keeps evidence and .env out of the build context
 ├── .gitattributes           # LF for text, binary for captures (a CRLF rewrite would corrupt evidence)
-├── config.py                # thresholds, windows, paths, API config
+├── config/                  # thresholds, windows, paths, API config
 ├── main.py                  # CLI entry point: arguments, outputs, exit code
 ├── pyproject.toml           # ruff / pytest / coverage configuration
 ├── requirements.txt         # runtime dependencies
@@ -391,7 +391,7 @@ Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency v
 
 | Module | Coverage |
 | --- | --- |
-| `config.py` | 100% |
+| `config/` | 100% |
 | `modules/exporters/base.py` | 100% |
 | `modules/output_paths.py` | 100% |
 | `modules/integrity.py` | 100% |

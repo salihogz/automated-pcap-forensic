@@ -1424,7 +1424,7 @@ def _ioc(source: str, is_malicious: bool | None, raw_score):
 def test_consensus_flags_sub_threshold_signal_as_suspicious():
     """REGRESYON: eşik altı ama SIFIR OLMAYAN skorlar "TEMİZ" sayılmamalı.
 
-    Sağlayıcı eşikleri (config.py) yanlış pozitifleri elemek için var, kanıtı
+    Sağlayıcı eşikleri (config/) yanlış pozitifleri elemek için var, kanıtı
     yok saymak için değil. VirusTotal'de 2 motor, AbuseIPDB'de 24 puan
     döndüğünde hiçbiri eşiği aşmaz -- ama rapor "3 sağlayıcının tamamı yanıt
     verdi ve temiz dedi" yazarsa veriyi AŞAN bir iddiada bulunmuş olur:

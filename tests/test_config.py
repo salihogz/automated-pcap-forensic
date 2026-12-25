@@ -1,4 +1,4 @@
-"""config.py: yan etkisiz içe aktarma ve rapora yazılan eşiklerin eksiksizliği."""
+"""config: yan etkisiz içe aktarma ve rapora yazılan eşiklerin eksiksizliği."""
 
 import ast
 import json
@@ -21,11 +21,11 @@ def _config_names_used_in(path: Path) -> set[str]:
 
 
 def test_importing_config_creates_nothing(tmp_path):
-    shutil.copy(ROOT / "config.py", tmp_path)
+    shutil.copytree(ROOT / "config", tmp_path / "config", ignore=shutil.ignore_patterns("__pycache__"))
 
     subprocess.run([sys.executable, "-B", "-c", "import config"], cwd=tmp_path, check=True)
 
-    assert [p.name for p in tmp_path.iterdir()] == ["config.py"]
+    assert [p.name for p in tmp_path.iterdir()] == ["config"]
 
 
 def test_every_setting_read_by_a_rule_is_reported():

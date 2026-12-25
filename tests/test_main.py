@@ -186,7 +186,7 @@ def test_setup_logging_sets_level_and_silences_scapy(tmp_path: Path, monkeypatch
 
 
 def test_setup_logging_creates_missing_log_directory(tmp_path: Path, monkeypatch):
-    """config.py klasör açmıyor; ilk çalıştırmada logs/ yokken araç çökmemeli."""
+    """config klasör açmıyor; ilk çalıştırmada logs/ yokken araç çökmemeli."""
     monkeypatch.setattr(config, "LOGS_DIR", tmp_path / "yeni" / "logs")
 
     main_module.setup_logging()
