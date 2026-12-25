@@ -173,6 +173,8 @@ class AnalysisDetails:
     intel: IntelCoverage | None = None
     # Analizde kullanılan eşikler (config.current_settings).
     settings: dict[str, Any] = field(default_factory=dict)
+    # Kullanıcının değiştirdiği eşikler (ad -> varsayılan değer).
+    changed_settings: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)

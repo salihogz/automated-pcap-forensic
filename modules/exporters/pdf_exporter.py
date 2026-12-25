@@ -36,6 +36,7 @@ from modules.exporters.base import Exporter, ExportError, ExportPayload
 from modules.intel_consensus import CONSENSUS_SEVERITY_ORDER, summarize_threat_intel
 from modules.output_paths import display_name
 from modules.presentation import (
+    describe_changed_settings,
     describe_failed_rules,
     describe_intel_coverage,
     describe_partly_read,
@@ -304,6 +305,8 @@ class PDFExporter(Exporter):
         # Eksik işlenmiş delil, belgenin en başındaki delil tablosunda yer alır.
         rows += [("UYARI: Eksik Delil", note) for note in payload.statistics.capture_notes]
         rows += [("UYARI: Çalışmayan Kural", note) for note in describe_failed_rules(payload.details)]
+        if note := describe_changed_settings(payload.details):
+            rows.append(("UYARI: Değişen Eşik", note))
         return [
             Paragraph("PCAP ADLİ ANALİZ RAPORU", styles["title"]),
             Paragraph(

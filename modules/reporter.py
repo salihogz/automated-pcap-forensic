@@ -51,6 +51,7 @@ from modules.intel_consensus import ThreatIntelSummary, summarize_threat_intel
 from modules.models import AnalysisDetails, GeneralStatistics, ThreatFinding
 from modules.output_paths import display_name, resolve_output_dir, resolve_output_stem
 from modules.presentation import (
+    describe_changed_settings,
     describe_failed_rules,
     describe_intel_coverage,
     describe_partly_read,
@@ -245,6 +246,7 @@ class Reporter:
                 intel_coverage_notes=describe_intel_coverage(details),
                 partly_read_note=describe_partly_read(statistics.get("partly_read_requests", 0)),
                 settings_rows=describe_settings(details),
+                changed_settings_note=describe_changed_settings(details),
                 risk_level_text=format_risk_level(
                     risk_summary.risk_level, details, statistics.get("capture_notes", ())
                 ),

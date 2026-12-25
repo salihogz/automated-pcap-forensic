@@ -18,6 +18,7 @@ from modules.app_layer.http import escape_text
 from modules.exporters import EXPORTERS, ExportError, ExportPayload
 from modules.output_paths import resolve_output_dir
 from modules.reporter import Reporter
+from modules.settings_file import SettingsError, apply_settings, read_settings
 
 logger = logging.getLogger(__name__)
 
@@ -105,12 +106,18 @@ def parse_arguments() -> argparse.Namespace:
     arg_parser.add_argument(
         "--intel-limit",
         type=_positive_int,
-        default=config.THREAT_INTEL_MAX_IPS,
+        default=None,
         metavar="N",
         help=(
             "Threat Intelligence için sorgulanacak azami IP sayısı; bulgularda geçen "
             f"ve en çok veri taşıyan IP'ler önce sorulur. Varsayılan: {config.THREAT_INTEL_MAX_IPS}"
         ),
+    )
+    arg_parser.add_argument(
+        "--config",
+        type=Path,
+        metavar="DOSYA.toml",
+        help="Tespit eşiklerini değiştiren TOML dosyası; değişen değerler raporda işaretlenir.",
     )
     return arg_parser.parse_args()
 
@@ -233,6 +240,15 @@ def main() -> int:
     args = parse_arguments()
     setup_logging(args.verbose)
     print_banner()
+
+    if args.config is not None:
+        try:
+            settings = read_settings(args.config)
+        except SettingsError as error:
+            logger.error("%s", error)
+            return 1
+        apply_settings(settings)
+        logger.info("Ayar dosyası uygulandı: %s (%d ayar)", args.config, len(settings))
 
     target_path = resolve_target_path(args)
     if target_path is None:

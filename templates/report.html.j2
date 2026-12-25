@@ -266,6 +266,13 @@
     </section>
     {% endif %}
 
+    {% if changed_settings_note %}
+    <section id="changed_settings">
+        <h2>Eşikler Değiştirildi</h2>
+        <p class="chart-desc">{{ changed_settings_note }}</p>
+    </section>
+    {% endif %}
+
     {% if failed_rule_notes %}
     <section id="failed_rules">
         <h2>Çalışmayan Kurallar</h2>

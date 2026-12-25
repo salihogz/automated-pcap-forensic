@@ -298,6 +298,10 @@ class CSVExporter(Exporter):
             ("setting", name, "; ".join(map(str, value)) if isinstance(value, (list, tuple)) else value)
             for name, value in details.settings.items()
         ]
+        rows += [
+            ("setting_changed_default", name, "; ".join(map(str, value)) if isinstance(value, (list, tuple)) else value)
+            for name, value in details.changed_settings.items()
+        ]
         return rows
 
     @staticmethod

@@ -436,7 +436,8 @@ def test_parse_arguments_rejects_unknown_format(monkeypatch):
 
 def test_parse_arguments_reads_intel_limit(monkeypatch):
     monkeypatch.setattr("sys.argv", ["main.py"])
-    assert main_module.parse_arguments().intel_limit == config.THREAT_INTEL_MAX_IPS
+    # Varsayılan analizde okunur: `--config` onu bu satırdan SONRA değiştirebilir.
+    assert main_module.parse_arguments().intel_limit is None
     monkeypatch.setattr("sys.argv", ["main.py", "--intel-limit", "7"])
     assert main_module.parse_arguments().intel_limit == 7
 

@@ -155,6 +155,7 @@ class JSONExporter(Exporter):
             },
             # Sonucu belirleyen eşikler (config.py adlarıyla).
             "settings": payload.details.settings,
+            "changed_settings": payload.details.changed_settings,
             "risk_summary": {
                 "total_findings": payload.risk_summary.total_findings,
                 "severity_counts": payload.risk_summary.severity_counts,

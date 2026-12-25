@@ -327,6 +327,7 @@ def describe_failed_rules(details: AnalysisDetails) -> list[str]:
     ]
 
 
+_MAX_CHANGED_NAMES: Final[int] = 5
 _INTEL_SKIP_LABELS: Final[dict[IntelSkipReason, str]] = {
     IntelSkipReason.DISABLED: "sorgu kapatıldı (--no-intel)",
     IntelSkipReason.NO_API_KEY: "API anahtarı yok",
@@ -368,11 +369,31 @@ def describe_partly_read(count: int) -> str:
 
 
 def describe_settings(details: AnalysisDetails) -> list[tuple[str, str]]:
-    """Kullanılan eşikleri (açıklama, değer) satırlarına çevirir."""
+    """Kullanılan eşikleri (açıklama, değer) satırlarına çevirir; değiştirilenler işaretlidir."""
+    def text(value: Any) -> str:
+        return ", ".join(map(str, value)) if isinstance(value, (list, tuple)) else str(value)
+
     return [
-        (config.setting_label(name), ", ".join(map(str, value)) if isinstance(value, (list, tuple)) else str(value))
+        (
+            config.setting_label(name),
+            f"{text(value)} (DEĞİŞTİRİLDİ, varsayılan: {text(details.changed_settings[name])})"
+            if name in details.changed_settings else text(value),
+        )
         for name, value in details.settings.items()
     ]
+
+
+def describe_changed_settings(details: AnalysisDetails) -> str:
+    """Raporun başında görünen uyarı; bütün eşikler varsayılansa boş metin."""
+    if not details.changed_settings:
+        return ""
+    names = ", ".join(config.setting_label(name) for name in list(details.changed_settings)[:_MAX_CHANGED_NAMES])
+    more = len(details.changed_settings) - _MAX_CHANGED_NAMES
+    return (
+        f"Varsayılandan farklı {len(details.changed_settings)} eşik kullanıldı: {names}"
+        + (f" ve {more} tane daha" if more > 0 else "")
+        + ". Sonuçlar varsayılan eşiklerle üretilmiş bir raporla doğrudan karşılaştırılamaz."
+    )
 
 
 def format_risk_level(risk_level: str, details: AnalysisDetails, capture_notes: Sequence[str] = ()) -> str:

@@ -1003,6 +1003,14 @@ def current_settings() -> dict[str, Any]:
     }
 
 
+_DEFAULT_SETTINGS: dict[str, Any] = current_settings()
+
+
+def changed_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    """Verilen ayarlardan varsayılanı değiştirilmiş olanlar (ad -> VARSAYILAN değer)."""
+    return {name: _DEFAULT_SETTINGS[name] for name, value in settings.items() if value != _DEFAULT_SETTINGS[name]}
+
+
 def setting_label(name: str) -> str:
     """Ayarın raporda görünen Türkçe açıklaması."""
     return _REPORTED_SETTINGS.get(name, name)
