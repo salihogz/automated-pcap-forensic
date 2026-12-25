@@ -45,3 +45,12 @@ def read_stratum(payload: bytes) -> StratumMessage | None:
     if method == b"job" and b'"blob"' in line and b'"job_id"' in line:
         return StratumMessage("job", False)
     return None
+
+
+def starts_stratum(payload: bytes) -> bool:
+    return payload[:1] == b"{"
+
+
+def measure_stratum(payload: bytes) -> tuple[int, int | None]:
+    """Çağrı satır sonunda biter; yöntem adı ilk `_MAX_SCAN` baytta aranır."""
+    return int(b"\n" not in payload and len(payload) < _MAX_SCAN), None

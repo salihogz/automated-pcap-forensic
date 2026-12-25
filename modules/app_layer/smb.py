@@ -2,9 +2,9 @@
 """
 Automated PCAP Forensic Analysis Tool - SMB komutları (TCP 445 ve 139).
 
-Yalnız tek paketin içindeki, çerçevesi paketin başında başlayan mesajlar okunur; TCP
-parçaları birleştirilmez. Büyük bir WRITE'ın kuyruğundan sonra gelen istek bu yüzden
-görünmez. Şifreli (SMB3) ve sıkıştırılmış mesajların içeriği okunamaz, None döner.
+Çerçevesi verilen baytların başında başlayan mesajlar okunur; bölünmüş mesajı
+`message_streams` birleştirir. Şifreli (SMB3) ve sıkıştırılmış mesajların içeriği
+okunamaz, None döner.
 """
 import struct
 from collections.abc import Iterator
@@ -27,6 +27,8 @@ _MAX_ANDX = 4  # gerçek zincirler 1-2 halka
 _MAX_DIALECTS = 16
 _MAX_DIALECT_LENGTH = 32
 _MAX_PATH_LENGTH = 512
+# Yol taşıyan istekler birkaç yüz bayttır; bundan uzun çerçeve beklenmez.
+_MAX_AWAITED = 8192
 
 _NOT_FINISHED = frozenset({0xC0000016})  # "devam et": oturum açmanın olağan ilk yanıtı
 _FIRST_ERROR = 0xC0000000
@@ -277,3 +279,27 @@ def read_smb(payload: bytes) -> SmbMessage | None:
             if len(commands) >= _MAX_COMMANDS:
                 return SmbMessage(tuple(commands))
     return SmbMessage(tuple(commands)) if commands else None
+
+
+def starts_smb(payload: bytes) -> bool:
+    """Yük okunabilir bir SMB çerçevesinin başı olabilir mi? Bazı istemciler 4 baytlık öneki ayrı gönderir."""
+    if payload[0] != 0:
+        return False
+    magic = bytes(payload[_FRAME_HEADER : _FRAME_HEADER + 4])
+    return _SMB1_MAGIC.startswith(magic) or _SMB2_MAGIC.startswith(magic)
+
+
+def measure_smb(payload: bytes) -> tuple[int, int | None]:
+    """(son çerçevenin eksik baytı, bütün çerçevelerin toplam uzunluğu).
+
+    Uzun çerçeve dosya verisidir (READ, WRITE); beklenmez, yalnız nerede bittiği söylenir.
+    """
+    offset, total = 0, len(payload)
+    while offset < total:
+        if total - offset < _FRAME_HEADER:
+            return _FRAME_HEADER - (total - offset), None
+        end = offset + _FRAME_HEADER + int.from_bytes(payload[offset + 1 : offset + _FRAME_HEADER])
+        if end > total:
+            return (0 if end - offset > _MAX_AWAITED else end - total), end
+        offset = end
+    return 0, offset

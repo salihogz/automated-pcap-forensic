@@ -15,6 +15,7 @@ ya da kurbanın parolası oraya düşmemeli. Tanınmayan bir alan adıyla gönde
 maskelenemez, bu yüzden alan adı listesi bilerek geniştir.
 """
 import re
+import zlib
 from dataclasses import dataclass
 from urllib.parse import unquote, unquote_to_bytes
 
@@ -31,6 +32,7 @@ _MAX_FILENAME = 255
 # 18 basamak int64'e sığar; daha uzunu uydurmadır ve dışa aktarımı bozabilir.
 _MAX_LENGTH_DIGITS = 18
 _MAGIC_LENGTH = 8
+_MAX_TRACKED_BODY = 65_536
 
 _REQUEST_START = re.compile(rb"([A-Z][A-Z_-]{2,19}) +")
 _REQUEST_VERSION = re.compile(rb"[ \t]+HTTP/1\.\d[ \t]*\r?\Z")
@@ -41,9 +43,13 @@ _COMMON_METHODS = frozenset({
 })
 _TARGET_STARTS = (b"/", b"http://", b"https://")
 _HEAD_END = re.compile(rb"\n\r?\n")
-_CHUNK_SIZE = re.compile(rb"[0-9A-Fa-f]{1,8}[ \t]*(?:;[^\r\n]{0,128})?\r?\n")
+_CHUNK_SIZE = re.compile(rb"(?:\r?\n)?([0-9A-Fa-f]{1,8})[ \t]*(?:;[^\r\n]{0,128})?\r?\n")
+# Gövdenin maskeleme ve kesme için okunan ham kısmı.
+_BODY_READ = MAX_BODY + _MAX_TARGET
+_COMPRESSED = frozenset({b"gzip", b"x-gzip", b"deflate"})
 _STORED_HEADERS = frozenset({
     b"host", b"user-agent", b"content-type", b"content-length", b"content-disposition", b"transfer-encoding",
+    b"content-encoding",
 })
 # Cookie burada yok: neredeyse her istekte var, "açıkta parola" anlamına gelmez.
 # Değeri yine de saklanmaz.
@@ -131,13 +137,15 @@ class HttpMessage:
     content_length: int | None = None
     # Yalnız istekte dolar; yanıt gövdesi başkasının verisidir ve kuralların işine yaramaz.
     body_start: str = ""
-    # Yalnız yanıtta dolar. Sıkıştırılmış gövde açılmaz (zip bombası), gzip imzası görünür.
+    # Yalnız yanıtta dolar. Sıkıştırılmış yanıt açılmaz, gzip imzası görünür.
     body_magic: bytes = b""
     disposition_filename: str | None = None
     has_credentials: bool = False
     masked_value_suspicious: bool = False
     # Saldırı izi taşıyan diğer başlıklar (ad, değer): Cookie, Referer, X-Forwarded-For...
     suspect_headers: tuple[tuple[str, str], ...] = ()
+    # Yanıt beklemeden aynı pakette gönderilen sonraki mesajlar (pipelining).
+    followers: tuple[HttpMessage, ...] = ()
 
 
 def escape_text(text: str) -> str:
@@ -247,26 +255,57 @@ def _read_suspect_headers(head: bytes) -> tuple[tuple[str, str], ...]:
     return tuple(found)
 
 
-def body_shortfall(payload: bytes | bytearray) -> int:
-    """Mesajın kurallara gereken kısmı için daha kaç bayt gerekiyor? 0 ya da eksi: yeterli.
+def _skip_blank_lines(payload: bytes | bytearray) -> int:
+    """İstekten önceki boş satırların uzunluğu; sunucular bunları yok sayar (RFC 9112 2.2)."""
+    return len(payload) - len(payload.lstrip(b"\r\n")) if payload[:1] in (b"\r", b"\n") else 0
 
-    Başlık bitmediyse uzunluk bilinemez, en az bir bayt istenir.
+
+def _read_chunks(body: bytes, limit: int) -> tuple[bytes, int | None]:
+    """(parça başlıkları çıkarılmış ilk `limit` bayt, gövdenin bittiği yer ya da None)."""
+    data = bytearray()
+    offset = 0
+    while len(data) < limit and (head := _CHUNK_SIZE.match(body, offset)):
+        size = int(head.group(1), 16)
+        if not size:
+            end = body.find(b"\n", head.end())  # son boş satır
+            return bytes(data), end + 1 if end >= 0 else None
+        data += body[head.end():min(head.end() + size, head.end() + limit - len(data))]
+        offset = head.end() + size
+    return bytes(data), None
+
+
+def measure_http(payload: bytes | bytearray) -> tuple[int, int | None]:
+    """(mesajın kurallara gereken kısmı için eksik bayt, mesajın toplam uzunluğu).
+
+    Eksik 0 ya da eksiyse mesaj okunabilir. Başlık bitmediyse uzunluk bilinemez ve en az
+    bir bayt istenir. Mesajın nerede bittiği bilinmiyorsa uzunluk None'dır.
     """
-    boundary = _HEAD_END.search(payload, 0, MAX_HEAD)
+    skipped = _skip_blank_lines(payload)
+    boundary = _HEAD_END.search(payload, skipped, skipped + MAX_HEAD)
     if boundary is None:
-        return 1 if len(payload) < MAX_HEAD else 0
-    headers, _ = _read_headers(bytes(payload[:boundary.start()]), complete=True)
-    is_response = payload.startswith(b"HTTP/")
-    if is_response and payload[9:12] in (b"204", b"304"):
-        return 0
-    have = len(payload) - boundary.end()
+        return (1 if len(payload) - skipped < MAX_HEAD else 0), None
+    head_end = boundary.end()
+    headers, _ = _read_headers(bytes(payload[skipped:boundary.start()]), complete=True)
+    is_response = payload.startswith(b"HTTP/", skipped)
+    status = bytes(payload[skipped + 9:skipped + 12])
+    if is_response and (status in (b"204", b"304") or status[:1] == b"1"):
+        return 0, head_end
+    have = len(payload) - head_end
     wanted = _MAGIC_LENGTH if is_response else MAX_BODY
     if b"chunked" in headers.get(b"transfer-encoding", b"").lower():
-        return 0 if payload.endswith(b"0\r\n\r\n") else wanted + 16 - have
+        data, end = _read_chunks(bytes(payload[head_end:]), wanted)
+        if end is not None:
+            return 0, head_end + end
+        return int(len(data) < wanted), None
     length = headers.get(b"content-length", b"")
     if not length.isdigit() or len(length) > _MAX_LENGTH_DIGITS:
-        return wanted - have if is_response and not length and have == 0 and payload[9:10] == b"2" else 0
-    return min(int(length), wanted) - have
+        if not is_response:
+            return 0, head_end
+        return (wanted if not length and not have and status[:1] == b"2" else 0), None
+    # Uzun indirmenin bittiği yer izlenmez: her paketine bakmak ayrıştırmayı yavaşlatır,
+    # sonraki yanıt ise zaten kendi satırıyla tanınır.
+    is_long = is_response and int(length) > _MAX_TRACKED_BODY
+    return min(int(length), wanted) - have, None if is_long else head_end + int(length)
 
 
 def _read_headers(head: bytes, complete: bool) -> tuple[dict[bytes, bytes], bool]:
@@ -304,6 +343,16 @@ def _read_filename(raw: bytes | None) -> str | None:
     return escape_text(name)[:_MAX_FILENAME] or None
 
 
+def _decompress(body: bytes) -> bytes:
+    """İstek gövdesinin açılmış başı. Çıktı sınırlıdır: zip bombası belleği dolduramaz."""
+    for window in (zlib.MAX_WBITS | 32, -zlib.MAX_WBITS):  # gzip/zlib, sonra başlıksız deflate
+        try:
+            return zlib.decompressobj(window).decompress(body, _BODY_READ) or body
+        except zlib.error:
+            continue
+    return body
+
+
 def _read_request_line(payload: bytes) -> tuple[bytes, bytes] | None:
     """(yöntem, ham hedef); satır HTTP/1.x isteği değilse None."""
     match = _REQUEST_START.match(payload)
@@ -322,9 +371,16 @@ def _read_request_line(payload: bytes) -> tuple[bytes, bytes] | None:
     return None
 
 
+def has_start_line(payload: bytes | bytearray) -> bool:
+    """Yük okunabilir bir istek ya da yanıt satırıyla mı başlıyor? (`read_http`ten ucuz)"""
+    return _RESPONSE_START.match(payload) is not None or _read_request_line(payload) is not None
+
+
 def read_http(payload: bytes) -> HttpMessage | None:
     """Yük HTTP/1.x istek ya da yanıtıyla başlıyorsa alanlarını, değilse None döndürür."""
     # Milyonlarca şifreli pakette çağrılır: ilk bayt büyük harf değilse hemen çık.
+    if payload[:1] in (b"\r", b"\n"):
+        payload = payload[_skip_blank_lines(payload):]
     if not payload or not 65 <= payload[0] <= 90:
         return None
     response = _RESPONSE_START.match(payload)
@@ -335,9 +391,13 @@ def read_http(payload: bytes) -> HttpMessage | None:
     boundary = _HEAD_END.search(payload, 0, MAX_HEAD)
     head = payload[:boundary.start() if boundary else MAX_HEAD]
     headers, has_credentials = _read_headers(head, complete=boundary is not None)
-    body = payload[boundary.end():boundary.end() + MAX_BODY + _MAX_TARGET] if boundary else b""
-    if b"chunked" in headers.get(b"transfer-encoding", b"").lower() and (chunk := _CHUNK_SIZE.match(body)):
-        body = body[chunk.end():]  # yoksa dosya imzası yerine parça uzunluğu okunurdu
+    body = payload[boundary.end():] if boundary else b""
+    if b"chunked" in headers.get(b"transfer-encoding", b"").lower():
+        # Yoksa dosya imzası yerine parça uzunluğu okunur, bölünen anahtar kelime görünmezdi.
+        body = _read_chunks(body, _BODY_READ)[0] or body
+    body = body[:_BODY_READ]
+    if request is not None and headers.get(b"content-encoding", b"").lower() in _COMPRESSED:
+        body = _decompress(body)
 
     def text(name: bytes, limit: int) -> str | None:
         value = headers.get(name)

@@ -732,6 +732,9 @@ SUPPORTED_EXTENSIONS = (".pcap", ".pcapng", ".cap")
 # Kırpılmış (tcpdump -s 64) paketlerin payı bunu aşınca rapora not düşülür. Yükü okuyan
 # kurallar o paketlerde susar; tek tük kırpılmış paket (büyük boşaltma çerçevesi) sıradandır.
 SNAPPED_PACKET_NOTE_RATIO: float = 0.05
+# Kalanı hiç gelmeyen IP parçasını alıcı da atar; gerçek bir günlük kayıtta 4 / 373.000 pakette
+# görüldü. Pay bunu aşarsa yakalama paket kaybetmiştir ve rapora not düşülür.
+INCOMPLETE_FRAGMENT_NOTE_RATIO: float = 0.01
 
 # --------------------------------------------------------------------
 # Büyük capture uyarı eşiği
@@ -779,9 +782,12 @@ PROTOCOL_MAP = {
     58: "ICMPv6",
     88: "EIGRP",
     89: "OSPF",
+    97: "EtherIP",
     103: "PIM",
     112: "VRRP",
+    115: "L2TPv3",
     132: "SCTP",
+    137: "MPLS-in-IP",
 }
 
 DNS_QTYPE_MAP = {

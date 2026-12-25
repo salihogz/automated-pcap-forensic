@@ -81,7 +81,7 @@ def _collect_activity(ctx: DetectionContext) -> dict[str, _Activity]:
         activity.targets.add(packet.dst_ip)
         activity.ports.add(packet.dst_port)
         activity.tools.add(tool)
-        activity.request_count += 1
+        activity.request_count += 1 + len(message.followers)
         activity.first_seen = min(activity.first_seen, packet.epoch_time)
         activity.last_seen = max(activity.last_seen, packet.epoch_time)
     return activities

@@ -8,6 +8,7 @@ belleği tüketirdi; burada her yönün yalnız el sıkışma başlangıcı, sı
 """
 from collections.abc import Hashable
 
+from modules.app_layer.segments import SEQUENCE_SPACE, SegmentBuffer
 from modules.app_layer.tls import (
     CLIENT_HELLO,
     HANDSHAKE_RECORD,
@@ -22,15 +23,12 @@ from modules.app_layer.tls import (
 MAX_STREAM_BYTES = 16_384
 # En kötü durumda 4096 x 16 KB = 64 MB. Aynı anda yarım duran el sıkışma sayısı çok daha azdır.
 MAX_CONNECTIONS = 4096
-# Bir baytlık binlerce sırasız parçayla sözlük şişirilemesin.
-_MAX_PENDING_SEGMENTS = 64
 # Başlangıcı görülmemiş yönde bekletilen parça: TLS olmayan her bağlantının ilk
 # paketleri de buraya düşer, bu yüzden hem parça hem bağlantı sayısı küçük tutulur.
 _MAX_WAITING_SEGMENTS = 3
 _MAX_WAITING_CONNECTIONS = 1024
 _MAX_FINISHED = 65_536
 
-_SEQUENCE_SPACE = 1 << 32
 _MAX_RECORD = 16_384 + 2048
 # Sürüm, rastgele değer ve boş alanlar. AES-GCM ile şifreli Finished kaydı 8 baytlık sayaçla
 # başlar; sayacın ilk baytı 1/2 olunca "uzunluğu 0 olan hello" gibi görünüyordu.
@@ -52,14 +50,12 @@ def _starts_handshake(payload: bytes) -> bool:
 
 
 class _Direction:
-    """Tek yönün birleştirme durumu. Sıradaki veri hemen işlenir, yalnız sırasız parça saklanır."""
+    """Tek yönün birleştirme durumu; sıralamayı `SegmentBuffer` yapar."""
 
-    __slots__ = ("done", "handshake", "header", "message_end", "pending", "received", "record_left", "start")
+    __slots__ = ("done", "handshake", "header", "message_end", "record_left", "segments")
 
     def __init__(self, start: int) -> None:
-        self.start = start
-        self.received = 0
-        self.pending: dict[int, bytes] = {}
+        self.segments = SegmentBuffer(start, MAX_STREAM_BYTES)
         self.header = bytearray()
         self.record_left = 0
         self.handshake = bytearray()
@@ -67,39 +63,13 @@ class _Direction:
         self.done = False
 
     def feed(self, seq: int, payload: bytes) -> bytes | None:
-        offset = (seq - self.start) % _SEQUENCE_SPACE
-        if offset >= _SEQUENCE_SPACE // 2:
-            offset -= _SEQUENCE_SPACE
-        if offset < 0:
-            payload, offset = payload[-offset:], 0
-        payload = payload[:max(0, MAX_STREAM_BYTES - offset)]
-        if offset > self.received:
-            self._hold(offset, payload)
+        fresh = self.segments.feed(seq, payload)
+        if not fresh:
             return None
-        result = self._append(offset, payload)
-        while not self.done and self.pending:
-            offset = min(self.pending)
-            if offset > self.received:
-                break
-            result = self._append(offset, self.pending.pop(offset))
-        return result
-
-    def _hold(self, offset: int, payload: bytes) -> None:
-        """Boşluğun ötesindeki parçayı saklar; aynı yerden başlayanların uzunu kalır."""
-        known = len(self.pending.get(offset, b""))
-        if len(payload) <= known or (not known and len(self.pending) >= _MAX_PENDING_SEGMENTS):
-            return
-        # Örtüşen parçalarla yön başına bellek sınırı aşılmasın.
-        if sum(map(len, self.pending.values())) - known + len(payload) <= MAX_STREAM_BYTES - self.received:
-            self.pending[offset] = payload
-
-    def _append(self, offset: int, payload: bytes) -> bytes | None:
-        fresh = payload[self.received - offset:]  # daha önce gelen bayt değiştirilmez
-        self.received += len(fresh)
         self._read_records(fresh)
         if not self.done:
             self._read_messages()
-        if self.received >= MAX_STREAM_BYTES:
+        if self.segments.received >= MAX_STREAM_BYTES:
             self.done = True
         # Hiç mesaj tamamlanmadıysa sonuç yok. Sınırda kesilen zincirin yaprağı ise okunabilir.
         return bytes(self.handshake) if self.done and self.message_end else None
@@ -189,7 +159,7 @@ class HandshakeAssembler:
             return None                           # paketlerin büyük çoğunluğu buradan çıkar
         direction = self._active.get(key)
         if direction is not None and not (
-            starts and (seq - direction.start) % _SEQUENCE_SPACE >= MAX_STREAM_BYTES
+            starts and (seq - direction.segments.start) % SEQUENCE_SPACE >= MAX_STREAM_BYTES
         ):
             return self._advance(key, direction, seq, payload)
         if not starts:
@@ -212,7 +182,7 @@ class HandshakeAssembler:
         result = direction.feed(seq, payload)
         if direction.done:
             del self._active[key]
-            _remember(self._finished, key, direction.start, _MAX_FINISHED)
+            _remember(self._finished, key, direction.segments.start, _MAX_FINISHED)
         return result
 
     def _wait(self, key: Hashable, seq: int, payload: bytes) -> None:

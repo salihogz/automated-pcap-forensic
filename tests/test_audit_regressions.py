@@ -473,8 +473,7 @@ def _assemble(*segments):
         _, message = assembler.feed("k", sequence, payload)
         if message is not None:
             messages[position] = message
-    assembler.flush()
-    return messages | dict(assembler.completed)
+    return messages | dict(assembler.settle(messages.get))
 
 
 @pytest.mark.parametrize("cut", [1, 3, 12, 40, len(HEAD), len(HEAD) + 20])
@@ -510,7 +509,7 @@ def test_other_protocols_are_released():
     assembler = HttpAssembler()
     for sequence, byte in enumerate(b"PASSWORD=not http at all, really"):
         assembler.feed("k", sequence, bytes([byte]))
-    assert not assembler.waiting and not assembler.completed
+    assert not assembler.tracked and not list(assembler.settle(lambda _position: None))
 
 
 def test_split_attack_reaches_the_rules_with_its_own_time(tmp_path):

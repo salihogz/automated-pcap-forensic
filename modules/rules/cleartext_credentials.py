@@ -6,6 +6,7 @@ from collections import defaultdict
 from typing import Final
 
 from modules.app_layer.http import HttpMessage
+from modules.app_layer.http_streams import split_messages
 from modules.models import PacketInfo, ThreatFinding, ThreatSeverity
 from modules.rules.context import DetectionContext
 from modules.rules.http_common import has_password_field
@@ -66,9 +67,10 @@ def detect_cleartext_credentials(ctx: DetectionContext) -> list[ThreatFinding]:
             or packet.src_ip is None or packet.dst_ip is None or packet.dst_port is None
         ):
             continue
-        if places := _find_places(message):
-            found_requests.append((packet, places))
-            servers_by_client[packet.src_ip].add(packet.dst_ip)
+        for request in split_messages(message):
+            if places := _find_places(request):
+                found_requests.append((packet, places))
+                servers_by_client[packet.src_ip].add(packet.dst_ip)
 
     # Çok sunucuya gönderen istemci tek bulguda toplanır, ötekiler servis başına.
     found_requests.sort(key=lambda item: item[0].epoch_time)

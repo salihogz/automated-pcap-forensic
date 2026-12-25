@@ -10,11 +10,12 @@ belirsizlik başlayınca o bağlantıda eşleştirme tamamen bırakılır.
 import re
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Final
 from urllib.parse import unquote
 
 from modules.app_layer.http import HttpMessage, escape_text
+from modules.app_layer.http_streams import split_messages
 from modules.models import PacketInfo
 from modules.rules.connections import ConnectionKey, connection_key, is_initial_syn
 
@@ -47,43 +48,84 @@ class HttpExchange:
 
 @dataclass(slots=True)
 class _Connection:
-    pending: PacketInfo | None = None
+    pending: tuple[PacketInfo, HttpMessage] | None = None
+    # Tek pakette art arda gönderilmiş istekler ve şimdiye kadar gelen yanıtları.
+    batch: list[tuple[PacketInfo, HttpMessage]] = field(default_factory=list)
+    answers: list[tuple[PacketInfo, HttpMessage]] = field(default_factory=list)
     # True ise hangi yanıtın hangi isteğe ait olduğu artık bilinemez.
     lost: bool = False
     last_response: HttpMessage | None = None
 
 
-def _unpaired_request(packet: PacketInfo) -> HttpExchange:
+def _unpaired_request(item: tuple[PacketInfo, HttpMessage]) -> HttpExchange:
+    packet, message = item
     return HttpExchange(
-        packet.src_ip, packet.src_port, packet.dst_ip, packet.dst_port, packet.epoch_time, packet.app, None
+        packet.src_ip, packet.src_port, packet.dst_ip, packet.dst_port, packet.epoch_time, message, None
     )
 
 
-def _read_request(state: _Connection, packet: PacketInfo) -> list[HttpExchange]:
+def _read_batch(state: _Connection, packet: PacketInfo, messages: list[HttpMessage]) -> list[HttpExchange]:
+    """Tek pakette gelen birden çok istek (pipelining)."""
+    exchanges = _close_batch(state)
+    if state.pending is not None or state.lost:
+        for message in messages:
+            exchanges += _read_request(state, packet, message)
+        return exchanges
+    state.batch = [(packet, message) for message in messages]
+    return exchanges
+
+
+def _read_batch_answer(state: _Connection, packet: PacketInfo, response: HttpMessage) -> list[HttpExchange]:
+    """Yanıtlar istek sırasıyla gelir; biri eksikse kalanı kaymış olur. Bu yüzden hepsi gelmeden eşlenmez."""
+    if response.status is not None and 100 <= response.status < 200:
+        return []
+    state.answers.append((packet, response))
+    if len(state.answers) < len(state.batch):
+        return []
+    pairs = list(zip(state.batch, state.answers, strict=True))
+    state.batch, state.answers = [], []
+    return [replace(_unpaired_request(request), response=answer) for request, (_, answer) in pairs]
+
+
+def _close_batch(state: _Connection) -> list[HttpExchange]:
+    """Yanıtları tamamlanmamış istekleri eşsiz verir."""
+    if not state.batch:
+        return []
+    exchanges = [_unpaired_request(item) for item in state.batch] + [
+        HttpExchange(
+            packet.dst_ip, packet.dst_port, packet.src_ip, packet.src_port, packet.epoch_time, None, response
+        )
+        for packet, response in state.answers
+    ]
+    state.batch, state.answers, state.lost = [], [], True
+    return exchanges
+
+
+def _read_request(state: _Connection, packet: PacketInfo, message: HttpMessage) -> list[HttpExchange]:
     waiting = state.pending
-    if waiting is not None and (waiting.src_ip, waiting.src_port, waiting.app) == (
-        packet.src_ip, packet.src_port, packet.app
+    # Aynı pakette iki kez duran istek yeniden iletim değildir, art arda gönderilmiştir.
+    if waiting is not None and waiting[0] is not packet and (waiting[0].src_ip, waiting[0].src_port, waiting[1]) == (
+        packet.src_ip, packet.src_port, message
     ):
         return []  # yeniden iletim ya da iki kez yakalanmış paket (SPAN portu)
     if waiting is None and not state.lost:
-        state.pending = packet
+        state.pending = packet, message
         return []
     # Yanıt gelmeden ikinci istek: ya art arda gönderim (pipelining) ya da yakalanamamış
     # bir yanıt. İkisi ayırt edilemez; sonraki yanıtlar bir kaymış olabilir.
     state.pending, state.lost = None, True
-    return [_unpaired_request(item) for item in (waiting, packet) if item is not None]
+    return [_unpaired_request(item) for item in (waiting, (packet, message)) if item is not None]
 
 
-def _read_response(state: _Connection, packet: PacketInfo) -> list[HttpExchange]:
-    response = packet.app
+def _read_response(state: _Connection, packet: PacketInfo, response: HttpMessage) -> list[HttpExchange]:
     if response.status is not None and 100 <= response.status < 200:
         return []  # ara yanıt (100 Continue); asıl yanıt arkadan gelir
     repeated = state.last_response == response
     state.last_response = response
     request = state.pending
-    if request is not None and (request.src_ip, request.src_port) == (packet.dst_ip, packet.dst_port):
+    if request is not None and (request[0].src_ip, request[0].src_port) == (packet.dst_ip, packet.dst_port):
         state.pending = None
-        epoch_time, message = request.epoch_time, request.app
+        epoch_time, message = request[0].epoch_time, request[1]
     else:
         epoch_time, message = packet.epoch_time, None
     return [HttpExchange(
@@ -120,12 +162,25 @@ def pair_exchanges(packets: list[PacketInfo]) -> list[HttpExchange]:
         key = connection_key(packet)
         if not isinstance(packet.app, HttpMessage):
             finished = connections.pop(key, None)
-            if finished is not None and finished.pending is not None:
-                exchanges.append(_unpaired_request(finished.pending))
+            if finished is not None:
+                exchanges += _close_batch(finished)
+                if finished.pending is not None:
+                    exchanges.append(_unpaired_request(finished.pending))
             continue
         state = connections.setdefault(key, _Connection())
-        exchanges += (_read_response if packet.app.is_response else _read_request)(state, packet)
-    exchanges += [_unpaired_request(state.pending) for state in connections.values() if state.pending is not None]
+        messages = split_messages(packet.app)
+        if len(messages) > 1 and not packet.app.is_response:
+            exchanges += _read_batch(state, packet, messages)
+            continue
+        for message in messages:
+            if not message.is_response:
+                exchanges += _close_batch(state) + _read_request(state, packet, message)
+            else:
+                exchanges += (_read_batch_answer if state.batch else _read_response)(state, packet, message)
+    for state in connections.values():
+        exchanges += _close_batch(state)
+        if state.pending is not None:
+            exchanges.append(_unpaired_request(state.pending))
     exchanges.sort(key=lambda exchange: exchange.epoch_time)
     return exchanges
 

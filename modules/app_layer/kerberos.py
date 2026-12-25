@@ -5,9 +5,9 @@ Automated PCAP Forensic Analysis Tool - Kerberos KDC mesajları (TCP/UDP 88).
 Bilet ve şifreli içerik SAKLANMAZ (ikisi de çevrimdışı parola kırmaya yarar); yalnız mesaj
 türü, hata kodu, adlar ve şifreleme türleri döner.
 
-TCP parçaları birleştirilmez. TGS-REQ'te bilet istek gövdesinden ÖNCE gelir, bu yüzden
-TCP'de gövde çoğu kez ikinci parçada kalır ve servis adı boş döner. TGS-REP'te ad ve
-bilet şifrelemesi baştadır; kural bu yüzden yanıta bakmalıdır.
+Bölünmüş TCP mesajını `message_streams` birleştirir. Kayıtta kalanı eksikse TGS-REQ'te
+bilet istek gövdesinden ÖNCE geldiği için servis adı boş döner. TGS-REP'te ad ve bilet
+şifrelemesi baştadır; kural bu yüzden yanıta bakar.
 """
 from dataclasses import dataclass
 
@@ -204,3 +204,21 @@ def read_kerberos(message: bytes) -> KerberosMessage | None:
         service_name=_principal(message, service), realm=_text(message, realm), requested_etypes=requested,
         ticket_etype=ticket_etype, reply_etype=reply_etype, has_preauth=has_preauth,
     )
+
+
+def starts_kerberos(payload: bytes) -> bool:
+    """TCP yükü bir KDC mesajının başı olabilir mi? Uzunluk öneki ayrı parçada gelebilir."""
+    if payload[0] in _MESSAGES:
+        return True
+    return payload[0] == 0 and (len(payload) <= _LENGTH_PREFIX or payload[_LENGTH_PREFIX] in _MESSAGES)
+
+
+def measure_kerberos(payload: bytes) -> tuple[int, int | None]:
+    """(mesajın eksik baytı, toplam uzunluğu)."""
+    if payload[0] in _MESSAGES:
+        element = _read_element(payload, 0, len(payload))
+        return (1, None) if element is None else (element[2] - len(payload), element[2])
+    if len(payload) < _LENGTH_PREFIX:
+        return _LENGTH_PREFIX - len(payload), None
+    end = _LENGTH_PREFIX + int.from_bytes(payload[:_LENGTH_PREFIX])
+    return end - len(payload), end

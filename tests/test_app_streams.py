@@ -37,7 +37,7 @@ def feed_all(assembler: HandshakeAssembler, segments: list[tuple[int, bytes]], k
 def held_bytes(assembler: HandshakeAssembler) -> int:
     """Birleştiricinin o an sakladığı yük miktarı."""
     active = sum(
-        len(item.handshake) + sum(map(len, item.pending.values())) for item in assembler._active.values()
+        len(item.handshake) + sum(map(len, item.segments.pending.values())) for item in assembler._active.values()
     )
     return active + sum(len(data) for items in assembler._waiting.values() for _, data in items)
 
@@ -229,7 +229,7 @@ def test_memory_per_direction_is_bounded():
     assembler.feed("kucuk", 0, record(CLIENT)[:100])
     for number in range(400):
         assembler.feed("kucuk", 200 + 2 * number, b"x")
-    assert len(assembler._active["kucuk"].pending) == 64
+    assert len(assembler._active["kucuk"].segments.pending) == 64
 
 
 def test_finished_table_is_bounded(monkeypatch: pytest.MonkeyPatch):
