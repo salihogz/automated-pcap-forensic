@@ -27,7 +27,7 @@ LOGS_DIR = BASE_DIR / "logs"
 
 # Tek sürüm kaynağı. Üç ayrı yerde üç farklı değer duruyordu; rapordaki "Araç Sürümü" adli
 # belgenin parçasıdır.
-TOOL_VERSION = "1.5.0"
+TOOL_VERSION = "1.6.0"
 
 # ==========================
 # General Statistics
