@@ -491,6 +491,54 @@ UPDATE_SNAPSHOT=1 pytest tests/test_reporter.py -k snapshot
 - **Tunnels** (GRE, IP-in-IP, VXLAN, GENEVE, GTP-U, MPLS...) are reported by their outer addresses. The inner connections are not analysed, and the report says how many packets that concerns.
 - **IPv6 direction is inferred.** Without NAT, "inside" cannot be read from the address, so IPv6 exfiltration is reported as HIGH rather than CRITICAL.
 
+### Which rule fired on which captures
+
+**This is not an independent accuracy figure.** The rules and thresholds were tuned on these same captures, so the table shows what the rules do, not how they will do on your network. It counts captures (not findings) from the 101 labelled ones: 73 with an attack, malware or unwanted software, and 28 with normal traffic. Most attack captures hold one or two kinds of attack, so a low number does not mean a miss.
+
+| Rule | Attack: MEDIUM or above | Attack: LOW/INFO only | Normal: MEDIUM or above | Normal: LOW/INFO only |
+|---|---|---|---|---|
+| `SEC-AMPLIFICATION-001` | 4 | – | – | – |
+| `SEC-BEACON-001` | – | 6 | – | 2 |
+| `SEC-CLEARTEXT-CRED-001` | 6 | 1 | – | 1 |
+| `SEC-DGA-001` | – | – | 1 | – |
+| `SEC-DGA-002` | – | 14 | – | 12 |
+| `SEC-DNS-REBIND-001` | – | 1 | – | – |
+| `SEC-DNS-SPOOF-001` | – | – | – | 3 |
+| `SEC-DNS-TUNNEL-001` | 12 | – | – | – |
+| `SEC-EXE-DOWNLOAD-001` | 7 | – | – | – |
+| `SEC-EXFIL-001` | 2 | – | – | – |
+| `SEC-EXPOSED-DB-001` | 2 | – | – | – |
+| `SEC-EXPOSED-REMOTE-001` | 2 | – | – | – |
+| `SEC-FAILED-TCP-001` | 11 | – | – | – |
+| `SEC-FILE-MISMATCH-001` | 5 | – | – | – |
+| `SEC-HOST-SWEEP-001` | 8 | – | – | – |
+| `SEC-ICMP-FLOOD-001` | 2 | – | – | – |
+| `SEC-ICMP-TUNNEL-001` | 2 | – | – | – |
+| `SEC-LATERAL-001` | 2 | – | – | – |
+| `SEC-LOGIN-BURST-001` | 11 | – | 1 | – |
+| `SEC-LOGIN-SPRAY-001` | 2 | – | – | – |
+| `SEC-LONG-DOMAIN-001` | – | 11 | – | 10 |
+| `SEC-NXDOMAIN-001` | – | 2 | – | – |
+| `SEC-ODD-PORT-001` | – | 6 | – | 2 |
+| `SEC-OLD-TLS-001` | – | 4 | – | 6 |
+| `SEC-P2P-001` | – | 2 | – | – |
+| `SEC-PING-SWEEP-001` | – | 2 | – | 1 |
+| `SEC-PORT-SCAN-001` | 13 | – | – | – |
+| `SEC-SLOW-EXFIL-001` | 1 | – | – | – |
+| `SEC-SLOWLORIS-001` | 1 | – | – | – |
+| `SEC-SMBV1-001` | – | 11 | – | 1 |
+| `SEC-SNMP-DEFAULT-001` | – | 3 | – | 1 |
+| `SEC-SPAM-001` | 5 | – | 1 | – |
+| `SEC-STEALTH-SCAN-001` | 7 | – | – | – |
+| `SEC-SYN-SCAN-001` | 6 | – | – | – |
+| `SEC-TCP-FLOOD-001` | 2 | – | – | – |
+| `SEC-UDP-FLOOD-001` | 5 | – | – | – |
+| `SEC-WEB-TOOL-001` | – | 1 | – | – |
+
+The three normal captures with a finding of MEDIUM or above are the ones described above: a busy mail server (spam), a crawler resolving a million names (DGA) and a capture that really contains RDP password guessing (login burst).
+
+These 22 rules found nothing in the labelled captures, because no capture contains what they look for. They were checked with other public captures, lab traffic or generated packets only: `SEC-ARP-SPOOF-001`, `SEC-BAD-CERT-001`, `SEC-CMDI-001`, `SEC-CRYPTOMINING-001`, `SEC-DHCP-STARVE-001`, `SEC-KERBEROAST-001`, `SEC-KERBEROS-BRUTE-001`, `SEC-LLMNR-POISON-001`, `SEC-LOG4SHELL-001`, `SEC-RANSOMWARE-SMB-001`, `SEC-REMOTE-EXEC-001`, `SEC-REMOTE-TOOL-001`, `SEC-ROGUE-DHCP-001`, `SEC-ROGUE-RA-001`, `SEC-SQLI-001`, `SEC-SYN-FLOOD-001`, `SEC-TOR-001`, `SEC-TRAVERSAL-001`, `SEC-WEB-LOGIN-001`, `SEC-WEB-SCAN-001`, `SEC-WEBSHELL-001`, `SEC-XSS-001`.
+
 ### Memory on very large captures
 
 Parsing streams the file (`RawPcapReader`, never `rdpcap`), but the resulting `PacketInfo` objects are all held in memory, because the detection rules need to see the whole capture.
