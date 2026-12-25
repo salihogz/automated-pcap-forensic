@@ -163,10 +163,18 @@ def describe_partly_read(count: int) -> str:
     )
 
 
-def describe_settings(details: AnalysisDetails) -> list[tuple[str, str]]:
-    """Kullanılan eşikleri (açıklama, değer) satırlarına çevirir; değiştirilenler işaretlidir."""
+def describe_settings(details: AnalysisDetails, limit: int | None = None) -> list[tuple[str, str]]:
+    """Kullanılan eşikleri (açıklama, değer) satırlarına çevirir; değiştirilenler işaretlidir.
+
+    `limit` bir değerin en çok kaç karakter yazılacağıdır: PDF'te tablo hücresi sayfaya
+    sığmazsa belge hiç üretilemiyordu.
+    """
     def text(value: Any) -> str:
-        return ", ".join(map(str, value)) if isinstance(value, (list, tuple)) else str(value)
+        whole = ", ".join(map(str, value)) if isinstance(value, (list, tuple)) else str(value)
+        if limit is None or len(whole) <= limit:
+            return whole
+        count = f"{len(value)} değer, " if isinstance(value, (list, tuple)) else ""
+        return f"{whole[:limit]}… ({count}tamamı JSON çıktısında)"
 
     return [
         (

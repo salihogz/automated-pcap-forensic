@@ -6,12 +6,29 @@ import argparse
 import io
 import logging
 import os
+import signal
 import sys
 from collections.abc import Sequence
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
 from typing import Any
+
+
+def _stop_while_loading(_signal: int, _frame: Any) -> None:
+    """Modüller yüklenirken gelen Ctrl+C. Henüz hiçbir çıktı açılmadığı için süreç hemen biter.
+
+    Yükleme bir saniye kadar sürer ve `run`ın koruması ondan sonra başlar; ayrıca Scapy'nin bazı
+    modülleri yükleme sırasındaki istisnayı yutabilir.
+    """
+    os.write(2, "\nAnaliz kullanıcı tarafından durduruldu.\n".encode())
+    os._exit(130)
+
+
+# `nohup` gibi Ctrl+C'yi kapatan bir ortamın seçimine dokunulmaz.
+_IS_LOADING = __name__ == "__main__" and signal.getsignal(signal.SIGINT) is signal.default_int_handler
+if _IS_LOADING:
+    signal.signal(signal.SIGINT, _stop_while_loading)
 
 from dotenv import load_dotenv
 
@@ -337,6 +354,8 @@ def run() -> int:
             stream.reconfigure(errors="backslashreplace")
     code = 1
     try:
+        if _IS_LOADING:
+            signal.signal(signal.SIGINT, signal.default_int_handler)
         code = main()
     except KeyboardInterrupt:
         print("\nAnaliz kullanıcı tarafından durduruldu.", file=sys.stderr)

@@ -23,7 +23,7 @@ import config
 from modules.app_layer.message_streams import Check
 from modules.app_layer.reader import AppMessage, AppReader
 from modules.app_layer.segments import has_valid_checksum
-from modules.capture_stream import CaptureStream
+from modules.capture_stream import CaptureStream, apply_interface_offsets
 from modules.fast_dns import read_moved_dns
 from modules.fast_headers import HeaderFields, HeaderReader, as_ethernet
 from modules.ip_fragments import FragmentAssembler
@@ -94,6 +94,7 @@ class PCAPParser:
 
     def _reset(self) -> None:
         self.capture_notes: list[str] = []
+        self._cut_record = False
         self._snapped = self._unread = self._opaque = self._contested = 0
         # Sarmalın adı -> içi incelenmeyen paket sayısı.
         self._tunnels: Counter[str] = Counter()
@@ -473,10 +474,12 @@ class PCAPParser:
             stream = CaptureStream(self.file_path)
             headers = HeaderReader()
             with RawPcapReader(stream) as reader:
+                apply_interface_offsets(reader)
                 for raw, metadata in reader:
-                    if not raw and metadata.wirelen:
-                        # Dosya tam kayıt başlığından sonra bitmiş; Scapy boş paket verir.
-                        stream.truncated = True
+                    if stream.truncated or (not raw and metadata.wirelen):
+                        # Dosya kaydın ortasında bitmiş. Yarım kayıt ağdaki paket değildir: ilk
+                        # baytları okunsa bile sayılmaz (tshark da saymaz), ama notta söylenir.
+                        self._cut_record = stream.truncated = True
                         break
                     packet_count += 1
                     apps.messages.position = len(parsed_packets)
@@ -531,6 +534,7 @@ class PCAPParser:
             self.capture_notes.append(
                 f"Capture dosyası kesik ya da bozuk: okuma paket #{packet_count} sonrasında durdu. "
                 "Bu rapor yalnızca o noktaya kadarki trafiği kapsar."
+                + (" Yarım kalan son kayıt sayılmadı." if self._cut_record else "")
             )
         elif not packet_count:
             self.capture_notes.append("Kayıtta hiç paket yok; incelenecek trafik bulunamadı.")

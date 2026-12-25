@@ -114,9 +114,16 @@ _UDP_TUNNELS: dict[int, tuple[str, Callable[[bytes], bool]]] = {
 }
 
 
-def udp_tunnel(src_port: int, dst_port: int, payload: bytes) -> str | None:
-    """UDP yükü başka bir ağın paketini mi taşıyor? Taşıyorsa sarmalın adı."""
-    known = _UDP_TUNNELS.get(dst_port) or _UDP_TUNNELS.get(src_port)
+def udp_tunnel(src_port: int | None, dst_port: int | None, payload: bytes) -> str | None:
+    """UDP yükü başka bir ağın paketini mi taşıyor? Taşıyorsa sarmalın adı.
+
+    Kaynak porta yalnız NAT arkasındaki istemciye dönen yanıt için bakılır (4500 -> 61234). Hedef
+    bilinen bir servisse kaynak port rastlantıdır: 4500'den soran istemcinin DNS sorguları "içi
+    incelenmeyen tünel" diye yazılıyordu.
+    """
+    if src_port is None or dst_port is None:
+        return None  # ICMP
+    known = _UDP_TUNNELS.get(dst_port) or (_UDP_TUNNELS.get(src_port) if dst_port >= 1024 else None)
     return known[0] if known and len(payload) >= 8 and known[1](payload) else None
 
 

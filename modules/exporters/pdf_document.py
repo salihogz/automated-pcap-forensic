@@ -423,9 +423,13 @@ def _traffic_tables(payload: ExportPayload, styles: dict[str, ParagraphStyle], w
     return story
 
 
+# Hücre en çok bir sayfa olabilir; değiştirilen eşikte hem yeni hem varsayılan değer yazılır.
+_MAX_SETTING_LENGTH = 600
+
+
 def _settings_section(payload: ExportPayload, styles: dict[str, ParagraphStyle], width: float) -> list[Any]:
     """Bulguların hangi eşiklerle üretildiği."""
-    rows = describe_settings(payload.details)
+    rows = describe_settings(payload.details, _MAX_SETTING_LENGTH)
     if not rows:
         return []
     return [

@@ -1,9 +1,11 @@
 # modules/capture_stream.py
 """Automated PCAP Forensic Analysis Tool - Capture dosyasını okuyan ve eksikliği fark eden akış."""
 import gzip
+import struct
 import zlib
+from collections.abc import Callable
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
 
 # Sıradan bir kaydın sıkıştırma oranı 2-20'dir. Birkaç MB'lık bir gzip bombası belleği doldurup
 # süreci hiçbir rapor yazmadan öldürüyordu.
@@ -71,3 +73,40 @@ class CaptureStream:
     def close(self) -> None:
         self._stream.close()
         self._raw.close()
+
+
+_INTERFACE_BLOCK = 1
+# Paket taşıyan bloklar ve arayüz numaralarının biçimi (Enhanced Packet, eski Packet Block).
+_PACKET_BLOCKS = {6: "I", 2: "H"}
+_OFFSET_OPTION = 14  # if_tsoffset: damgalara eklenecek saniye, işaretli 64 bit
+
+
+def apply_interface_offsets(reader: Any) -> None:
+    """pcapng arayüzünün saat farkını (`if_tsoffset`) paketlerin damgasına ekler.
+
+    Scapy seçeneği atıyor; farkı kullanan bir kayıtta bütün olaylar saatlerce kayık yazılıyordu.
+    Klasik pcap okuyucusunda blok tablosu yoktur ve hiçbir şey değişmez.
+    """
+    blocks = getattr(reader, "blocktypes", None)
+    if blocks is None:
+        return
+    offsets: list[int] = []
+
+    def read_interface(block: bytes, size: int, read: Callable[..., Any] = blocks[_INTERFACE_BLOCK]) -> None:
+        read(block, size)
+        option = reader._read_options(block[8:]).get(_OFFSET_OPTION, b"")
+        offsets.append(struct.unpack(f"{reader.endian}q", option)[0] if len(option) == 8 else 0)
+
+    def shift(read: Callable[..., Any], number: str) -> Callable[..., Any]:
+        def read_packet(block: bytes, size: int) -> Any:
+            raw, metadata = read(block, size)
+            offset = offsets[struct.unpack_from(reader.endian + number, block)[0]]
+            if offset:
+                stamp = (metadata.tshigh << 32) + metadata.tslow + offset * metadata.tsresol
+                metadata = metadata._replace(tshigh=stamp >> 32, tslow=stamp & 0xFFFFFFFF)
+            return raw, metadata
+        return read_packet
+
+    blocks[_INTERFACE_BLOCK] = read_interface
+    for kind, number in _PACKET_BLOCKS.items():
+        blocks[kind] = shift(blocks[kind], number)

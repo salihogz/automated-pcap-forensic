@@ -5,10 +5,8 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -105,16 +103,41 @@ def test_closed_pipe_is_silent_and_keeps_the_exit_code(project):
     assert _outputs(project) == {".html"}
 
 
+# Süreç kendine tam o anda Ctrl+C gönderir. Dışarıdan süreyle gönderilen sinyal, makinenin hızına
+# göre yüklemeye ya da bitmiş bir analize denk geliyor ve test rastgele düşüyordu.
+_STOP_IN_ANALYSIS = """
+import os, signal, sys, time
+import main
+def analyze(*args, **kwargs):
+    os.kill(os.getpid(), signal.SIGINT)
+    time.sleep(60)
+main.analyze = analyze
+sys.exit(main.run())
+"""
+_STOP_WHILE_LOADING = """
+import os, runpy, signal, sys, time
+class Stop:
+    def find_spec(self, name, path=None, target=None):
+        if name == "modules.analysis":
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(60)
+sys.meta_path.insert(0, Stop())
+sys.path.insert(0, "")
+runpy.run_path("main.py", run_name="__main__")
+"""
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGINT gönderilemez")
-def test_ctrl_c_is_not_a_traceback(project):
-    process = subprocess.Popen(_command(), cwd=project, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    process.stdout.readline()  # açılış yazısı: `run` artık çalışıyor
-    time.sleep(0.05)
-    process.send_signal(signal.SIGINT)
-    _out, errors = process.communicate(timeout=120)
-    assert process.returncode == 130
-    assert b"Traceback" not in errors
-    assert "durduruldu" in errors.decode()
+@pytest.mark.parametrize("script", [_STOP_IN_ANALYSIS, _STOP_WHILE_LOADING], ids=["analiz", "yükleme"])
+def test_ctrl_c_is_not_a_traceback(project, script):
+    options = _command()[_command().index("main.py") + 1:]
+    result = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", script, *options], cwd=project, capture_output=True, timeout=50,
+        check=False,
+    )
+    assert result.returncode == 130
+    assert b"Traceback" not in result.stderr
+    assert "durduruldu" in result.stderr.decode()
 
 
 def test_only_the_project_env_file_is_loaded(project):
