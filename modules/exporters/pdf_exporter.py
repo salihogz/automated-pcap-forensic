@@ -25,6 +25,7 @@ PDF biçimi devre dışı kalır ve net bir hata mesajı verilir; HTML/JSON/CSV
 import base64
 import io
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, ClassVar, Final
 from xml.sax.saxutils import escape
@@ -581,15 +582,21 @@ class PDFExporter(Exporter):
         score = "" if result.raw_score is None else f" (ham skor: {_esc(result.raw_score)})"
         return f'<font color="{color}">{verdict}</font>{score}'
 
+    def _longest_word_width(self, column: Sequence[str], styles: dict[str, ParagraphStyle]) -> float:
+        """Adres ve JA4 gibi bölünemeyen metin satır ortasından kırılmasın diye gereken genişlik."""
+        style = styles["cell_bold"]
+        words = [word for value in column for word in value.split()]
+        widest = max(pdfmetrics.stringWidth(word, style.fontName, style.fontSize) for word in words)
+        return min(widest, 60 * mm) + self._CELL_PADDING
+
     def _traffic_tables(
         self, payload: ExportPayload, styles: dict[str, ParagraphStyle], width: float
     ) -> list[Any]:
         """En büyük bağlantılar ve TLS adları; HTML raporla aynı satırlar."""
         story: list[Any] = []
         for table in build_traffic_tables(payload.statistics):
-            # Adres ve JA4 sütunu uzundur; genişlik en uzun hücreye göre, uçlar sınırlanarak dağıtılır.
             weights = [
-                min(max(*map(len, column), 6) + 4, 32) for column in zip(table.header, *table.rows, strict=True)
+                self._longest_word_width(column, styles) for column in zip(table.header, *table.rows, strict=True)
             ]
             cells = [[Paragraph(_esc(name), styles["cell_header"]) for name in table.header]]
             cells += [[Paragraph(_esc(value), styles["cell"]) for value in row] for row in table.rows]
