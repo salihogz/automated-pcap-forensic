@@ -442,7 +442,7 @@ Ruff and pytest are configured in `pyproject.toml`. CI runs lint, a dependency v
 | `modules/intel_findings.py` | 95% |
 | `modules/threat_intel.py` | 92% |
 
-The uncovered lines in `modules/threat_intel.py` are mostly provider-specific HTTP error branches. The remaining gaps in `parser.py` are the module-level `ImportError` fallbacks for optional Scapy TLS/HTTP layers, which cannot be exercised without breaking the Scapy install.
+The start-up and shutdown code in `main.py` (closed pipe, Ctrl+C, unusable log folder) is tested by running the program, which coverage does not see. The uncovered lines in `modules/threat_intel.py` are mostly provider-specific HTTP error branches. The remaining gaps in `parser.py` are the module-level `ImportError` fallbacks for optional Scapy TLS/HTTP layers, which cannot be exercised without breaking the Scapy install.
 
 The reporter has a snapshot test against `tests/snapshots/report_snapshot.html`. When a template change is intentional, regenerate the baseline instead of hand-editing it, then review the diff:
 
